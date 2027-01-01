@@ -384,10 +384,10 @@ pub(super) fn enumerate_cached<'s>(
     site: Site<'_>,
 ) -> Result<SeedSet<'s>, String> {
     let mut probe = metatorio_factorio_candidates::Enumeration::for_solve();
-    let mut pending = modes::Pending::new(&site, source.local());
+    let mut pending = modes::Pending::new(source.local());
     let (environment, mut seeds, mut local, mut pool) =
         prepare_candidates(store, ctx, options, &mut probe, source, |point| {
-            pending.defer(point, ctx, site.location)
+            pending.defer(point, ctx, &site)
         })?;
     let mut groups = Vec::new();
     let mut catalog = Vec::new();

@@ -72,8 +72,23 @@ impl<'a> Exclusions<'a> {
         self.0.is_none()
     }
 
-    pub fn find(&self, ctx: &Context<'_>, row: &LocalActivity) -> Option<usize> {
-        self.0.as_ref()?.rows.find(ctx, row)
+    pub fn blocks(&self, ctx: &Context<'_>, row: MechanicComponents<'_>) -> bool {
+        let Some(blocked) = &self.0 else {
+            return false;
+        };
+        blocked
+            .rows
+            .find_by(bucket(row, None), |m| {
+                let mut saved = m.components();
+                // The process key selects the equipment. An exclusion survives
+                // rebinding the same key to a new device, without masking another
+                // shore, peer, inlet, or parcel. Enabled rows still validate the device.
+                if saved.process.is_some() {
+                    saved.machine = row.machine;
+                }
+                saved.same_operation(row, ctx)
+            })
+            .is_some()
     }
 
     /// A constant panel has no storage port at this site. A dormant
@@ -97,12 +112,6 @@ impl<'a> Exclusions<'a> {
                 row.machine == Some(panel) && storage.is_none_or(|s| row.accumulator == Some(s))
             })
             .is_some()
-    }
-
-    pub fn blocks(&self, ctx: &Context<'_>, row: MechanicComponents<'_>) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|blocked| blocked.rows.find_components(ctx, None, row).is_some())
     }
 
     pub fn affects(&self, op: PrototypeRecord<'_>, machine: &str, quality: &str) -> bool {

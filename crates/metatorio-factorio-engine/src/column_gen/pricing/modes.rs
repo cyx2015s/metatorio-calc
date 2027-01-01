@@ -2,6 +2,7 @@
 //! rows. Subsequent choices need only their catalog references and numeric
 //! coefficients. They remain distinct even at identical rates.
 use super::*;
+use crate::analysis::metrics::Evaluator;
 use crate::column_gen::{
     Coverage, Failure, auction,
     cone::{Cut, Graph},
@@ -9,21 +10,20 @@ use crate::column_gen::{
 };
 use metatorio_core::{Location, ProcessKey, Resource, resource::FlowView};
 use metatorio_factorio_candidates::{OperatingPoint, fluids::LocalInputs};
-use metatorio_factorio_model::budget::{Budget, Indicator, Measure};
 
 #[derive(Default)]
 pub(in crate::column_gen) struct Site<'a> {
-    pub budgets: &'a [Budget],
+    pub meters: &'a [Evaluator<'a>],
     pub location: Option<&'a Location>,
     pub price_emissions: bool,
 }
 
-/// Equipment and placement fix the equipment meters. A mode-specific
-/// constraint pins the named row, leaving the same offset for every other
-/// member. Rates, objective and handling can all vary within a family.
-#[derive(Hash, Eq, PartialEq)]
-struct Shape<'s> {
-    machine: Option<&'s IdWithQuality>,
+/// One witness per signed support and vector of fixed charges. Costs
+/// and all port rates vary freely. Two devices can share a group when
+/// the actual budget meters cannot distinguish their installations.
+#[derive(Default, Hash, Eq, PartialEq)]
+struct Shape {
+    fixed: Vec<u64>,
     ports: Vec<(Resource, bool)>,
 }
 
@@ -34,46 +34,23 @@ struct Block<'s> {
 }
 
 pub(super) struct Pending<'s> {
-    fixed: HashMap<ProcessKey, HashSet<Option<String>>>,
-    groups: AIndexMap<Shape<'s>, Block<'s>>,
-    scratch: Vec<(Resource, bool)>,
+    retained: HashMap<ProcessKey, Vec<LocalActivity>>,
+    groups: AIndexMap<Shape, Block<'s>>,
+    scratch: Shape,
 }
 
 impl<'s> Pending<'s> {
-    pub fn new(site: &Site<'_>, inputs: &LocalInputs<'_>) -> Self {
-        // Keep user rows visible to the common existing-row matcher. A
-        // mode meter also singles out its exact key: all *remaining*
-        // candidates have the same (zero) coefficient for that term.
-        let mut fixed = HashMap::<_, HashSet<_>>::new();
-        for m in inputs.retained() {
-            let row = m.references();
-            if let Some(k) = row.process {
-                fixed
-                    .entry(k.clone())
-                    .or_default()
-                    .insert(row.tile.cloned());
-            }
-        }
-        for budget in site.budgets {
-            let Indicator::Linear(definition) = &budget.metric else {
-                continue;
-            };
-            for term in &definition.terms {
-                if term.location.as_ref() != site.location {
-                    continue;
-                }
-                if let Measure::Mode(key) = &term.measure {
-                    fixed
-                        .entry(key.key.clone())
-                        .or_default()
-                        .insert(key.tile.clone());
-                }
+    pub fn new(inputs: &LocalInputs<'_>) -> Self {
+        let mut retained = HashMap::<_, Vec<_>>::new();
+        for row in inputs.retained() {
+            if let Some(key) = row.references().process {
+                retained.entry(key.clone()).or_default().push(row.clone());
             }
         }
         Self {
-            fixed,
+            retained,
             groups: AIndexMap::default(),
-            scratch: Vec::new(),
+            scratch: Shape::default(),
         }
     }
 
@@ -81,14 +58,23 @@ impl<'s> Pending<'s> {
         &mut self,
         point: OperatingPoint<'s>,
         ctx: &Context,
-        site: Option<&Location>,
+        at: &Site<'_>,
     ) -> Result<bool, String> {
-        if self
-            .fixed
-            .get(point.key)
-            .is_some_and(|tiles| tiles.contains(&point.tile.cloned()))
-        {
+        // Only a full match must remain visible to the existing-row matcher.
+        let fields = point.components();
+        if self.retained.get(point.key).is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r.components().same_operation(fields, ctx))
+        }) {
             return Ok(false);
+        }
+        let site = at.location;
+        self.scratch.fixed.clear();
+        if !at.meters.is_empty() {
+            let refs = fields.references();
+            self.scratch
+                .fixed
+                .extend(at.meters.iter().map(|e| e.equipment(site, refs).to_bits()));
         }
         if point.tile.is_none()
             && !point.mode.has_project_ports()
@@ -96,7 +82,7 @@ impl<'s> Pending<'s> {
         {
             return Ok(self.record(point, site, net, cost));
         }
-        let terms = metatorio_core::expand::expand_at((), point.components(), ctx, site)?
+        let terms = metatorio_core::expand::expand_at((), fields, ctx, site)?
             .ok_or_else(|| format!("{} 无法展开工作点", point.key))?;
         Ok(self.record(point, None, &terms.flow, terms.cost))
     }
@@ -110,20 +96,17 @@ impl<'s> Pending<'s> {
     ) -> bool {
         // Reuse the last probe across modes. Only a new block retains an
         // owned support; changing a coefficient need not clone any keys.
-        let same = self.scratch.len() == net.len()
-            && self
-                .scratch
-                .iter()
-                .zip(net)
-                .all(|((r, positive), (k, &v))| {
-                    *positive == (v > 0.)
-                        && &r.flow == k.flow()
-                        && r.location.as_ref() == k.location().or(default)
-                        && &r.dimensions == k.dimensions()
-                });
+        let ports = &mut self.scratch.ports;
+        let same = ports.len() == net.len()
+            && ports.iter().zip(net).all(|((r, positive), (k, &v))| {
+                *positive == (v > 0.)
+                    && &r.flow == k.flow()
+                    && r.location.as_ref() == k.location().or(default)
+                    && &r.dimensions == k.dimensions()
+            });
         if !same {
-            self.scratch.clear();
-            self.scratch.extend(net.iter().map(|(k, &v)| {
+            ports.clear();
+            ports.extend(net.iter().map(|(k, &v)| {
                 (
                     Resource {
                         location: k.location().or(default).cloned(),
@@ -134,19 +117,14 @@ impl<'s> Pending<'s> {
                 )
             }));
         }
-        let shape = Shape {
-            machine: point.mode.machine(),
-            ports: std::mem::take(&mut self.scratch),
-        };
-        if let Some(block) = self.groups.get_mut(&shape) {
-            self.scratch = shape.ports;
+        if let Some(block) = self.groups.get_mut(&self.scratch) {
             block.rows.push(point);
             block.coefficients.push(cost);
             block.coefficients.extend(net.values().copied());
             return true;
         }
         self.groups.insert(
-            shape,
+            std::mem::take(&mut self.scratch),
             Block {
                 seed: point,
                 rows: vec![],

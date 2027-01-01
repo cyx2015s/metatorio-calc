@@ -171,7 +171,7 @@ impl Family<'_> {
     fn available(&self, ctx: &Context, exclusions: &existing::Exclusions<'_>) -> bool {
         let mut found = false;
         self.walk_candidates(&self.build_selections(ctx), true, |row| {
-            found = exclusions.find(ctx, &row).is_none();
+            found = !exclusions.blocks(ctx, row.components());
             !found
         });
         found

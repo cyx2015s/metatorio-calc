@@ -295,10 +295,22 @@ fn a_pump_quota_forces_two_strokes_over_the_same_project_connection() {
     "#,
     );
     let mut doc: serde_json::Value = serde_json::from_str(ORDER).unwrap();
+    doc["schema_version"]["requires"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("process-measures"));
     let project = &mut doc["projects"][0];
     project["settings"]["connections"][0]["relation"] =
         json!({"namespace":"trial","revision":7,"id":"line"});
-    project["scopes"][0]["budgets"] = json!([{"metric":"machines","min":0.75,"max":0.75}]);
+    // Naming both modes with equal coefficients must not force both
+    // columns into the initial master. Distinct coefficients, on the other
+    // hand, must survive pricing (the first test meters a single shore).
+    let terms:Vec<_>=["single","double"].into_iter().map(|id|
+    json!({"factor":1,"measure":{"mode":{"provider":"trial","revision":7,"id":id,"tile":"marsh"}}})
+).collect();
+    project["scopes"][0]["budgets"] = json!([{"metric":{"linear":{
+    "version":1,"id":"trial:marsh","label":"卤水泵","unit":"台","assumptions":[],"terms":terms
+}},"min":0.75,"max":0.75}]);
     let mut games = install(&script).unwrap();
     for plan in ["physical", "optimize"] {
         games

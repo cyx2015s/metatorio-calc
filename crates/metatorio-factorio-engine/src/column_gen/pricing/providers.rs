@@ -52,7 +52,8 @@ impl Proposal<'_> {
     }
     /// Some activities do not occupy any equipment.
     pub fn machine(&self) -> Option<&IdWithQuality> {
-        self.family.machine()
+        self.point()
+            .map_or_else(|| self.family.machine(), |p| p.mode.machine())
     }
     /// Includes the bound parameters. The provider key alone may identify
     /// several choices on different terrain.

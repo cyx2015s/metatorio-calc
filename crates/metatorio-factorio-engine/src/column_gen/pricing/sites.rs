@@ -32,6 +32,10 @@ pub(in crate::column_gen) fn gather<'a>(
     let store = inputs.store;
     let frame = inputs.frame();
     let budgets = &frame.budgets;
+    let meters: Vec<_> = budgets
+        .iter()
+        .map(|b| crate::analysis::metrics::Evaluator::new(&b.metric))
+        .collect();
     let price_emissions =
         crate::combustion::emission_sites(budgets, &frame.targets, &frame.target_expressions);
     let mut cache = super::EffectCache::default();
@@ -49,7 +53,7 @@ pub(in crate::column_gen) fn gather<'a>(
             local,
             &mut cache,
             super::Site {
-                budgets,
+                meters: &meters,
                 location: location.as_ref(),
                 price_emissions: price_emissions(location.as_ref()),
             },

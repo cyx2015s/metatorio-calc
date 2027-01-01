@@ -324,7 +324,7 @@ impl RecipeIndex {
                 matching_ranks(family.slots, &family.allowed_modules, load, |rank| {
                     excluded.insert(rank * variants + b * family.fuels.len() + f);
                 })?;
-            } else if inputs.exclusions.find(ctx, m).is_none() {
+            } else if !inputs.exclusions.blocks(ctx, m.components()) {
                 // An enabled twin of an excluded drill will be appended as
                 // manual work. It did not keep a rank in the physical family.
                 self.plan
