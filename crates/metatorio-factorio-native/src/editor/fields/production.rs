@@ -274,32 +274,38 @@ impl Picker {
         labels: Option<&metatorio_factorio_host::app::CatalogLabels>,
     ) -> Option<ScopeAction> {
         ui.separator();
-        let (action, location) = match &mut self.choices {
-            Choices::Names(names, trial) => (names.show(ui, store, rows, row, trial)?, None),
-            Choices::Modes(modes, host) => {
-                if let Some(at) =
-                    sites.choose(ui, store, rows, host.as_ref(), None, row.location.is_none())
-                {
-                    *host = at;
-                }
-                modes.show(
-                    ui,
-                    store,
-                    rows,
-                    ModeTarget::Edit(row, host.as_ref()),
-                    labels,
-                )?
-            }
-        };
         let mechanic = row.id;
-        Some(if location.is_some() {
+        let (modes, host) = match &mut self.choices {
+            Choices::Names(names, trial) => {
+                return Some(ScopeAction::Mechanic {
+                    mechanic,
+                    action: names.show(ui, store, rows, row, trial)?,
+                });
+            }
+            Choices::Modes(modes, host) => (modes, host),
+        };
+        if let Some(at) = sites.choose(ui, store, rows, host.as_ref(), None, row.location.is_none())
+        {
+            *host = at;
+        }
+        let (mut with, location) = modes.show(
+            ui,
+            store,
+            rows,
+            ModeTarget::Edit(row, host.as_ref()),
+            labels,
+        )?;
+        Some(if location.is_some() || with.fields.len() != 1 {
             ScopeAction::ReplaceMechanic(MechanicReplacement {
                 mechanic,
-                with: NewMechanic::new(row.content.kind).with(action),
+                with,
                 location,
             })
         } else {
-            ScopeAction::Mechanic { mechanic, action }
+            ScopeAction::Mechanic {
+                mechanic,
+                action: with.fields.pop()?,
+            }
         })
     }
 }

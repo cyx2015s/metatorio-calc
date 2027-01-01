@@ -323,17 +323,20 @@ impl Panel {
                         },
                     };
                     let store = store?;
-                    let (selection, moved) = modes.show(ui, store, rows, target, labels)?;
+                    let (template, moved) = modes.show(ui, store, rows, target, labels)?;
                     if moved.is_some() {
                         self.location = moved;
                     }
-                    let MechanicAction::Select(
+                    let Some(MechanicAction::Select(
                         metatorio_factorio_catalog::preset::SelectionEdit::Process(key),
-                    ) = &selection
+                    )) = template.fields.first()
                     else {
                         return None;
                     };
                     let mode = key.get(store).ok()?;
+                    if mode.route().is_none() {
+                        return Some(template);
+                    }
                     let home = rows.factory_environment().default_location();
                     let previous = self.replacing.and_then(|id| {
                         let peer = rows.row(rows.index(id)?).content.peer?;
@@ -341,9 +344,7 @@ impl Panel {
                         mode.route()?.check_pair(host, peer).ok()?;
                         Some(peer)
                     });
-                    let Some(peer) = mode.draft_peer(previous) else {
-                        return Some(new.with(selection));
-                    };
+                    let peer = mode.draft_peer(previous)?;
                     let field = form
                         .selectors
                         .iter()

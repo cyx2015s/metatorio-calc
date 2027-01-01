@@ -3,12 +3,13 @@
 use super::{Edit, PrototypeStore, Row, Rows, Trial, Ui, WARN};
 use crate::{editor::catalog::show_results, project::site_name};
 use metatorio_core::{
-    Location, ProcessKey, Processes, expand::AddressedPreview, process::FrozenProcess,
+    Location, ProcessKey, Processes, mechanic::MechanicKind, process::FrozenProcess,
 };
-use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_catalog::preset::{NewMechanic, SelectionEdit};
 use metatorio_factorio_catalog::processes::ProcessCatalog;
 use metatorio_factorio_host::app::{CatalogLabels, CatalogStamp};
-use metatorio_factorio_project::editor::ProcessSite;
+mod point;
+use point::{Inspection, Parameters, operating_point};
 
 mod filters;
 use filters::Filters;
@@ -21,16 +22,10 @@ pub(in crate::editor) struct Modes {
     language: Option<CatalogStamp>,
     matches: Option<Vec<usize>>,
     staged: Option<ProcessKey>,
-    tile: Option<String>,
+    parameters: Parameters,
     // Only one staged mode in a guarded editor. A location change in the
     // add dialog can change the environment without editing the World.
     site: Option<Inspection>,
-}
-
-struct Inspection {
-    location: Option<Location>,
-    revision: u64,
-    site: Result<(ProcessSite, AddressedPreview), String>,
 }
 
 #[derive(Clone, Copy)]
@@ -69,56 +64,6 @@ fn details(ui: &mut Ui, key: &ProcessKey, mode: &FrozenProcess) {
     }
 }
 
-fn operating_point(
-    ui: &mut Ui,
-    store: &PrototypeStore,
-    site: &Result<(ProcessSite, AddressedPreview), String>,
-) {
-    use crate::{project::resource_name, solution::unit};
-
-    let (site, rated) = match site {
-        Ok(pair) => pair,
-        Err(error) => {
-            ui.colored_label(WARN, error);
-            return;
-        }
-    };
-    if let Some(tile) = &site.missing_tile {
-        ui.colored_label(WARN, format!("此地点缺少地格 {tile}。"));
-    }
-    if !site.machine_allowed {
-        ui.colored_label(WARN, "此地点不满足设备的建造条件。");
-    }
-    if site.missing_tile.is_some() || !site.machine_allowed {
-        ui.weak(if site.ignore_surface_conditions {
-            "自动规划已放宽地表条件。"
-        } else {
-            "手工可试算，自动规划不会在此新增这个工作点。"
-        });
-    }
-    if site.heating_watts > 0. {
-        ui.label(format!("每台还需供暖 {} W", site.heating_watts));
-    }
-    ui.collapsing("候选工艺 · 每台流量", |ui| {
-        ui.weak("额定净流量");
-        for (port, rate) in &rated.net {
-            ui.label(format!(
-                "{}  {rate:+} {}",
-                resource_name(Some(store), port),
-                unit(&port.flow)
-            ));
-        }
-        for (port, input, output) in &rated.returns {
-            let unit = unit(&port.flow);
-            ui.label(format!(
-                "{}  输入 {} {unit} · 返还 {output} {unit}",
-                resource_name(Some(store), port),
-                -input
-            ));
-        }
-    });
-}
-
 impl Modes {
     pub(in crate::editor) fn new(store: &PrototypeStore, key: Option<&ProcessKey>) -> Self {
         Self {
@@ -128,7 +73,7 @@ impl Modes {
             language: None,
             matches: None,
             staged: None,
-            tile: None,
+            parameters: Parameters::default(),
             site: None,
         }
     }
@@ -185,16 +130,17 @@ impl Modes {
         rows: Rows<'_>,
         target: ModeTarget<'_>,
         labels: Option<&CatalogLabels>,
-    ) -> Option<(Edit, Option<Location>)> {
+    ) -> Option<(NewMechanic, Option<Location>)> {
         let (location, original, current) = match target {
             ModeTarget::Edit(row, location) => {
                 let m = row.content;
                 let key = m.process?;
                 let home = rows.factory_environment().default_location();
-                if let Err(error) = key.get(store).and_then(|mode| {
-                    mode.bind_tile(store, m.tile.map(String::as_str))?;
-                    mode.check_instance(row.location.or(home.as_ref()), m.machine, m.item, m.peer)
-                }) {
+                if let Err(error) = metatorio_core::expand::validate_instance(
+                    store,
+                    m,
+                    row.location.or(home.as_ref()),
+                ) {
                     ui.colored_label(WARN, error);
                 }
                 (location, row.location, Some(key))
@@ -213,7 +159,7 @@ impl Modes {
             .changed();
         let mut reset = self.refresh(store, changed, labels);
         if self.matches.as_ref().is_some_and(Vec::is_empty) {
-            ui.weak("目录中没有符合条件的完整组合。");
+            ui.weak("没有符合条件的生产方式。");
             if self.filters.recover(ui) {
                 self.search.clear();
                 reset = self.refresh(store, true, labels);
@@ -227,33 +173,6 @@ impl Modes {
             let mode = key.get(store).ok()?;
             ui.strong(caption(store, mode));
             details(ui, key, mode);
-            if mode.needs_tile() {
-                let selected = self.tile.clone();
-                let products = store.projection::<metatorio_core::process::TileProducts>();
-                egui::ComboBox::from_id_salt("process-tile")
-                    .selected_text(self.tile.as_deref().unwrap_or("选择抽取地格"))
-                    .show_ui(ui, |ui| {
-                        for (tile, flow) in products.all() {
-                            let fluid = &flow
-                                .get::<metatorio_core::dual_var::role::Fluid>()
-                                .expect("bound tile fluid")
-                                .name;
-                            if ui
-                                .selectable_label(
-                                    self.tile.as_deref() == Some(tile),
-                                    format!("{tile} → {fluid}"),
-                                )
-                                .clicked()
-                            {
-                                self.tile = Some(tile.to_owned());
-                            }
-                        }
-                    });
-                if self.tile != selected {
-                    self.site = None;
-                    self.trial.0 = None;
-                }
-            }
             // The stored address stays relative if the current default
             // already satisfies the declaration. Otherwise move atomically.
             let home = rows.factory_environment().default_location();
@@ -266,6 +185,17 @@ impl Modes {
             if let Some(at) = moved {
                 ui.colored_label(WARN, format!("安装地点将改为 {}。", site_name(store, at)));
             }
+            self.parameters.show(ui, store, rows, mode, host);
+            let select = || {
+                Edit::Select(SelectionEdit::Process(
+                    metatorio_core::process::ProcessPick {
+                        key: key.clone(),
+                        tile: self.parameters.tile.clone(),
+                    },
+                ))
+            };
+            let mut template = NewMechanic::new(MechanicKind::Process).with(select());
+            self.parameters.complete(mode, &mut template);
             let previous = match target {
                 ModeTarget::Edit(row, _) => row.content.peer,
                 ModeTarget::New { .. } => None,
@@ -291,59 +221,56 @@ impl Modes {
                 }
             } else {
                 let revision = rows.inputs_version().max(rows.planning_version());
-                if self
-                    .site
-                    .as_ref()
-                    .is_some_and(|i| i.location.as_ref() != location || i.revision != revision)
-                {
+                if self.site.as_ref().is_some_and(|i| {
+                    i.location.as_ref() != location
+                        || i.revision != revision
+                        || i.template != template
+                }) {
+                    self.trial.0 = None;
                     self.site = None;
                 }
                 let current_site = self.site.get_or_insert_with(|| Inspection {
                     location: location.cloned(),
                     revision,
-                    site: rows
-                        .process_site(store, mode, self.tile.as_ref(), location)
-                        .and_then(|site| {
-                            let rated = mode.rated_on(store, host, self.tile.as_deref())?;
-                            Ok((site, rated))
-                        }),
+                    point: point::inspect(rows, store, mode, location, template.clone()),
+                    template: template.clone(),
                 });
-                operating_point(ui, store, &current_site.site);
-                current_site.site.is_ok()
-            };
-            let select = || {
-                Edit::Select(SelectionEdit::Process(
-                    metatorio_core::process::ProcessPick {
-                        key: key.clone(),
-                        tile: self.tile.clone(),
-                    },
-                ))
+                operating_point(ui, store, &current_site.point);
+                current_site.point.is_ok()
             };
             match target {
-                ModeTarget::Edit(row, _) if moved.is_none() => {
+                ModeTarget::Edit(row, _) if moved.is_none() && !mode.has_project_ports() => {
                     let changed = current != Some(key)
                         || mode.machine() != row.content.machine
-                        || self.tile.as_ref() != row.content.tile;
-                    if let Some(edit) =
-                        self.trial
-                            .apply(ui, store, rows, row, valid && changed, select)
+                        || self.parameters.tile.as_ref() != row.content.tile;
+                    if self
+                        .trial
+                        .apply(ui, store, rows, row, valid && changed, select)
+                        .is_some()
                     {
-                        return Some((edit, None));
+                        return Some((template, None));
                     }
                 }
                 _ => {
                     let confirm = match target {
                         ModeTarget::Edit(row, _) => {
-                            if row.content.peer.is_some() && mode.route().is_none() {
+                            if row.content.peer.is_some()
+                                && mode.route().is_none()
+                                && mode.connection().is_none()
+                            {
                                 ui.colored_label(WARN, "将清空运输物品和对端。");
                             }
-                            "确认更换并移动"
+                            if moved.is_some() {
+                                "确认更换并移动"
+                            } else {
+                                "应用选择"
+                            }
                         }
                         ModeTarget::New { .. } if mode.route().is_some() => "选择运送物品",
                         ModeTarget::New { confirm, .. } => confirm,
                     };
                     if ui.add_enabled(valid, egui::Button::new(confirm)).clicked() {
-                        return Some((select(), moved.cloned()));
+                        return Some((template, moved.cloned()));
                     }
                 }
             }
@@ -375,7 +302,11 @@ impl Modes {
                     .clicked()
                 {
                     self.staged = Some(key.clone());
-                    self.tile = if mode.needs_tile() {
+                    let previous = match target {
+                        ModeTarget::Edit(row, _) => Some(row.content),
+                        _ => None,
+                    };
+                    let tile = if mode.needs_tile() {
                         let mut search = metatorio_factorio_project::editor::ProcessSearch::words(
                             store,
                             labels.map(|l| l.names.as_ref()),
@@ -394,6 +325,16 @@ impl Modes {
                             })
                     } else {
                         None
+                    };
+                    self.parameters = Parameters {
+                        tile,
+                        peer: previous
+                            .filter(|row| row.process == Some(key))
+                            .and_then(|row| row.peer.cloned()),
+                        input: Parameters::initial(
+                            mode,
+                            previous.and_then(|row| row.input.copied().flatten()),
+                        ),
                     };
                     self.site = None;
                     self.trial.0 = None;
