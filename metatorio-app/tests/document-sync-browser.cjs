@@ -169,7 +169,7 @@ function installServer({fixture, games}) {
       patch = undefined;
       revision++;
     },
-    stats, rows, edit, replay, delay, transports, notify: () => changed({payload:revision}),
+    stats, rows, edit, replay, delay, transports, notify: () => changed({payload:{game:'factorio',revision}}),
     controls: fixture?.inspection_catalog,
     install: generation => versions = generation == null ? [] : [[project.id, generation]],
     emit: (event, payload) => listeners.get(event)({payload}),
@@ -234,13 +234,13 @@ function installServer({fixture, games}) {
   };
   ipc.invoke = async (command, args = {}) => {
     if (command === 'plugin:event|listen') {
-      if (fixture?.lateListener && args.event === 'document-changed') {
+      if (fixture?.lateListener && args.event === 'workspace-changed') {
         // An external edit finishes before this listener can receive it.
         await Promise.resolve();
         edit(0, false);
       }
       listeners.set(args.event, callbacks.get(args.handler));
-      if (args.event === 'document-changed') changed = callbacks.get(args.handler);
+      if (args.event === 'workspace-changed') changed = callbacks.get(args.handler);
       // Wait for the callback *inside* listener registration. Waiting for
       // init() in that callback would deadlock before the initial sync.
       if (fixture?.earlyResult && args.event === 'auto-plan-progress') {
@@ -270,7 +270,7 @@ function installServer({fixture, games}) {
           : patch?.kind === 'revision-only' ? patch.base
           : regional.has(patch?.scope) ? untouchedFactoryStamp : revision,
       ]);
-      const value = {...window.__catalogFrame(), revision, history, dirty_projects: [], project_paths: [], offline_generations:fixture?.offline_generations
+      const value = {...window.__catalogFrame(), revision, history, offline_generations:fixture?.offline_generations
           ?? (games && !versions.length ? [[project.id,44],[8,89]] : []),
         context_generations: versions, solve_generations, update,
         implicit_quality: implicit() ? [[project.id, factory.id, 1]] : undefined};
@@ -457,7 +457,7 @@ async function ungroup(page) {
   await waitFor(async () => await page.locator('.mech-group').count() === 0);
 }
 
-// Public commands and document-changed may race. No test writes to the store.
+// Public commands and workspace-changed may race. No test writes to the store.
 async function regressions(browser, url) {
   const {page, close} = await open(browser, url, 96);
   const state = await page.evaluate(async () => {

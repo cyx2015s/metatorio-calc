@@ -50,7 +50,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     };
     api.invoke = async (command, args) => {
       if (command === 'sync_document')
-        return { revision, history, ...window.__catalogFrame(), context_generations: [], dirty_projects: [], project_paths: [], offline_generations: [],
+        return { revision, history, ...window.__catalogFrame(), context_generations: [], offline_generations: [],
           solve_generations: window.__scopeVersions(doc, noteBase ?? revision),
           update: noteBase != null && args.base === revision - 1
             ? { kind: 'revision-only', base: args.base }
@@ -302,7 +302,7 @@ async function environmentControls(browser, url) {
           const receipt = {project:1, revision:probe.revision};
           if (probe.failCopy) await window.__publishSolveError({
             ...receipt, target, context_generation:probe.game,
-            diagnostic:{code:'no-solution', message:'副本无可行解'},
+            diagnostic:{code:'no-solution', message:'副本无可行解',no_provider:[],no_consumer:[],flows:[]},
           });
           else await window.__publishSolve({
             ...receipt, scope:target, report:{context_generation:probe.game},
@@ -344,7 +344,7 @@ async function environmentControls(browser, url) {
   });
   await page.goto(url);
   const panel = page.locator('details.panel').filter({ hasText: '环境与约束' });
-  await panel.locator('summary').click();
+  if (!await panel.evaluate(p => p.open)) await panel.locator('summary').click();
   await page.evaluate(async () => {
     window.probe.runtime = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
   });
@@ -371,7 +371,7 @@ async function environmentControls(browser, url) {
   assert.deepEqual(await requests(), [], 'switching factories and returning does not renew an old picker');
 
   await select(2);
-  await panel.locator('summary').click();
+  if (!await panel.evaluate(p => p.open)) await panel.locator('summary').click();
   for (const [field, value, guard] of [['revision', 3, 'revision'], ['game', 6, 'context_generation']]) {
     await open(/^星球：/);
     await page.evaluate(async ({ field, value }) => {
@@ -408,7 +408,7 @@ async function environmentControls(browser, url) {
   for (const target of [2, 12]) {
     if (target === 12) {
       await page.evaluate(() => window.probe.runtime.selectScope({project:1,target:12}));
-      await panel.locator('summary').click();
+      if (!await panel.evaluate(p => p.open)) await panel.locator('summary').click();
     }
     const discovery = panel.getByRole('checkbox', {name:/可探索/});
     const initial = await discovery.isChecked();

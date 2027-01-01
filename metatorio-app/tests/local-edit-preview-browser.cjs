@@ -74,9 +74,10 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5379)}, async (browser, url
     const probe = window.probe = {completed:0};
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
     ipc.invoke = async (command, args) => {
-      if (command === 'sync_document') {
-        // Enable the direct save shortcut behind the modal. This host has no file.
-        return {...await invoke(command, args), project_paths:[[1,'fixture.metatorio']]};
+      if (command === 'workspace_tabs') {
+        const state = await invoke(command, args);
+        state.tabs[0].file = {name:'fixture.metatorio', binding:'fixture', protected:false};
+        return state;
       }
       if (command !== 'preview_local_edit') return invoke(command, args);
       const pause = probe.pause;

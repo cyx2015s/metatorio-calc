@@ -41,7 +41,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
     api.invoke = async (command, args) => {
       if (command === 'sync_document') return {
         ...window.__catalogFrame(), revision, history, context_generations: [[1, 6]],
-        dirty_projects: [], project_paths: [], offline_generations: [],
+        offline_generations: [],
         solve_generations: window.__scopeVersions(doc),
         update: { kind: 'full', document: structuredClone(doc) },
       };

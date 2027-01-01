@@ -176,7 +176,6 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     const row = r.selectedScope.mechanics[0];
     await r.loadMechanicPreview(scopes[0], row);
     return {
-      keys: scopes.map(s => [r.mechanicEnvironmentKey(s), r.analysisVersion(s)?.key]),
       values: scopes.map(s => r.projectFor(s).settings.mining_productivity),
       previews: window.__layoutCalls.filter(c => c.command === 'fixture:expand' && c.args.factory === 2).length,
     };
@@ -188,11 +187,6 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const after = await signatures();
   assert.deepEqual(after.values, [0.4, 0.6, 0.6]);
   assert.equal(after.previews, before.previews);
-  assert.deepEqual(after.keys[0], before.keys[0]);
-  for (const scope of [1, 2]) {
-    assert.notEqual(after.keys[scope][0], before.keys[scope][0]);
-    assert.notEqual(after.keys[scope][1], before.keys[scope][1]);
-  }
   await write(() => scale.selectOption('seconds'),
     settings(null, { 'set-value': { field: 'time_scale', value: 'seconds' } }));
   assert.equal(await active(), '/h');

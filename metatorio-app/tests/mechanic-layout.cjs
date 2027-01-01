@@ -155,6 +155,17 @@ async function seed(page, count, withHeat = false, routes = []) {
      const base=[['Electricity',-24000],[{Pollution:{name:'pollution'}},0.12],output('iron-ore','normal',-2),output('iron-plate','normal',1),output('iron-plate','rare',0.1),output('iron-plate','legendary',0.01)];
      return args.mechanic===1 ? [...base,...Array.from({length:18},(_,i)=>output(`extra-${i}`,'normal',i+1))] : base;
   };
+  window.__sampleAsset = ({kind,id}) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = kind === 'quality' ? '#237bea' : kind === 'planet' ? '#348ba8' : '#8b9b65';
+    ctx.fillRect(0,0,64,64);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(id.slice(0,3),6,35);
+    return canvas.toDataURL().split(',')[1];
+  };
   window.__TAURI_INTERNALS__={
    metadata:{currentWindow:{label:'main'}},
    transformCallback(callback){const id=callbackId++;callbacks.set(id,callback);return id;},

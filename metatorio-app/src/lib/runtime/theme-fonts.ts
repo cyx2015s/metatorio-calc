@@ -69,9 +69,9 @@ export function applyFontsToDocument(uiFont: string, monoFont: string): void {
 /** 清理并持久化单个字体偏好到 localStorage。 */
 export function persistFontPreference(key: string, name: string): string {
   const sanitized = sanitizeFontName(name);
-  if (typeof localStorage !== "undefined") {
+  try {
     if (sanitized) localStorage.setItem(key, sanitized);
     else localStorage.removeItem(key);
-  }
+  } catch { /* current window only */ }
   return sanitized;
 }

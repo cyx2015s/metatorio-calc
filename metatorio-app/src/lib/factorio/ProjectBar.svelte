@@ -1,12 +1,5 @@
 <script lang="ts">
-  import { windowExit } from "$lib/documents/exit.svelte";
-  import ReferenceProvider from "./ReferenceProvider.svelte";
-  import { onMount, tick } from "svelte";
-  import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { getVersion } from "@tauri-apps/api/app";
-  import { check as updaterCheck } from "@tauri-apps/plugin-updater";
-  import { relaunch } from "@tauri-apps/plugin-process";
-  import { nativeGames } from "$lib/runtime/games.svelte";
+  import { tick } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import type {
     ContextInfo,
@@ -26,12 +19,8 @@
     projectUnsaved = false,
     leftCollapsed = false,
     rightCollapsed = false,
-    onGuide,
     onOpenData,
-    onOpenLoadGame,
-    onOpenFontSettings,
     onOpenActivityCatalog,
-    onOpenDocument,
     onMilestones,
     onNewProject,
     onNewFactory,
@@ -39,7 +28,6 @@
     onRenameFactory,
     onCloseProject,
     onRequestConfirm,
-    onShowNotice,
     onMenuOpen,
     onToggleLeftRail,
     onToggleRightRail,
@@ -52,12 +40,8 @@
     projectUnsaved?: boolean;
     leftCollapsed?: boolean;
     rightCollapsed?: boolean;
-    onGuide: () => void;
     onOpenData: () => void;
-    onOpenLoadGame: () => void;
-    onOpenFontSettings: () => void;
     onOpenActivityCatalog: () => void;
-    onOpenDocument: () => void;
     onMilestones: () => void;
     onNewProject: () => void;
     onNewFactory: () => void;
@@ -65,7 +49,6 @@
     onRenameFactory: (tab: FactoryTarget) => void;
     onCloseProject: (state: CloseProjectState) => void;
     onRequestConfirm: (state: ConfirmState) => void;
-    onShowNotice: (message: string) => void;
     onMenuOpen?: () => void;
     onToggleLeftRail?: () => void;
     onToggleRightRail?: () => void;
@@ -74,8 +57,6 @@
     onSaveProjectAs?: () => void;
   } = $props();
 
-  // 应用版本号（来自 tauri.conf.json version，无则空串）
-  let appVersion = $state("");
   let projectMenuOpen = $state(false);
   let factoryMenuOpen = $state(false);
   let barWidth = $state(0);
@@ -135,81 +116,14 @@
     if (project && tab) runtime.selectScope({project: project.id, target: tab.id});
   }
 
-  let appMenuOpen = $state(false);
-  const exit = windowExit();
-  let updating = $state(false);
-
-  /** 当前主题的可读标签（应用菜单里显示当前选中项）。 */
-  let themeLabel = $derived(
-    runtime.theme === "system" ? "跟随系统" : runtime.theme === "light" ? "亮色" : "深色",
-  );
-
-  const zoomKey = "metatorio.uiZoom";
-  const zoomLevels = [75, 80, 90, 100, 110, 125, 140, 150];
-  let zoom = $state(100);
-  let zoomBusy = $state(false);
-
-  async function setZoom(percent: number) {
-    if (zoomBusy || !zoomLevels.includes(percent) || percent === zoom) return;
-    zoomBusy = true;
-    try {
-      await getCurrentWebview().setZoom(percent / 100);
-      zoom = percent;
-      try { localStorage.setItem(zoomKey, String(percent)); } catch { /* 仅本次有效 */ }
-    } catch {
-      onShowNotice("无法调整界面缩放，请检查 WebView 是否支持缩放。");
-    } finally {
-      zoomBusy = false;
-    }
-  }
-
-  onMount(() => {
-    try { void setZoom(Number(localStorage.getItem(zoomKey))); } catch { /* 使用默认值 */ }
-    getVersion().then((v) => (appVersion = v)).catch(() => {});
-  });
-
   function closeMenus() {
     projectMenuOpen = false;
     factoryMenuOpen = false;
-    appMenuOpen = false;
     onMenuOpen?.();
   }
 
-  async function checkForUpdate() {
-    if (updating) return;
-    updating = true;
-    try {
-      const update = await updaterCheck();
-      if (!update) {
-        onShowNotice("当前已是最新版本");
-        return;
-      }
-      try {
-        const accepted = await new Promise<boolean>(resolve => onRequestConfirm({
-          message: `发现新版本 ${update.version}。下载完成后会检查未保存的修改，再安装并重启。`,
-          confirmLabel: "下载并更新",
-          action: () => resolve(true),
-          cancel: () => resolve(false),
-        }));
-        if (!accepted) return;
-        onShowNotice("正在下载更新…");
-        await update.download();
-        await exit.request(async () => {
-          await update.install();
-          await relaunch();
-        });
-      } finally {
-        await update.close().catch(() => {});
-      }
-    } catch (error) {
-      onShowNotice(`更新失败：${String(error)}`);
-    } finally {
-      updating = false;
-    }
-  }
-
   function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key === "Escape" && (projectMenuOpen || factoryMenuOpen || appMenuOpen)) {
+    if (event.key === "Escape" && (projectMenuOpen || factoryMenuOpen)) {
       if (factoryMenuOpen) menuAnchor?.focus();
       closeMenus();
     }
@@ -235,7 +149,6 @@
       onclick={() => {
         projectMenuOpen = !projectMenuOpen;
         factoryMenuOpen = false;
-        appMenuOpen = false;
         onMenuOpen?.();
       }}
     >
@@ -275,11 +188,6 @@
           title="从 JSON 预览和求解独立模型，不修改项目"
           onclick={() => { projectMenuOpen = false; onOpenActivityCatalog(); }}
         >外部生产模型…</button>
-        {#if nativeGames().length}
-          <button title="打开独立游戏文档，运行求解或其他扩展功能"
-            onclick={() => { projectMenuOpen = false; onOpenDocument(); }}
-          >游戏文档…</button>
-        {/if}
         {#if project}
           {@const currentProject = project}
           <div class="menu-sep"></div>
@@ -508,69 +416,6 @@
     </span>
     <span class="status-action">数据</span>
   </button>
-
-  <!-- 应用菜单：外观 / 加载数据 / 更新 / 版本 -->
-  <div class="menu-wrap">
-    <button
-      class="icon-btn"
-      aria-label="应用菜单"
-      aria-expanded={appMenuOpen}
-      title="应用菜单：外观、缩放、字体、加载数据、新手引导、检查更新、版本"
-      onclick={() => {
-        appMenuOpen = !appMenuOpen;
-        projectMenuOpen = false;
-        factoryMenuOpen = false;
-        onMenuOpen?.();
-      }}
-    >⋯</button>
-    {#if appMenuOpen}
-      <div class="menu-catcher" aria-hidden="true" onclick={() => (appMenuOpen = false)}></div>
-      <div class="menu app-menu">
-        <div class="menu-label">外观</div>
-        <div class="theme-switch" role="group" aria-label="主题">
-          <button
-            class:active={runtime.theme === "system"}
-            title="跟随系统深色 / 亮色外观"
-            onclick={() => runtime.setTheme("system")}
-          >系统</button>
-          <button
-            class:active={runtime.theme === "light"}
-            title="使用亮色外观"
-            onclick={() => runtime.setTheme("light")}
-          >亮色</button>
-          <button
-            class:active={runtime.theme === "dark"}
-            title="使用深色外观"
-            onclick={() => runtime.setTheme("dark")}
-          >深色</button>
-        </div>
-        <div class="menu-label">界面缩放</div>
-        <div class="theme-switch" role="group" aria-label="界面缩放">
-          <button aria-label="缩小界面" disabled={zoomBusy || zoom === zoomLevels[0]}
-            onclick={() => setZoom(zoomLevels[zoomLevels.indexOf(zoom) - 1])}>−</button>
-          <button title="恢复到 100%" disabled={zoomBusy} onclick={() => setZoom(100)}>{zoom}%</button>
-          <button aria-label="放大界面" disabled={zoomBusy || zoom === zoomLevels.at(-1)}
-            onclick={() => setZoom(zoomLevels[zoomLevels.indexOf(zoom) + 1])}>＋</button>
-        </div>
-        <button
-          title="分别选择界面字体与代码字体，设置只保存在本机"
-          onclick={() => { appMenuOpen = false; onOpenFontSettings(); }}
-        >字体设置…</button>
-        <ReferenceProvider capability="browse" label="原型详情来源" />
-        <div class="menu-sep"></div>
-        <button onclick={() => { appMenuOpen = false; onOpenLoadGame(); }}>加载游戏数据…</button>
-        <button
-          onclick={() => { closeMenus(); onGuide(); }}
-        >新手引导</button>
-        <button disabled={updating} onclick={() => { appMenuOpen = false; checkForUpdate(); }}>
-          {updating ? "正在处理更新…" : "检查更新…"}
-        </button>
-        <div class="menu-note">
-          切向量化 v{appVersion || "—"} · 当前 {themeLabel}
-        </div>
-      </div>
-    {/if}
-  </div>
 </header>
 
 <style>
@@ -872,12 +717,6 @@
     box-shadow: var(--shadow-strong);
   }
 
-  .menu.app-menu {
-    left: auto;
-    right: 0;
-    width: 238px;
-  }
-
   .menu.project-menu {
     width: 292px;
   }
@@ -963,43 +802,6 @@
     height: 1px;
     margin: 5px 4px;
     background: var(--line);
-  }
-
-  .menu-note {
-    padding: 7px 8px 3px;
-    margin-top: 4px;
-    color: var(--faint);
-    border-top: 1px solid var(--line);
-    font-family: var(--mono);
-    font-size: 9px;
-    line-height: 1.5;
-  }
-
-  .theme-switch {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 2px;
-    padding: 2px;
-    background: var(--input-bg);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-  }
-
-  .theme-switch button {
-    min-height: 26px;
-    justify-content: center;
-    padding: 0 6px;
-    color: var(--muted);
-    font-size: 10.5px;
-    text-align: center;
-    transition: background var(--transition-fast), color var(--transition-fast);
-  }
-
-  .theme-switch button.active {
-    color: var(--accent-ink);
-    background: var(--accent);
-    box-shadow: none;
-    font-weight: 700;
   }
 
   .unsaved-dot,

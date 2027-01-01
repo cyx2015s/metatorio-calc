@@ -24,14 +24,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
             split_mechanics: 0, extra_rounded_machines: 0, cyclic_groups: 0,
           }};
         }
-        if (command === 'icon') {
-          const canvas = document.createElement('canvas');
-          canvas.width = canvas.height = 32;
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = args.ty === 'quality' ? '#237bea' : '#b8b8b8';
-          ctx.fillRect(0, 0, 32, 32);
-          return Array.from(atob(canvas.toDataURL().split(',')[1]), c => c.charCodeAt(0));
-        }
+        if (command === 'document_asset') return window.__sampleAsset(args.key);
         return raw(command, args);
       };
       window.__expandRow = async args => {

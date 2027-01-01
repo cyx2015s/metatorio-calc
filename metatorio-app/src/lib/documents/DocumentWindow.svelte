@@ -5,13 +5,16 @@
     nativeGames, refreshTabs, type OpenRequest,
   } from "./session.svelte";
   import { WindowExit } from "./exit.svelte";
-  import { DocumentTabs, type Pane } from "./tabs.svelte";
+  import { DocumentTabs, type Menu, type Pane } from "./tabs.svelte";
   import GameDocument from "./GameDocument.svelte";
 
-  let { views = [] }: { views?: {
-    game: string;
-    render: Snippet;
-  }[] } = $props();
+  import WindowMenu from "./WindowMenu.svelte";
+
+  let { views = [], tools, children }: {
+    views?: { game: string; render: Snippet }[];
+    tools?: Menu;
+    children?: Snippet;
+  } = $props();
   const installed = $derived(views.filter(view => hasEditor(view.game)));
   const exit = new WindowExit();
   const tabs = new DocumentTabs();
@@ -66,7 +69,7 @@
   function receive(startup = false) {
     const target = tabs.current;
     const changed = () => !startup && (tabs.current !== target || tabs.selected?.draft
-      || tabs.active?.blocked || exit.busy || !!exit.question);
+      || tabs.overlay || tabs.active?.blocked || exit.busy || !!exit.question);
     const deferred = changed();
     inbox = inbox.then(async () => {
       const batch = await documents.takeOpenRequests();
@@ -162,8 +165,10 @@
           <button title="另存为 (Ctrl+Shift+S)" disabled={!actions.saveAs || actions.blocked} onclick={actions.saveAs}>另存为…</button>
         </div>
       {/if}
+      <WindowMenu {tools} editor={actions?.menu} />
     </div>
   {/if}
+  {@render children?.()}
   {#if waiting.length}
     {@const next = waiting[0]}
     <div class="inbox">

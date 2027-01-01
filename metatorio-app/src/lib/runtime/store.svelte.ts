@@ -18,15 +18,6 @@ import { scopeMessage, isSelectedScope, type ScopeAddress } from "./scope";
 import { IconCache } from "./icon-cache";
 import { CatalogNameIndex } from "./catalog-names.ts";
 import {
-  THEME_KEY,
-  UI_FONT_KEY,
-  MONO_FONT_KEY,
-  type ThemeMode,
-  applyThemeToDocument,
-  applyFontsToDocument,
-  persistFontPreference,
-} from "./theme-fonts.ts";
-import {
   MechanicFlowCache, MechanicFlowPages, type RowPreview,
 } from "$lib/mechanic-filter";
 import { diagnosticFrom } from "$lib/diagnostic";
@@ -261,55 +252,6 @@ class RuntimeStore {
     return project == null ? this.history.workspace : this.history.projects.find(([id]) => id === project)?.[1];
   }
   readonly activeHistory = $derived(this.historyFor(this.selectedProjectId));
-
-  /** 主题模式：system(跟随系统) / light / dark。不会写死，用户可选。 */
-  theme = $state<ThemeMode>("system");
-  private themeMedia: MediaQueryList | null = null;
-  /** 启动时读回存储的主题并监听系统偏好变化（system 模式下实时跟随）。 */
-  initTheme(): void {
-    const saved = typeof localStorage !== "undefined" ? localStorage.getItem(THEME_KEY) : null;
-    this.theme = saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
-    if (typeof window === "undefined") return;
-    if (!this.themeMedia) {
-      this.themeMedia = window.matchMedia("(prefers-color-scheme: light)");
-      this.themeMedia.addEventListener("change", () => {
-        if (this.theme === "system") applyThemeToDocument(this.theme);
-      });
-    }
-    applyThemeToDocument(this.theme);
-  }
-  setTheme(mode: ThemeMode): void {
-    this.theme = mode;
-    if (typeof localStorage !== "undefined") localStorage.setItem(THEME_KEY, mode);
-    applyThemeToDocument(this.theme);
-  }
-
-  /** 界面 / 代码字体：纯前端偏好，保存在 localStorage，不进入项目文档或后端。 */
-  uiFont = $state("");
-  monoFont = $state("");
-
-  /** 启动时读回本地字体设置；空字符串表示使用 app.css 的默认字体。 */
-  initFonts(): void {
-    this.uiFont = typeof localStorage !== "undefined" ? localStorage.getItem(UI_FONT_KEY) ?? "" : "";
-    this.monoFont = typeof localStorage !== "undefined" ? localStorage.getItem(MONO_FONT_KEY) ?? "" : "";
-    applyFontsToDocument(this.uiFont, this.monoFont);
-  }
-
-  setUiFont(name: string): void {
-    this.uiFont = persistFontPreference(UI_FONT_KEY, name);
-    applyFontsToDocument(this.uiFont, this.monoFont);
-  }
-
-  setMonoFont(name: string): void {
-    this.monoFont = persistFontPreference(MONO_FONT_KEY, name);
-    applyFontsToDocument(this.uiFont, this.monoFont);
-  }
-
-  resetFonts(): void {
-    this.uiFont = persistFontPreference(UI_FONT_KEY, "");
-    this.monoFont = persistFontPreference(MONO_FONT_KEY, "");
-    applyFontsToDocument(this.uiFont, this.monoFont);
-  }
 
   private registeredContexts = $state.raw<ContextInfo[]>([]);
   profileCompilers = $state<ContextList["profile_compilers"]>([]);

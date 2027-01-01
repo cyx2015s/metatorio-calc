@@ -84,7 +84,7 @@ withBrowser({
       if (cmd === 'sync_document') return { ...await base(cmd, args), revision,
         solve_generations: window.__scopeVersions(doc, generation),
         inspection_catalog:[{field:'demo.groups@1', label:'显示分组', default_json:'true',editor:'toggle'}] };
-      if (cmd === 'plugin:event|listen' && args.event === 'document-changed') {
+      if (cmd === 'plugin:event|listen' && args.event === 'workspace-changed') {
         window.moveSibling = insert => {
           // Undo restores another factory before the selected owner, redo
           // removes it again. The selected solve generation is unchanged.
@@ -92,15 +92,15 @@ withBrowser({
             mechanics:[], targets:[], external_inputs:[], target_expressions:[],
             budgets:[{metric:'cost',min:null,max:90,penalty:null}] });
           else project.scopes.shift();
-          callbacks.get(args.handler)({payload:++revision});
+          callbacks.get(args.handler)({payload:{game:'factorio',revision:++revision}});
         };
         window.externalFactoryEdit = () => {
           factory.targets[0].amount += 1;
-          callbacks.get(args.handler)({payload:advance()});
+          callbacks.get(args.handler)({payload:{game:'factorio',revision:advance()}});
         };
         window.externalBudgetEdit = budgets => {
           factory.budgets = budgets;
-          callbacks.get(args.handler)({payload:advance()});
+          callbacks.get(args.handler)({payload:{game:'factorio',revision:advance()}});
         };
       }
       const setting = cmd === 'dispatch' && window.__projectSetting(args.message)?.['set-value'];
@@ -411,7 +411,7 @@ withBrowser({
     assert.equal(await save.count(),0,'stale draft is no longer offered for retry');
     assert.deepEqual(await page.evaluate(() => window.budgetWrites[1].expected),q.budgets);
 
-    // Even a missing document-changed event should not allow the old draft
+    // Even a missing workspace-changed event should not allow the old draft
     // to overwrite somebody else's limits on a second click.
     await max.fill('11');
     await page.evaluate(() => window.silentLimit(9));

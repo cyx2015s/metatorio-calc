@@ -71,8 +71,12 @@ async function exercise(page, url) {
   await highlight('create');
   await button('创建').click();
   for (const key of ['targets', 'energy', 'custom']) {
-    await highlight(key);
-    assert.ok(await page.locator('.rail-scroll').evaluate(el => el.clientHeight >= 180));
+    const target = await highlight(key);
+    assert.ok(await target.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const at = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return el.contains(at);
+    }), '引导应露出可操作的控件 ' + key);
     await guide.getByText('下一步').click();
   }
   const narrow = await page.locator('[data-guide="more"]').count();

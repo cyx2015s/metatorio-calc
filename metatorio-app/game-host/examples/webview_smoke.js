@@ -100,11 +100,12 @@ window.addEventListener("load", async () => {
     await wait("editor ready", () => field("item"));
     await operation("");
     await solve(2, 1);
-    await click("下载文档副本");
-    // Wait for the writer's warnings. Never confirm an actual download.
-    await wait("saved", () => button("了解变更并下载副本"));
+    await click("另存为…");
+    await status("已保存 edited.json");
     phase("reopen saved order");
     await click("更换文档或范围");
+    await click("选择文件…");
+    await wait("saved file", () => find(".setup strong")?.textContent === "edited.json");
     await click("选择配套数据并打开…");
     await checkResult(2, 1, true);
     await operation("");
@@ -120,13 +121,14 @@ window.addEventListener("load", async () => {
     await status("已撤销");
     await checkResult(3, 1.5, true);
     await editTarget();
-    await wait("dirty", () => button("还原") && !button("下载文档副本"));
+    await wait("draft", () => button("应用修改") && !button("下载文档副本"));
     phase("close draft");
-    await wait("exit confirmation", () => button("放弃并退出"));
+    await wait("exit confirmation", () => button("放弃并退出")
+      && find("dialog.confirm")?.textContent.includes("未应用的草稿"));
     // Hand off to the native harness before closing the last window.
     phase("confirm exit");
     await wait("window close", () => false);
   } catch (error) {
-    phase("failed " + error.message);
+    phase("failed " + error.message + " · " + document.body.innerText.slice(0, 360));
   }
 }, {once:true});

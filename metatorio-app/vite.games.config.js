@@ -27,7 +27,7 @@ export default defineConfig({
         for (const key of this.getModuleIds()) {
           const id = normalizePath(key);
           bridge ||= id.endsWith("/src/lib/runtime/game-bindings.ts");
-          if (/\/src\/(routes|lib\/mechanics)\//.test(id) ||
+          if (/\/src\/(routes|lib\/(mechanics|factorio))\//.test(id) ||
               /\/src\/lib\/runtime\/(bindings|client|store\.svelte|games\.svelte)\.ts/.test(id) ||
               /\/node_modules\/(cytoscape|elkjs|@tauri-apps\/plugin-[^/]+)\//.test(id)) {
             this.error(`Workspace dependency in the document frontend: ${id}`);

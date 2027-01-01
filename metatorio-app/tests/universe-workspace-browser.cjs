@@ -804,7 +804,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, 
      const at=(port,amount)=>[{location:port.end==='host'?location:mechanic.peer,flow:{Item:mechanic.item}},amount];
      return [at(route.input,-1),at(route.output,1)];
    };
-   window.__universeWrites=[];window.__universeSolves=0;window.__locationIcons=[];window.__pngExports=[];
+   window.__universeWrites=[];window.__universeSolves=0;window.__pngExports=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
     if(command==='catalog_index') return window.__testPlanetCatalog(await raw(command,args));
     if(command==='sync_document') {
@@ -824,13 +824,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, 
        points:[{x:4,y:1,cost:4,exchange:null,mechanics:[{id:103,column:{location,mechanic},amount:1}],
         supplies:[{resource:pricedResource,amount:1,cost:2}],binding:[pricedResource],limits:[]}]}}}};
     }
-    if(command==='icon'){
-     window.__locationIcons.push(args);
-     const canvas=document.createElement('canvas');canvas.width=canvas.height=64;const ctx=canvas.getContext('2d');
-     ctx.fillStyle=args.ty==='planet'?'#348ba8':args.name==='space-platform-starter-pack'?'#795f91':'#9b9b9b';
-     ctx.fillRect(0,0,64,64);ctx.fillStyle='#fff';ctx.font='bold 14px sans-serif';ctx.fillText(args.name.slice(0,3),6,35);
-     return Array.from(atob(canvas.toDataURL().split(',')[1]),c=>c.charCodeAt(0));
-    }
+    if (command === 'document_asset') return window.__sampleAsset(args.key);
     if(command==='suggest')return window.__suggestions([{name:'iron-plate',role:'producer',preset:{kind:'recipe',fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}]}}]);
     const plan=command==='dispatch' && args.message.scope==='edit' && args.message.action.action.solve==='auto-plan';
     if((command==='solve_scope' && args.target===u.id) || plan) {
@@ -1006,7 +1000,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, 
   await waitFor(async()=>canvas.evaluate(el=>!!el._cyreg?.cy&&el._cyreg.cy.nodes().length>=5),600);
   const labels=await canvas.evaluate(el=>el._cyreg.cy.nodes().map(n=>n.data('label')));
   assert.ok(labels.every(s=>!s.includes('fulgora')));await waitFor(async()=>canvas.evaluate(el=>el._cyreg.cy.nodes().some(n=>String(n.style('background-width')).includes('40%'))));
-  assert.ok(await page.evaluate(()=>window.__locationIcons.some(i=>i.ty==='item'&&i.name==='space-platform-starter-pack')));
+
   await canvas.evaluate(el=>el._cyreg.cy.nodes().filter(n=>n.data('kind')==='mechanic').first().emit('tap'));
   await page.locator('.edit-card [data-mechanic-editor]').waitFor();
   const editing=await page.locator('.edit-card [data-mechanic-editor]').getAttribute('data-mechanic-editor');

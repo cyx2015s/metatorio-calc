@@ -29,14 +29,12 @@
   let {
     dataOpen = $bindable(false),
     loadGameOpen = $bindable(false),
-    fontSettingsOpen = $bindable(false),
     project,
     onRenameContext,
     onRequestConfirm,
   }: {
     dataOpen: boolean;
     loadGameOpen: boolean;
-    fontSettingsOpen: boolean;
     project: ProjectDocument | null;
     onRenameContext: (context: ContextInfo) => void;
     onRequestConfirm: (state: ConfirmState) => void;
@@ -244,17 +242,8 @@
   }
 
   const dataBackdrop = createBackdropClose(() => leaveProfile("close"));
-  const fontSettingsBackdrop = createBackdropClose(() => (fontSettingsOpen = false));
   const loadGameBackdrop = createBackdropClose(() => (loadGameOpen = false));
-
-  function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key === "Escape" && fontSettingsOpen) {
-      fontSettingsOpen = false;
-    }
-  }
 </script>
-
-<svelte:window onkeydown={handleWindowKeydown} />
 
 <!-- ══ 游戏数据（上下文与缓存管理） ══ -->
 {#if dataOpen}
@@ -438,81 +427,6 @@
         <button class="btn ghost" onclick={() => (dataOpen = false)}>关闭</button>
       </footer>
       {/if}
-    </div>
-  </div>
-{/if}
-
-<!-- ══ 字体设置（纯前端，localStorage） ══ -->
-{#if fontSettingsOpen}
-  <div
-    class="backdrop"
-    role="button"
-    tabindex="0"
-    {...fontSettingsBackdrop}
-  >
-    <div class="mini-modal font-modal" role="dialog" aria-modal="true" aria-label="字体设置">
-      <div class="mini-title">字体设置</div>
-      <p class="font-hint">分别指定界面文字与数值/代码使用的字体。设置只保存在本机浏览器中，不写入项目文件。</p>
-
-      <div class="font-section">
-        <label for="ui-font">界面字体</label>
-        <input
-          id="ui-font"
-          type="text"
-          list="ui-font-presets"
-          value={runtime.uiFont}
-          placeholder="默认：Inter / 系统 UI"
-          spellcheck="false"
-          oninput={(event) => runtime.setUiFont(event.currentTarget.value)}
-        />
-        <datalist id="ui-font-presets">
-          <option value="system-ui"></option>
-          <option value="Microsoft YaHei"></option>
-          <option value="Noto Sans SC"></option>
-          <option value="PingFang SC"></option>
-          <option value="LXGW WenKai"></option>
-          <option value="Sarasa Gothic SC"></option>
-          <option value="Inter"></option>
-          <option value="IBM Plex Sans"></option>
-          <option value="Segoe UI"></option>
-        </datalist>
-        <div class="font-preview ui">
-          <strong>切向量化</strong>
-          <span>生产目标 5.0/s · 电磁科技包（粉瓶）· 已启用 · 114.514</span>
-        </div>
-      </div>
-
-      <div class="font-section">
-        <label for="mono-font">代码字体</label>
-        <input
-          id="mono-font"
-          type="text"
-          list="mono-font-presets"
-          value={runtime.monoFont}
-          placeholder="默认：JetBrains Mono / 等宽"
-          spellcheck="false"
-          oninput={(event) => runtime.setMonoFont(event.currentTarget.value)}
-        />
-        <datalist id="mono-font-presets">
-          <option value="JetBrains Mono"></option>
-          <option value="Cascadia Code"></option>
-          <option value="Fira Code"></option>
-          <option value="Sarasa Term SC Nerd"></option>
-          <option value="Consolas"></option>
-          <option value="SF Mono"></option>
-          <option value="Sarasa Mono SC"></option>
-          <option value="ui-monospace"></option>
-        </datalist>
-        <div class="font-preview mono">
-          <span>SC 128.426 · iron-plate 43.8/s · 1,234.56 · 0x1F600</span>
-        </div>
-      </div>
-
-      <p class="font-hint">输入系统已安装的字体名；留空恢复默认。也可以直接粘贴完整的 font-family 列表（逗号分隔）。</p>
-      <div class="mini-actions">
-        <button class="btn ghost" onclick={() => runtime.resetFonts()}>恢复默认</button>
-        <button class="btn primary" onclick={() => (fontSettingsOpen = false)}>完成</button>
-      </div>
     </div>
   </div>
 {/if}
@@ -808,71 +722,6 @@
 
   .mini-modal.load-game {
     width: min(480px, 100%);
-  }
-
-  .font-modal {
-    width: min(520px, 100%);
-  }
-
-  .font-section {
-    display: grid;
-    gap: 5px;
-  }
-
-  .font-section > label {
-    color: var(--faint);
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-  }
-
-  .font-section input {
-    width: 100%;
-    font-size: 12px;
-  }
-
-  .font-preview {
-    min-width: 0;
-    display: grid;
-    gap: 3px;
-    padding: 9px 11px;
-    overflow: hidden;
-    background: var(--input-bg);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-  }
-
-  .font-preview.ui {
-    font-family: var(--sans);
-  }
-
-  .font-preview.mono {
-    font-family: var(--mono);
-    font-size: 12px;
-  }
-
-  .font-preview strong {
-    overflow: hidden;
-    font-size: 14px;
-    font-weight: 650;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .font-preview span {
-    overflow: hidden;
-    color: var(--muted);
-    font-size: 11px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .font-hint {
-    margin: 0;
-    color: var(--muted);
-    font-size: 10px;
-    line-height: 1.55;
   }
 
   .mini-title {

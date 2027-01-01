@@ -74,7 +74,7 @@
     function update() {
       frame = 0;
       const target = keys.map(key => document.querySelector<HTMLElement>(`[data-guide="${key}"]`)).find(Boolean);
-      if (!target || !panel || document.querySelector(".app-menu") ||
+      if (!target || !panel ||
           (document.querySelector(".factory-menu") && !target.closest(".factory-menu"))) {
         visible = false;
         reveal = true;

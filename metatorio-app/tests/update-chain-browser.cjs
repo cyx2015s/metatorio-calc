@@ -100,7 +100,7 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   await waitFor(async()=>await run(()=>window.__updatePending.filter(p=>p.command==='dispatch').length===2));
   const receipts=await run(()=>window.__updatePending.filter(p=>p.command==='dispatch').map(p=>p.revision));
   assert.deepEqual(receipts,[2,3]);
-  await run(()=>window.__updateEmit('document-changed',3));
+  await run(()=>window.__updateEmit('workspace-changed',{game:'factorio',revision:3}));
   await waitFor(async()=>(await page.locator('[data-mechanic-id="1"] .enabled').getAttribute('aria-checked'))==='true');
   await run(async()=>{window.__updatePending.filter(p=>p.command==='dispatch')[0].resolve();await window.__editA;});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.busy}),true);
@@ -122,7 +122,7 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');for(const command of ['productivity','milestones_ordered','accessibility'])window.__updateDeferred.add(command);r.accessibility=null;window.__oldDerived=Promise.all([r.refreshProductivity(),r.refreshOrderedMilestones(),r.ensureAccessibility()]);});
   await waitFor(async()=>await run(()=>['productivity','milestones_ordered','accessibility'].every(command=>window.__updatePending.some(p=>p.command===command))));
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateDeferred.clear();await r.selectProject(10);await r.ensureAccessibility();for(const p of window.__updatePending.filter(p=>['productivity','milestones_ordered','accessibility'].includes(p.command)))p.resolve();await window.__oldDerived;});
-  assert.deepEqual(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return {mining:r.productivityInfo.mining,milestones:r.orderedMilestones,accessibility:r.accessibility}}),{mining:10,milestones:[],accessibility:[]});
+  assert.deepEqual(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return {mining:r.productivityInfo.mining,milestones:r.orderedMilestones,iron:r.accessibility?.item?.includes('iron-plate') ?? false}}),{mining:10,milestones:[],iron:false});
   assert.deepEqual(errors,[]);
   console.log('Update chain passed: immediate edits, refresh ordering, scoped solve cache, stale replies, no-op selection and overlapping dispatches.');
 }).catch(error=>{console.error(error);process.exitCode=1;});

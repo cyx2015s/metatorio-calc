@@ -40,7 +40,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
     const pause = () => new Promise(resolve => probe.deferred.push(resolve));
     ipc.invoke = async (cmd, args) => {
-      if (cmd === 'project_save_path') return probe.path;
+      if (cmd === 'workspace_tabs') {
+        const state = await base(cmd, args);
+        state.tabs[0].file = {name:probe.path.split('/').pop(),binding:probe.path,protected:false};
+        return state;
+      }
       if (cmd === 'sync_document' && probe.replaced) {
         const frame = await base(cmd, args);
         for (const row of frame.context_generations) row[1]++;

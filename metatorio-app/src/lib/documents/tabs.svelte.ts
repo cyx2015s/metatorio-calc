@@ -1,11 +1,14 @@
-import { getContext, setContext } from "svelte";
+import { getContext, setContext, type Snippet } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import type { ChosenDocument } from "$lib/runtime/game-bindings";
 import type { OpenRequest } from "./session.svelte";
 import { windowExit } from "./exit.svelte";
 import { gameTabs } from "./session.svelte";
 
+export type Menu = Snippet<[close: () => void]>;
+
 export type Actions = {
+  readonly menu?: Menu;
   readonly undo?: () => void;
   readonly redo?: () => void;
   readonly save?: () => void;
@@ -52,6 +55,11 @@ export class DocumentTabs {
   items = $state.raw<DocumentTab[]>([]);
   current = $state.raw<DocumentTab | string | null>(null);
   #serial = 0;
+  menuOpen = $state(false);
+
+  get overlay() {
+    return this.menuOpen || !!document.querySelector("dialog:modal");
+  }
 
   constructor() {
     setContext(key, this);
@@ -69,10 +77,11 @@ export class DocumentTabs {
       // Keep an empty editor accessible so it can create its first document.
       for (const tab of tabs.length ? tabs : [null]) {
         const id = tab?.id ?? null;
+        const draft = !!tab && view.draft(tab.id);
         pages.push({
           key: JSON.stringify([game, id]),
-          title: tab?.title || "项目", game, draft: !!tab && view.draft(tab.id),
-          modified: !!tab && (tab.modified || view.draft(tab.id)),
+          title: tab?.title || "项目", game, draft,
+          modified: draft || !!tab?.modified,
           busy: view.busy(id),
           selected: this.current === game && (id === null || view.selection === id),
           select: () => {
@@ -97,7 +106,7 @@ export class DocumentTabs {
   }
 
   keydown(event: KeyboardEvent) {
-    if (event.isComposing || event.defaultPrevented || this.exit.question || this.exit.busy) return;
+    if (this.overlay || event.isComposing || event.defaultPrevented || this.exit.question || this.exit.busy) return;
     const active = this.active;
     if (!active) return;
     if (event.key === "Escape" && !event.repeat && active.escape && !active.blocked) {

@@ -48,6 +48,7 @@ fn main() -> Result<()> {
         }
         thread::sleep(Duration::from_millis(100));
     }
+    outcome?;
     Err(format!("Could not remove temporary WebView profile {profile:?}").into())
 }
 
@@ -81,7 +82,10 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
     let config = windows.remove(0);
     let confirmed = Arc::new(AtomicBool::new(false));
     let ready = confirmed.clone();
+    let saved = profile.join("edited.json");
+    let picker_file = metatorio_game_tauri::DocumentPicker::new(move |_| Ok(Some(saved.clone())));
     let app = metatorio_game_tauri::desktop(games, vec![launch])
+        .manage(picker_file)
         .manage(picker)
         .setup(move |app| {
             WebviewWindowBuilder::from_config(app, &config)?
@@ -108,7 +112,11 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
                             ready.store(true, SeqCst);
                             window.eval("document.querySelector('dialog.confirm button:last-child').click()")
                         }
-                        _ if step.starts_with("failed ") => return window.app_handle().exit(1),
+                        _ if step.starts_with("failed ") => {
+                    let window = window.clone();
+                    thread::spawn(move || { let _ = window.destroy(); });
+                    return;
+                }
                         _ => return,
                     };
                     if let Err(error) = requested {

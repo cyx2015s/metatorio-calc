@@ -86,11 +86,7 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
       return row;
      });
      if(command==='solve_scope' && args.target===entry.factory)return {session:'browser',...entry.solved};
-     if(command==='icon') {
-      const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
-      const ctx=canvas.getContext('2d');ctx.fillStyle=args.ty==='planet'?'#4b9cbd':'#8b9b65';ctx.fillRect(0,0,32,32);
-      return Array.from(atob(canvas.toDataURL().split(',')[1]),c=>c.charCodeAt(0));
-     }
+     if (command === 'document_asset') return window.__sampleAsset(args.key);
      if(command==='begin_network_png') {
       return window.__nativePng(command,{...args,fileName:`fixture-${entry.factory}-${window.__realFixtureExports.length}.png`});
      }

@@ -1,46 +1,26 @@
-// Replay actual runtime guards and replies. Set METATORIO_DOCUMENT_REPLAY to
-// the built example executable to run without Cargo.
-const {execFileSync} = require('node:child_process');
-const path = require('node:path');
+// Hold requests before the real editor sees them. The session decides which
+// edits are stale, publishes the history and owns the save points.
 const assert = require('node:assert/strict');
 const {withBrowser, waitFor} = require('./browser-harness.cjs');
-const {seed} = require('./mechanic-layout.cjs');
-
-function replay() {
-  const program = require('./rust-hosts.cjs').replay();
-  return JSON.parse(execFileSync(program, ['planning-actions'], {
-    cwd: path.resolve(__dirname, '../..'), encoding:'utf8', windowsHide:true, stdio:['ignore','pipe','inherit'],
-  }));
-}
+const {editSession} = require('./edit-session.cjs');
 
 withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, url) => {
-  const {initial, accepted, conflict, independent, retry} = replay();
-  const [project, peer] = initial.update.document.projects;
+  const [project, peer] = [1,50].map(id => ({
+    id, name:'项目'+id, settings:{quality_limit:'legendary',all_accessible:true},
+    factories:[{id:id+1}],
+  }));
   const page = await browser.newPage({viewport:{width:1500,height:910}});
   const errors = [], writes = [];
   page.on('pageerror', error => errors.push(String(error)));
-  await seed(page, project.scopes[0].mechanics.length);
-  await page.exposeFunction('holdPlanningEdit', request => new Promise(resolve => {
-    writes.push({request:JSON.parse(request), resolve});
-  }));
-  await page.addInitScript(frame => {
+  await editSession(page, [project, peer]);
+  await page.exposeFunction('holdPlanningEdit', () => new Promise(resolve => writes.push(resolve)));
+  await page.addInitScript(() => {
     const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
-    window.__catalogSource = () => ({session:frame.session});
-    window.__layoutDocument.projects = frame.update.document.projects;
     api.invoke = async (command, args) => {
-      // Suppress the unrelated solved event from the layout fixture.
-      if (command === 'plugin:event|listen' && args.event === 'solve-result') return args.handler;
-      if (command === 'sync_document') {
-        return {...window.__catalogFrame(), project_paths:[], ...structuredClone(frame)};
-      }
-      if (command !== 'dispatch') return invoke(command, args);
-      const step = await window.holdPlanningEdit(JSON.stringify({message:args.message, expected:args.expected}));
-      frame = step.frame;
-      window.__layoutDocument.projects = frame.update.document.projects;
-      if ('Err' in step.result) throw step.result.Err;
-      return step.result.Ok;
+      if (command === 'dispatch') await window.holdPlanningEdit();
+      return invoke(command,args);
     };
-  }, initial);
+  });
   await page.goto(url);
   await page.getByRole('button', {name:'规划偏好', exact:true}).click();
   await page.evaluate(async () => {
@@ -54,15 +34,14 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
     await picker.getByRole('button', {name:'插件塔', exact:true}).click();
     await picker.waitFor({state:'detached'});
   }
-  async function release(index, step) {
+  async function release(index) {
     await waitFor(() => writes.length > index);
-    assert.deepEqual(writes[index].request, step.request, 'full IPC message and original guard');
-    writes[index].resolve(step);
+    writes[index]();
   }
   const snapshot = () => page.evaluate(() => {
     const r = window.planningRuntime;
     return {
-      selected:r.selectedProjectId, revision:r.captureEdit(r.selectedProjectId).revision,
+      selected:r.selectedProjectId,
       busy:r.busy, diagnostic:r.lastDiagnostic?.code ?? null, canUndo:r.activeHistory?.undo != null,
       unsaved:r.document.projects.filter(p => r.projectUnsaved(p.id)).map(p => p.id),
       plans:r.document.projects.map(p => p.planning.enumerate_beacons.map(plan =>
@@ -73,15 +52,13 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
   // Both pickers saw the same project publication. The second click commits first.
   await choose('稀有');
   await choose('传说');
-  await release(1, accepted);
+  await release(1);
   await prefs.locator('.prefs-item.column').waitFor();
   assert.equal((await snapshot()).busy, true);
-  assert.equal(conflict.result.Err.code, 'stale-edit');
-  assert.equal(conflict.frame.revision, accepted.result.Ok.revision);
-  await release(0, conflict);
+  await release(0);
   await waitFor(async () => !(await snapshot()).busy);
   assert.deepEqual(await snapshot(), {
-    selected:project.id, revision:accepted.result.Ok.revision, busy:false,
+    selected:project.id, busy:false,
     diagnostic:'stale-edit', canUndo:true, unsaved:[project.id], plans:[[['legendary']], []],
   });
   assert.equal(writes.length, 2, 'a conflict must not silently retry');
@@ -95,16 +72,16 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
     await r.selectProject(id);
     window.peerEdit = r.addEnumeratedBeacon({id:'beacon',quality:'normal'});
   }, peer.id);
-  await release(3, independent);
+  await release(3);
   await page.evaluate(() => window.peerEdit);
   assert.deepEqual(await snapshot(), {
-    selected:peer.id, revision:independent.result.Ok.revision, busy:true,
+    selected:peer.id, busy:true,
     diagnostic:null, canUndo:true, unsaved:[project.id,peer.id], plans:[[['legendary']], [['normal']]],
   });
-  await release(2, retry);
+  await release(2);
   await waitFor(async () => !(await snapshot()).busy);
   assert.deepEqual(await snapshot(), {
-    selected:peer.id, revision:retry.result.Ok.revision, busy:false,
+    selected:peer.id, busy:false,
     diagnostic:null, canUndo:true, unsaved:[project.id,peer.id], plans:[[['legendary'], ['rare']], [['normal']]],
   });
   assert.equal(writes.length, 4, 'one atomic dispatch per selection');

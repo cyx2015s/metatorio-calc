@@ -1,6 +1,4 @@
-//! Emit runtime publications for the Svelte benchmark and guarded edit tests.
-#[path = "document_replay/planning.rs"]
-mod planning;
+//! Emit runtime publications for the Svelte synchronization benchmark.
 
 use metatorio_factorio_native::scenario::{cycle, document};
 use metatorio_runtime::{AppDocument, DocumentUpdate, FactoryId, ProjectId, Runtime};
@@ -22,7 +20,6 @@ fn prepare(mut document: AppDocument) -> Result<Runtime, Box<dyn std::error::Err
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rows = match std::env::args().nth(1).as_deref() {
-        Some("planning-actions") => return planning::emit(),
         Some(rows) => rows.parse::<usize>().expect("row count"),
         None => 10_000,
     };

@@ -234,7 +234,8 @@
 
 {#if renameTarget}
   <div class="backdrop" role="button" tabindex="0" {...renameTargetBackdrop}>
-    <div class="mini-modal">
+    <div class="mini-modal" role="dialog" aria-modal="true"
+      aria-label={renameTarget.kind === "project" ? "重命名项目" : "重命名工厂"}>
       <div class="mini-title">{renameTarget.kind === "project" ? "重命名项目" : "重命名工厂"}</div>
       <input
         use:autoSelect

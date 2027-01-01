@@ -107,7 +107,7 @@ async function verifyGameTools(browser, url) {
   await initialProject.waitFor();
   await page.locator('.project-trigger').click();
   await page.getByRole('button',{name:'重命名项目…'}).click();
-  const name = page.locator('.mini-modal input');
+  const name = page.getByRole('dialog',{name:'重命名项目'}).getByRole('textbox');
   await name.fill('合金车间');
   await name.press('Enter');
   await renamed.waitFor();
