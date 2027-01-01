@@ -13,7 +13,9 @@ mod catalog;
 mod context;
 mod editor;
 mod network_png;
-pub mod project_files;
+mod project_files;
+
+pub use metatorio_runtime::factorio::ID as GAME;
 
 pub use bindings::ipc;
 

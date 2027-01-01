@@ -2,7 +2,6 @@
   import "$lib/app.css";
   import { onMount, type Snippet } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte";
-  import type { DocumentTabs } from "$lib/documents/tabs.svelte";
   import DocumentWindow from "$lib/documents/DocumentWindow.svelte";
 
   let { children }: { children: Snippet } = $props();
@@ -13,26 +12,4 @@
   });
 </script>
 
-{#snippet workspaceNotice(tabs: DocumentTabs)}
-  {@const paths = runtime.requestedFiles}
-  {#if paths.length}
-    <div class="inbox">
-      <span role="status" title={paths.join("\n")}>
-        收到 {paths.length} 个文件，尚未导入。{paths[0]}{paths.length > 1 ? " 等" : ""}
-      </span>
-      <button class="btn" onclick={() => {
-        tabs.current = "factorio";
-        void runtime.answerFileRequests(() => tabs.acceptsFiles("factorio"));
-      }}>在项目工作区打开</button>
-      <button class="btn" onclick={() => runtime.answerFileRequests()}>忽略打开请求</button>
-    </div>
-  {/if}
-{/snippet}
-
-<DocumentWindow views={[{game:"factorio", render:children, notice:workspaceNotice}]} />
-
-<style>
-  .inbox { display: flex; gap: 8px; align-items: center; padding: 6px 10px;
-    flex-wrap: wrap; background: var(--panel); border-bottom: 1px solid var(--line); }
-  .inbox span { flex: 1 1 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-</style>
+<DocumentWindow views={[{ game: "factorio", render: children }]} />

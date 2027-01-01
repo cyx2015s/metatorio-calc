@@ -2,7 +2,6 @@
 //! The sample manifest is the only script allowed by this test. Neither
 //! the user's window/profile nor the product cache are opened.
 use metatorio_factorio_host::app::{self, FactorioEditor};
-use metatorio_factorio_tauri::project_files;
 use metatorio_runtime::{FactoryId, ProjectId};
 use std::{
     env, fs,
@@ -64,55 +63,56 @@ fn run(state: Arc<FactorioEditor>, profile: PathBuf, nonce: u128) -> Result<()> 
     let outcome = Arc::new(Mutex::new(String::new()));
     let finished = outcome.clone();
     let workspace = state.clone();
-    let desktop = tauri::Builder::default()
-        .any_thread()
-        .manage(project_files::OpenRequests::default())
-        .manage(state.activities().clone())
-        .invoke_handler(metatorio_game_tauri::handler(&interfaces)?)
-        .setup(move |app| {
-            for api in &interfaces {
-                api.mount_events(app);
-            }
-            metatorio_game_tauri::mount(app, workspace.documents().clone());
-            metatorio_factorio_tauri::mount(app, workspace);
-            WebviewWindowBuilder::from_config(app, &config)?
-                .visible(false)
-                .focused(false)
-                .skip_taskbar(true)
-                .data_directory(profile)
-                .on_navigation(|url| {
-                    matches!(
-                        (url.scheme(), url.host_str()),
-                        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
-                    )
-                })
-                .on_download(|webview, _| {
-                    webview.app_handle().exit(1);
-                    false
-                })
-                .initialization_script(include_str!("workspace_smoke.js"))
-                .on_document_title_changed(move |window, title| {
-                    if let Some(step) = title.strip_prefix("workspace:") {
-                        eprintln!("Editor: {step}");
-                        *finished.lock().unwrap() = step.into();
-                        let failed = step.starts_with("failed ");
-                        if failed || matches!(step, "cancel close" | "confirm close") {
-                            // Send the same close request as the system menu. Only
-                            // tear the window down unconditionally on a test error.
-                            let last = window.clone();
-                            std::thread::spawn(move || {
-                                let result = if failed { last.destroy() } else { last.close() };
-                                if result.is_err() {
-                                    last.app_handle().exit(1);
-                                }
-                            });
-                        }
+    let desktop = metatorio_game_tauri::workspace(
+        tauri::Builder::default().any_thread(),
+        state.documents().clone(),
+        vec![],
+    )
+    .manage(state.activities().clone())
+    .invoke_handler(metatorio_game_tauri::handler(&interfaces)?)
+    .setup(move |app| {
+        for api in &interfaces {
+            api.mount_events(app);
+        }
+        metatorio_factorio_tauri::mount(app, workspace);
+        WebviewWindowBuilder::from_config(app, &config)?
+            .visible(false)
+            .focused(false)
+            .skip_taskbar(true)
+            .data_directory(profile)
+            .on_navigation(|url| {
+                matches!(
+                    (url.scheme(), url.host_str()),
+                    ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+                )
+            })
+            .on_download(|webview, _| {
+                webview.app_handle().exit(1);
+                false
+            })
+            .initialization_script(include_str!("workspace_smoke.js"))
+            .on_document_title_changed(move |window, title| {
+                if let Some(step) = title.strip_prefix("workspace:") {
+                    eprintln!("Editor: {step}");
+                    *finished.lock().unwrap() = step.into();
+                    let failed = step.starts_with("failed ");
+                    if failed || matches!(step, "cancel close" | "confirm close") {
+                        // Send the same close request as the system menu. Only
+                        // tear the window down unconditionally on a test error.
+                        let last = window.clone();
+                        std::thread::spawn(move || {
+                            let result = if failed { last.destroy() } else { last.close() };
+                            if result.is_err() {
+                                last.app_handle().exit(1);
+                            }
+                        });
                     }
-                })
-                .build()?;
-            Ok(())
-        })
-        .build(context)?;
+                }
+            })
+            .build()?;
+        Ok(())
+    })
+    .build(context)?;
     let handle = desktop.handle().clone();
     let (stop, timeout) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {

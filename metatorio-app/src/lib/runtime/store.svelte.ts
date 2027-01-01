@@ -1,8 +1,9 @@
-import { documentTab, documents, refreshTabs } from "$lib/documents/session.svelte";
+import { discard, documentTab, documents, refreshTabs } from "$lib/documents/session.svelte";
+import type { ChosenDocument } from "./game-bindings";
 import { factorioService } from "./games.svelte";
 import { editorFacts } from "./client";
 import { reorderIds } from '../reorder.ts';
-import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import { SvelteMap } from 'svelte/reactivity';
 import { untrack } from 'svelte';
 import { inventoryKey, sourceRows, unpricedSources, type Source } from '$lib/mechanics/sources';
 import {scopeKey, solveVersions, type ScopeVersions} from './solve-versions';
@@ -54,10 +55,7 @@ import {
   onSolveError,
   onSolveResult,
   onAutoPlanProgress,
-  pickProjectFile,
   openProjectFile,
-  onProjectOpenRequested,
-  takeProjectOpenRequests,
   pickProjectSavePath,
   prototypeDetail,
   milestonesOrdered,
@@ -202,8 +200,6 @@ class RuntimeStore {
   fileOpenNotice = $state<string | null>(null);
   readonly fileOpenWarnings = new SvelteMap<string, string[]>();
   private fileOpenQueue: Promise<unknown> = Promise.resolve();
-  private queuedFiles = new SvelteSet<string>();
-  readonly requestedFiles = $derived([...this.queuedFiles]);
   // Only the request that inserted a token may retire it. An event may
   // represent a merged job, an edit in a different client, or a background plan.
   private readonly requests = new SvelteMap<string, {project:ProjectId; notified:boolean}>();
@@ -364,27 +360,12 @@ class RuntimeStore {
   accessibility = $state.raw<VisiblePrototypes | null>(null);
   private defaultAccessibility?: { generation: number; owner: RuntimeStore["settingsOwner"]; nodes: VisiblePrototypes };
 
-  /** Subscribe to backend events; call once at app start. */
-  async init(acceptsFiles: () => boolean): Promise<void> {
-    // A native drop has no loader identity. Bind the decision both to the
-    // foreground pane that received it and the one about to commit it.
-    let inbox = Promise.resolve();
-    let background = 0;
-    const receive = () => {
-      // A single native drain can include several notifications. If any
-      // came from a different pane, ask about the whole batch.
-      const defer = !acceptsFiles();
-      if (defer) background++;
-      inbox = inbox.then(async () => {
-        const paths = await takeProjectOpenRequests();
-        const ask = background > 0;
-        await this.openRequestedFiles(paths, () => !ask && acceptsFiles());
-      }).catch(error => this.setOperationError(error)).finally(() => {
-        if (defer) background--;
-      });
-      return inbox;
-    };
-    await onProjectOpenRequested(() => { if (this.ready) void receive(); });
+  private initialization?: Promise<void>;
+  init() {
+    return this.initialization ??= this.connect();
+  }
+
+  private async connect() {
     await onAutoPlanProgress(progress => this.withSolveSession(progress.session, () => {
       const key = scopeKey(progress.project, progress.target);
       const latest = this.latestAutoPlanRuns.get(key);
@@ -433,7 +414,6 @@ class RuntimeStore {
     this.ready = true;
     this.refreshOrderedMilestones().catch(() => {});
     this.refreshProductivity().catch(() => {});
-    await receive();
   }
 
   invalidate(revision: number) {
@@ -955,21 +935,6 @@ class RuntimeStore {
 
   // ── 文件 ────────────────────────────────────────────────────────
 
-  answerFileRequests(acceptsFiles?: () => boolean) {
-    const files = this.requestedFiles;
-    this.queuedFiles.clear();
-    if (acceptsFiles) return this.openRequestedFiles(files, acceptsFiles);
-  }
-
-  private async openRequestedFiles(paths: readonly string[], acceptsFiles: () => boolean) {
-    const errors: string[] = [];
-    for (const path of paths) {
-      try { await this.openProjectPath(path, acceptsFiles); }
-      catch (error) { errors.push(String(error)); }
-    }
-    if (errors.length) this.setOperationError(errors.join('\n'));
-  }
-
   /** 刷新失败或后续打开其他工程时保留尚未确认的迁移提示。 */
   private rememberImportWarnings(path: string, notices?: readonly RuntimeDiagnostic[]): void {
     if (!notices?.length) return;
@@ -977,23 +942,23 @@ class RuntimeStore {
     this.fileOpenWarnings.set(path, [...new Set([...previous, ...notices.map(d => d.message)])]);
   }
 
-  /** 对话框、启动参数以及系统拖放/打开事件共用同一条串行队列。 */
-  openProjectPath(path: string, acceptsFiles?: () => boolean): Promise<boolean> {
+  /** The chooser and OS requests both transfer one native file handle. */
+  openProject(source?: ChosenDocument): Promise<boolean> {
     this.pendingSends++;
     const task = this.fileOpenQueue.then(async () => {
       try {
-        if (acceptsFiles && (!acceptsFiles() || this.queuedFiles.size)) {
-          this.queuedFiles.add(path);
-          return false;
-        }
-        this.openingProjectPath = path;
+        await this.init();
+        const file = source ?? await documents.pickGameDocument();
+        if (!file) return false;
+        source = file;
+        this.openingProjectPath = file.name;
         this.fileOpenNotice = null;
         this.lastError = null; this.operationFailure = null;
-        const opened = await openProjectFile(path);
+        const opened = await openProjectFile(file.file);
         this.rememberImportWarnings(opened.path, opened.notices);
-        await this.refresh();
+        await Promise.all([this.refresh(), refreshTabs()]);
         const project = opened.projects.at(-1);
-        if (project == null) throw new Error(`工程「${path}」没有可打开的项目`);
+        if (project == null) throw new Error(`工程「${file.name}」没有可打开的项目`);
         await this.selectProject(project);
         if (opened.reused) this.fileOpenNotice = `此工程已打开，已切换到现有项目：${opened.path}`;
         else if (opened.projects.length > 1) this.fileOpenNotice = `已导入 ${opened.projects.length} 个项目；请分别另存为，避免覆盖原工程合集。`;
@@ -1002,26 +967,13 @@ class RuntimeStore {
         this.setOperationError(error);
         throw error;
       } finally {
+        discard(source);
         this.openingProjectPath = null;
         this.pendingSends--;
       }
     });
     this.fileOpenQueue = task.catch(() => {});
     return task;
-  }
-
-  async openProject(): Promise<boolean> {
-    this.pendingSends++;
-    try {
-      const path = await pickProjectFile();
-      if (!path) return false;
-      return await this.openProjectPath(path);
-    } catch (error) {
-      this.setOperationError(error);
-      throw error;
-    } finally {
-      this.pendingSends--;
-    }
   }
 
   async saveCurrentProject(): Promise<boolean> {

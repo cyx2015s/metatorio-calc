@@ -1,8 +1,9 @@
 import { getContext, setContext } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
-import type { InitialGame } from "$lib/runtime/game-bindings";
+import type { ChosenDocument } from "$lib/runtime/game-bindings";
+import type { OpenRequest } from "./session.svelte";
 import { windowExit } from "./exit.svelte";
-import { gameTabs, installedGame } from "./session.svelte";
+import { gameTabs } from "./session.svelte";
 
 export type Actions = {
   readonly undo?: () => void;
@@ -18,6 +19,7 @@ export type Actions = {
 export type Pane = {
   readonly title: string;
   readonly game: string;
+  readonly draft: boolean;
   readonly modified: boolean;
   readonly busy: boolean;
 };
@@ -27,6 +29,7 @@ export type Pane = {
 type Editor = {
   selection: string | null;
   select(id: string): void;
+  open(source: ChosenDocument): Promise<unknown>;
   busy(id: string | null): boolean;
   draft(id: string): boolean;
   changed(revision: number): void;
@@ -35,7 +38,7 @@ type Editor = {
 
 export class DocumentTab {
   pane = $state.raw<Pane & Actions | null>(null);
-  constructor(readonly id: number, readonly initial: InitialGame | null) {}
+  constructor(readonly id: number, readonly initial: OpenRequest | null) {}
 }
 
 const key = Symbol("document-tabs");
@@ -68,7 +71,7 @@ export class DocumentTabs {
         const id = tab?.id ?? null;
         pages.push({
           key: JSON.stringify([game, id]),
-          title: tab?.title || "项目", game: installedGame(game)?.label ?? game,
+          title: tab?.title || "项目", game, draft: !!tab && view.draft(tab.id),
           modified: !!tab && (tab.modified || view.draft(tab.id)),
           busy: view.busy(id),
           selected: this.current === game && (id === null || view.selection === id),
@@ -82,15 +85,15 @@ export class DocumentTabs {
     for (const tab of this.items) {
       const pane = tab.pane;
       if (pane) pages.push({
-        key: String(tab.id), title: pane.title, game: pane.game, busy: pane.busy, modified: pane.modified,
+        key: String(tab.id), title: pane.title, game: pane.game, busy: pane.busy, modified: pane.modified, draft: pane.draft,
         selected: tab === this.current, select: () => { this.current = tab; },
       });
     }
     return pages;
   }
 
-  acceptsFiles(game: string) {
-    return this.current === game && !this.exit.busy && !this.exit.question;
+  get selected() {
+    return this.pages.find(page => page.selected);
   }
 
   keydown(event: KeyboardEvent) {
@@ -115,7 +118,7 @@ export class DocumentTabs {
     else (key === "y" || event.shiftKey ? active.redo : active.undo)?.();
   }
 
-  add(initial: InitialGame | null = null) {
+  add(initial: OpenRequest | null = null) {
     const tab = new DocumentTab(++this.#serial, initial);
     this.items = [...this.items, tab];
     this.current = tab;

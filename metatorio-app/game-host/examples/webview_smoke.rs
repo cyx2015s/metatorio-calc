@@ -57,8 +57,10 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
         .join("../../crates/metatorio-dsp/examples/iron.json");
     let copy = profile.join("iron.json");
     fs::copy(input, &copy)?;
-    let launch =
-        metatorio_game_tauri::StartupDocument::new(&games, metatorio_dsp::GAME.into(), Some(copy))?;
+    let launch = metatorio_game_tauri::OpenRequest {
+        game: Some(metatorio_dsp::GAME.into()),
+        source: Some(copy),
+    };
     let attempts = AtomicUsize::new(0);
     let picker = CompanionPicker::new(move |game, _, directory| {
         if game != metatorio_dsp::GAME || directory {
@@ -79,8 +81,7 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
     let config = windows.remove(0);
     let confirmed = Arc::new(AtomicBool::new(false));
     let ready = confirmed.clone();
-    let app = metatorio_game_tauri::desktop(games)
-        .manage(launch)
+    let app = metatorio_game_tauri::desktop(games, vec![launch])
         .manage(picker)
         .setup(move |app| {
             WebviewWindowBuilder::from_config(app, &config)?

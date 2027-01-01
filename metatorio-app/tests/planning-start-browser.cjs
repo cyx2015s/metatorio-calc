@@ -120,9 +120,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
     };
   });
   await page.goto(url);
-  // Wait for startup IPC before timing interactions. Vite compiles the page
-  // lazily, and a cold dev server can still be loading the module graph.
-  await page.waitForFunction(() => window.__layoutCalls?.some(c => c.command === 'take_project_open_requests'));
+  await page.getByRole('region', {name: '开始规划'}).waitFor();
   page.setDefaultTimeout(7000);
   const start = page.getByRole('region', {name: '开始规划'});
   const results = page.locator('.solve-panel');

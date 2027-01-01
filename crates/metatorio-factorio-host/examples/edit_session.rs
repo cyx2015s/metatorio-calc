@@ -12,7 +12,7 @@ use metatorio_core::{Location, ProcessKey, Resource};
 use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_runtime::{
     AppMessage, ApplicationAction, EditGuard, MechanicId, NewMechanic, ProcessFilter, ProjectId,
-    ScopeAction, analysis::AnalysisScope, prototype::EditorTarget, validate::MechanicPicker,
+    analysis::AnalysisScope, prototype::EditorTarget, validate::MechanicPicker,
 };
 use serde::Deserialize;
 use std::io::{self, BufRead, Write};
@@ -29,7 +29,7 @@ enum Request {
         base: Option<u64>,
     },
     OpenProjectFile {
-        path: String,
+        file: usize,
     },
     EffectiveQualityLimit {
         expected: EditGuard,
@@ -46,7 +46,6 @@ enum Request {
     NaturalSources {
         request: app::PreviewRequest,
     },
-    GameCapabilities {},
     ListContexts {},
     CatalogIndex {
         context_id: String,
@@ -143,10 +142,7 @@ impl Scenario {
     ) -> Result<std::sync::Arc<FactorioEditor>, Box<dyn std::error::Error>> {
         use metatorio_data::store::PrototypeStore;
         let mut runtime = fixture::workspace(self.projects)?;
-        let mut games = metatorio_games::finish(
-            ecs_app::App::new().add(metatorio_bundle::bundled_games),
-            metatorio_games::Games::assemble,
-        )?;
+        let mut games = metatorio_bundle::configured_games()?;
         if let Some(dir) = extension {
             games = metatorio_bundle::with_processes(games, [dir.join("manifest.json")])?;
         }
@@ -209,11 +205,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         match request {
             Request::SyncDocument { base } => reply(app::sync_document(&host, base).await)?,
-            Request::OpenProjectFile { path } => {
-                if !files.contains(&path) {
-                    return Err("unsupported browser fixture path".into());
-                }
-                reply(app::open_project_file(&host, path).await)?;
+            Request::OpenProjectFile { file } => {
+                let path = files.get(file).ok_or("unsupported browser fixture file")?;
+                reply(app::open_project_file(&host, path.clone()).await)?;
             }
             Request::EffectiveQualityLimit { expected, target } => {
                 reply(app::effective_quality_limit(&host, expected, target).await)?
@@ -227,7 +221,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Request::NaturalSources { request } => {
                 reply(app::natural_sources(&host, request).await)?
             }
-            Request::GameCapabilities {} => reply(state.games().map(|games| games.descriptors()))?,
             Request::ListContexts {} => reply(Ok::<_, String>(app::list_contexts(state)))?,
             Request::CatalogIndex { context_id } => {
                 reply(app::catalog_index(&host, context_id).await)?
@@ -299,39 +292,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 message,
                 run_id,
             } => {
-                let save = matches!(&message,
-                    AppMessage::Application(ApplicationAction::SaveProjectAs { path, .. })
-                        if files.contains(path)
-                );
-                if !save
-                    && !matches!(
-                        message,
-                        AppMessage::Project {
-                            action: metatorio_runtime::ProjectAction::SetContext { .. }
-                                | metatorio_runtime::ProjectAction::ReorderScope { .. },
-                            ..
-                        } | AppMessage::Settings { .. }
-                            | AppMessage::DisableIncompatible { .. }
-                            | AppMessage::Edit {
-                                action: ScopeAction::SetName { .. }
-                                    | ScopeAction::Context(_)
-                                    | ScopeAction::SetDiscoverSites(_)
-                                    | ScopeAction::SetMechanicLocation { .. }
-                                    | ScopeAction::Target(_)
-                                    | ScopeAction::TargetExpression(_)
-                                    | ScopeAction::ExternalInput(_)
-                                    | ScopeAction::LocalizeSettings { .. }
-                                    | ScopeAction::InheritSettings { .. }
-                                    | ScopeAction::AddMechanic { .. }
-                                    | ScopeAction::MechanicList(_)
-                                    | ScopeAction::ReplaceMechanic(_)
-                                    | ScopeAction::Mechanic { .. },
-                                ..
-                            }
-                            | AppMessage::History { .. }
-                    )
-                {
-                    return Err("unsupported browser fixture edit".into());
+                // No shadow list of editor operations. Restrict only application
+                // commands that can access resources outside the fixture.
+                if let AppMessage::Application(action) = &message {
+                    match action {
+                        ApplicationAction::SaveProjectAs { path, .. } if files.contains(path) => (),
+                        ApplicationAction::NewProject { .. }
+                        | ApplicationAction::ReorderProject { .. }
+                        | ApplicationAction::CloseProject { .. }
+                        | ApplicationAction::SaveProject { .. } => (),
+                        _ => return Err("external operation outside the browser fixture".into()),
+                    }
                 }
                 reply(app::dispatch_desktop(&host, expected, message, run_id.as_deref()).await)?;
             }

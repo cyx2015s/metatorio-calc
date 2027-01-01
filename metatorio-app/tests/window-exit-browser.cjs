@@ -104,9 +104,10 @@ async function verifyWindowExit(browser, url) {
     await button('检查更新…').click();
     await button('下载并更新').click();
     await page.waitForFunction(() => !!window.downloaded);
-    const game = tabs.getByRole('button',{name:/打开文档/});
+    const game = tabs.getByRole('button',{name:/打开文档|粘贴的文档/});
     await game.click();
-    await input.fill(tag);
+    if (!await input.isVisible()) await dialog.getByText('粘贴游戏文档',{exact:true}).click();
+  await input.fill(tag);
     await workspace.click();
     await page.evaluate(() => window.downloaded());
     await update.getByRole('listitem').filter({hasText:'未命名甲'}).waitFor();

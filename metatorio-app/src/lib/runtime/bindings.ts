@@ -48,12 +48,6 @@ export const commands = {
 	milestonesOrdered: (project: ProjectId, target: FactoryId | null) => __TAURI_INVOKE<Milestone_Serialize[]>("milestones_ordered", { project, target }),
 	productivity: (project: ProjectId, target: FactoryId | null) => __TAURI_INVOKE<ProductivityView_Serialize>("productivity", { project, target }),
 	/**
-	 *  OS 文件对话框：选一个工程文件路径。真正的导入走
-	 *  `ApplicationAction::OpenProject` 消息（`RuntimeCommand::LoadProject`），
-	 *  这样 GUI 与 MCP agent 共用同一条导入路径。
-	 */
-	pickProjectFile: () => __TAURI_INVOKE<string | null>("pick_project_file"),
-	/**
 	 *  OS 文件对话框：选「另存为」的路径。写盘走
 	 *  `ApplicationAction::SaveProjectAs` 消息（`RuntimeCommand::Persist`）。
 	 */
@@ -63,8 +57,7 @@ export const commands = {
 	writeNetworkPngTile: (exportId: number, x: number, y: number, imageBase64: string) => __TAURI_INVOKE<null>("write_network_png_tile", { exportId, x, y, imageBase64 }),
 	finishNetworkPng: (exportId: number) => __TAURI_INVOKE<string>("finish_network_png", { exportId }),
 	abortNetworkPng: (exportId: number) => __TAURI_INVOKE<null>("abort_network_png", { exportId }),
-	openProjectFile: (path: string) => __TAURI_INVOKE<ProjectFileOpen_Serialize>("open_project_file", { path }),
-	takeProjectOpenRequests: () => __TAURI_INVOKE<string[]>("take_project_open_requests"),
+	openProjectFile: (file: number) => __TAURI_INVOKE<ProjectFileOpen_Serialize>("open_project_file", { file }),
 };
 
 /** Events */
@@ -74,7 +67,6 @@ export const events = {
 	commandError: makeEvent<CommandErrorEvent_Serialize, CommandErrorEvent_Deserialize>("command-error"),
 	contextError: makeEvent<ContextErrorEvent, ContextErrorEvent>("context-error"),
 	contextsChanged: makeEvent<ContextsChangedEvent_Serialize, ContextsChangedEvent_Deserialize>("contexts-changed"),
-	projectOpenRequested: makeEvent<ProjectOpenRequestedEvent, ProjectOpenRequestedEvent>("project-open-requested"),
 	solveError: makeEvent<SolveErrorEvent_Serialize, SolveErrorEvent_Deserialize>("solve-error"),
 	solveResult: makeEvent<SolveResultEvent_Serialize, SolveResultEvent_Deserialize>("solve-result"),
 };
@@ -3828,8 +3820,6 @@ export type ProjectFileOpen_Serialize = {
 };
 
 export type ProjectId = number;
-
-export type ProjectOpenRequestedEvent = null;
 
 export type ProjectSettings = ProjectSettings_Serialize | ProjectSettings_Deserialize;
 

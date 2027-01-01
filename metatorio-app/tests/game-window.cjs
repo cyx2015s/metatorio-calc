@@ -7,13 +7,16 @@ async function mockGameWindow(page, {pauseConnect = false} = {}) {
     const callback = api.transformCallback?.bind(api);
     const callbacks = new Map(), listeners = new Map();
     const event = 'tauri://close-requested';
-    const changes = new Map();
+    const changes = new Map(), opening = new Map();
     api.metadata = { currentWindow: { label: 'main' } };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ ??= { unregisterListener() {} };
     window.gameWindow = {
       closed:false, destroyed:false,
       changed(payload) {
         for (const [id, handler] of changes) handler({event:'workspace-changed', id, payload});
+      },
+      open() {
+        for (const [id, handler] of opening) handler({event:'documents-requested', id, payload:null});
       },
       async request() {
         if (listeners.size !== 1) throw Error('Expected a single close guard');
@@ -26,6 +29,14 @@ async function mockGameWindow(page, {pauseConnect = false} = {}) {
       return id;
     };
     api.invoke = async (cmd, args) => {
+      if (cmd === 'plugin:event|listen' && args.event === 'documents-requested') {
+        opening.set(args.handler, callbacks.get(args.handler));
+        return args.handler;
+      }
+      if (cmd === 'plugin:event|unlisten' && args.event === 'documents-requested') {
+        opening.delete(args.eventId);
+        return;
+      }
       if (cmd === 'plugin:event|listen' && args.event === 'workspace-changed') {
         changes.set(args.handler, callbacks.get(args.handler));
         return args.handler;

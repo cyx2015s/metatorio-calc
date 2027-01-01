@@ -1,6 +1,9 @@
 <script lang="ts">
-  import { onDestroy, onMount, type Snippet } from "svelte";
-  import { documents, hasEditor, listenWorkspace, nativeGames, refreshTabs } from "./session.svelte";
+  import { onDestroy, onMount, tick, type Snippet } from "svelte";
+  import {
+    discard, documentReaders, documents, hasEditor, installedGame, listenWorkspace,
+    nativeGames, refreshTabs, type OpenRequest,
+  } from "./session.svelte";
   import { WindowExit } from "./exit.svelte";
   import { DocumentTabs, type Pane } from "./tabs.svelte";
   import GameDocument from "./GameDocument.svelte";
@@ -8,7 +11,6 @@
   let { views = [] }: { views?: {
     game: string;
     render: Snippet;
-    notice?: Snippet<[DocumentTabs]>;
   }[] } = $props();
   const installed = $derived(views.filter(view => hasEditor(view.game)));
   const exit = new WindowExit();
@@ -16,7 +18,71 @@
   let mode = $state<"loading" | "ready" | "error">("loading");
   let stop: (() => void) | undefined;
   let disposed = false;
-  onDestroy(() => { disposed = true; stop?.(); });
+  let accepting = false;
+  let waiting = $state.raw<OpenRequest[]>([]);
+  let reader = $state("");
+  let inbox = Promise.resolve();
+
+  onDestroy(() => {
+    disposed = true;
+    stop?.();
+    for (const item of waiting) discard(item.source);
+  });
+
+  function choose(batch: OpenRequest[]) {
+    waiting = batch;
+    reader = batch[0]?.game ?? tabs.selected?.game ?? documentReaders()[0]?.id ?? "";
+  }
+
+  async function open(request: OpenRequest) {
+    const { game, source } = request;
+    if (disposed) return discard(source);
+    if (game && hasEditor(game)) {
+      const editor = tabs.editors.get(game);
+      if (editor) {
+        tabs.current = game;
+        if (source) await editor.open(source);
+        return;
+      }
+    } else if (nativeGames().length && (!game || nativeGames().some(g => g.id === game))) {
+      tabs.add(request);
+      return;
+    }
+    discard(source);
+    throw new Error(`没有可用的文档加载器 ${game ?? ""}`);
+  }
+
+  function answer(accept: boolean) {
+    const [next, ...rest] = waiting;
+    if (!next) return;
+    const game = next.game ?? reader;
+    choose(rest);
+    if (accept) inbox = inbox.then(() => open({ ...next, game })).catch(showFailure);
+    else discard(next.source);
+  }
+
+  function showFailure(e: unknown) { exit.error = String(e); }
+
+  function receive(startup = false) {
+    const target = tabs.current;
+    const changed = () => !startup && (tabs.current !== target || tabs.selected?.draft
+      || tabs.active?.blocked || exit.busy || !!exit.question);
+    const deferred = changed();
+    inbox = inbox.then(async () => {
+      const batch = await documents.takeOpenRequests();
+      if (!batch.length && startup && !installed.length && nativeGames().length) tabs.add();
+      for (const request of batch) {
+        if (disposed) { discard(request.source); continue; }
+        const other = !startup && request.game && request.game !== tabs.selected?.game;
+        if ((request.source && !request.game) || deferred || changed() || other || waiting.length) {
+          if (waiting.length) waiting = [...waiting, request];
+          else choose([request]);
+          continue;
+        }
+        await open(request).catch(showFailure);
+      }
+    }).catch(showFailure);
+  }
   let error = $state("");
 
   async function start() {
@@ -27,17 +93,18 @@
       stop = await listenWorkspace(({ game, revision }) => {
         if (revision !== null) tabs.editors.get(game)?.changed(revision);
         void refreshTabs().catch(e => { if (!exit.busy) exit.error = String(e); });
+      }, error => {
+        if (error) showFailure(error);
+        if (accepting) receive();
       });
       if (disposed) return stop();
-      const initial = await documents.takeInitialGame();
-      if (initial?.game && hasEditor(initial.game)) {
-        tabs.current = initial.game;
-      } else if (initial?.game && !nativeGames().some(g => g.id === initial.game)) {
-        throw new Error(`启动文档指定的加载器 ${initial.game} 不可用`);
-      } else if ((initial || !installed.length) && nativeGames().length) {
-        tabs.add(initial);
-      } else tabs.current = installed[0]?.game ?? null;
+      tabs.current = installed[0]?.game ?? null;
       mode = "ready";
+      // A mounted view registers its open action during component creation.
+      await tick();
+      if (disposed) return;
+      accepting = true;
+      receive(true);
     } catch (e) {
       error = String(e);
       mode = "error";
@@ -63,7 +130,7 @@
 </script>
 
 {#snippet tabTitle(pane: Pane)}
-  <small>{pane.game}</small>
+  <small>{installedGame(pane.game)?.label ?? pane.game}</small>
   <span>{pane.title}</span>
   {#if pane.busy}<small aria-label="处理中">…</small>{/if}
   {#if pane.modified}<small class="dirty" aria-label="有修改">●</small>{/if}
@@ -97,13 +164,31 @@
       {/if}
     </div>
   {/if}
+  {#if waiting.length}
+    {@const next = waiting[0]}
+    <div class="inbox">
+      <span role="status" title={next.source?.name}>
+        收到 {waiting.length} 个打开请求 · {next.source?.name ?? "新标签页"}
+      </span>
+      {#if next.game}
+        <span>{installedGame(next.game)?.label ?? next.game}</span>
+      {:else}
+        <select aria-label="选择文档加载器" bind:value={reader}>
+          {#each documentReaders() as game (game.id)}
+            <option value={game.id}>{game.label}</option>
+          {/each}
+        </select>
+      {/if}
+      <button class="btn primary" disabled={!reader} onclick={() => answer(true)}>打开文档</button>
+      <button class="btn" onclick={() => answer(false)}>忽略打开请求</button>
+    </div>
+  {/if}
   {#if exit.error}
     <div role="alert">{exit.error} <button class="btn" onclick={() => (exit.error = "")}>知道了</button></div>
   {/if}
 
   {#if mode === "ready"}
     {#each installed as view (view.game)}
-      {@render view.notice?.(tabs)}
       <div class="page" hidden={tabs.current !== view.game} inert={tabs.current !== view.game}>
         {@render view.render()}
       </div>
@@ -152,6 +237,9 @@
 {/if}
 
 <style>
+  .inbox { display: flex; gap: 8px; align-items: center; padding: 6px 10px;
+    flex-wrap: wrap; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .inbox span:first-child { flex: 1 1 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .desk { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
   .page { flex: 1; min-height: 0; min-width: 0; }
   main { width: min(36rem, 100%); margin: 0 auto; padding: 12vh 24px 24px; overflow: auto; overflow-wrap: anywhere; }

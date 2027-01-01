@@ -8,12 +8,12 @@ const { mockGameWindow } = require('./game-window.cjs');
 
 // No project seed or workspace event bridge. An independent host opens a native
 // document without any of the workspace endpoints, including first-run setup.
-async function verifyIndependentGame(browser, url, standalone) {
+async function verifyIndependentGame(browser, url) {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
-  await page.addInitScript(standalone => {
+  await page.addInitScript(() => {
     const empty = {type: 'object', additionalProperties: false};
     let retry = false;
     let title = '星空';
@@ -23,14 +23,11 @@ async function verifyIndependentGame(browser, url, standalone) {
       can_redo:session === 'restored', data_name:null, warnings:title === '北极星' ? ['名称与已有卡片相同'] : []});
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, args) {
-        if (cmd === 'workspace_mounted' && !standalone) {
-          if (!retry) { retry = true; return undefined; }
-          return false;
-        }
-        if (cmd === 'take_initial_game') return {
+        if (cmd === 'workspace_tabs') return {editors:[], tabs:[]};
+        if (cmd === 'take_open_requests') return [{
           game:'cards', source:{name:'原始 卡片.json',file:7},
-        };
-        if (cmd === 'game_capabilities' && standalone && !retry) {
+        }];
+        if (cmd === 'game_capabilities' && !retry) {
           retry = true;
           throw new Error('Discovery failed');
         }
@@ -60,17 +57,16 @@ async function verifyIndependentGame(browser, url, standalone) {
           } else throw new Error('Unknown edit');
           return receipt();
         }
-        if (cmd === 'plugin:resources|close' && args.rid === 7) return;
+        if (cmd === 'prepare_workspace_exit') return 8;
+        if (cmd === 'plugin:resources|close' && [7,8].includes(args.rid)) return;
         if (cmd === 'close_game_document' && args.session === session) return null;
         throw new Error('Unexpected command ' + cmd);
       },
     };
-  }, standalone);
+  });
   await mockGameWindow(page);
   await page.goto(url);
-  // A malformed mount reply cannot choose a mode. A standalone host doesn't
-  // have that command at all and can retry discovery directly.
-  await page.getByRole('alert').filter({hasText:standalone ? 'Discovery failed' : '工作区状态'}).waitFor({timeout:60000});
+  await page.getByRole('alert').filter({hasText:'Discovery failed'}).waitFor({timeout:60000});
   await page.getByRole('button', {name:'重试连接'}).click();
   const dialog = page.getByRole('region', {name:'游戏文档'});
   await dialog.waitFor();
@@ -91,8 +87,8 @@ async function verifyIndependentGame(browser, url, standalone) {
   await dialog.getByLabel('或粘贴游戏文档').fill('second document');
   await page.evaluate(() => window.gameWindow.request());
   const exit = page.getByRole('dialog', {name:'确认退出'});
-  await exit.getByText('原始 卡片.json', {exact:true}).waitFor();
-  await exit.getByText('粘贴的文档', {exact:true}).waitFor();
+  await exit.getByRole('listitem').filter({hasText:'原始 卡片.json'}).waitFor();
+  await exit.getByRole('listitem').filter({hasText:'粘贴的文档'}).waitFor();
   await exit.getByRole('button', {name:'继续编辑'}).click();
   assert.equal(await dialog.getByLabel('或粘贴游戏文档').inputValue(), 'second document');
   await dialog.getByRole('button', {name:'关闭文档'}).click();
@@ -151,8 +147,9 @@ async function verifyDocumentWriters(browser, url) {
     const warnings = id => ['已修复重复编号 · ' + id];
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, args) {
-        if (cmd === 'workspace_mounted') return false;
-        if (cmd === 'take_initial_game') return null;
+        if (cmd === 'workspace_tabs') return {editors:[], tabs:[]};
+        if (cmd === 'take_open_requests') return [];
+        if (cmd === 'prepare_workspace_exit') return 1;
         if (cmd === 'game_capabilities') return [
           {id:'plain',label:'简表',description:'未装编辑器',document,capabilities:[]},
           {id:'disabled',label:'专表',description:'编辑器已禁用',document,capabilities:[editor]},
@@ -232,8 +229,8 @@ async function verifyGameReport(browser, url) {
     const columns = Array.from({length:12}, (_,i) => '列' + i);
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd,args) {
-        if (cmd === 'workspace_mounted') return false;
-        if (cmd === 'take_initial_game') return null;
+        if (cmd === 'workspace_tabs') return {editors:[], tabs:[]};
+        if (cmd === 'take_open_requests') return [];
         if (cmd === 'game_capabilities') return [{
           id:'metrics', label:'读数', description:'原文与预览', capabilities:[],
           document:{has_example:true,writable:false,selection_schema:schema,solve_schema:schema},
@@ -328,8 +325,8 @@ async function verifyDocumentSources(browser, url) {
     const opened = window.opened = [];
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd,args) {
-        if (cmd === 'workspace_mounted') return false;
-        if (cmd === 'take_initial_game') return null;
+        if (cmd === 'workspace_tabs') return {editors:[], tabs:[]};
+        if (cmd === 'take_open_requests') return [];
         if (cmd === 'game_capabilities') return [
           {id:'notes', label:'文档', description:'独立加载器', capabilities:[],
             document:{...reader,data_directory:'本机数据目录',has_example:true}},
@@ -490,8 +487,8 @@ async function verifyDocumentServiceInWorkspace(browser, url) {
     const raw = window.__TAURI_INTERNALS__.invoke;
     const empty = {type:'object',additionalProperties:false};
     window.__TAURI_INTERNALS__.invoke = async (cmd,args) => {
-      if (cmd === 'game_capabilities') return [{
-        id:'factorio',label:'Factorio',description:'test',
+      if (cmd === 'game_capabilities') return [...await raw(cmd,args), {
+        id:'pigments-demo',label:'印染',description:'test',
         document:{writable:false,has_example:false,data:null,selection_schema:empty,solve_schema:empty},
         capabilities:[{
           id:'pigments',label:'色料',description:'test',input_schema:empty,
@@ -515,8 +512,7 @@ async function verifyDocumentServiceInWorkspace(browser, url) {
   await mockGameWindow(page);
   await page.goto(url);
   await page.locator('.solve-panel .cost-value').waitFor();
-  await page.locator('.project-trigger').click();
-  await page.getByRole('button',{name:'游戏文档…'}).click();
+  await page.getByRole('button',{name:'打开游戏文档'}).click();
   const tools = page.getByRole('region', {name:'游戏文档'});
   await tools.getByLabel('或粘贴游戏文档').fill('{}');
   await tools.getByRole('button',{name:'打开文档'}).click();
@@ -538,16 +534,16 @@ async function verifyDocumentServiceInWorkspace(browser, url) {
   const answer = await tools.getByLabel('原始运行结果').inputValue();
   assert.equal(JSON.parse(answer).result,'standalone');
   const tabs = page.getByRole('navigation', {name:'已打开的文档'});
-  await tabs.getByRole('button', {name:/异星工厂/}).click();
+  await tabs.getByRole('button', {name:/Factorio/}).click();
   await page.locator('.solve-panel .cost-value').waitFor();
-  await tabs.getByRole('button', {name:'Factorio'}).click();
+  await tabs.getByRole('button', {name:/印染/}).click();
   assert.equal(await tools.getByLabel('原始运行结果').inputValue(), answer);
   assert.deepEqual(errors,[]);
   await page.close();
 }
 
-async function verifyDocumentTools(browser, url, {standalone = false} = {}) {
-  await verifyIndependentGame(browser, url, standalone);
+async function verifyDocumentTools(browser, url) {
+  await verifyIndependentGame(browser, url);
   await verifyGameReport(browser, url);
   await verifyDocumentSources(browser, url);
   await verifyDocumentWriters(browser, url);
@@ -579,7 +575,7 @@ async function verifyGameCapabilities(browser, url) {
       };
     }, mode);
     await page.goto(url);
-    await page.waitForFunction(() => window.__layoutCalls.some(c => c.command === 'workspace_mounted'), undefined, {timeout:60000});
+    await page.getByRole('navigation', {name:'已打开的文档'}).waitFor({timeout:60000});
     await page.locator('.solve-panel .cost-value').waitFor();
     const button = name => page.getByRole('button', {name});
     assert.equal(await button(/^自动规划$/).count(), 0);

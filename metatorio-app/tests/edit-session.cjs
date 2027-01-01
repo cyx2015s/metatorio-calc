@@ -4,7 +4,7 @@ const {lineSession} = require('./line-session.cjs');
 const {seed} = require('./mechanic-layout.cjs');
 
 async function editSession(page, projects, {
-  platingRacks, prototypes, contexts, extension, projectFiles = [], solve = false,
+  platingRacks, prototypes, contexts, extension, env, projectFiles = [], solve = false,
   catalog = platingRacks !== undefined || prototypes !== undefined,
 } = {}) {
   const plating = platingRacks !== undefined;
@@ -17,7 +17,7 @@ async function editSession(page, projects, {
   if ((contexts || extension) && !custom) throw Error('Additional contexts or an extension require an initial prototypes selection');
   const binary = require('./rust-hosts.cjs').editSession();
   const args = extension ? ['--extension', extension] : custom ? ['--prototypes'] : plating ? [String(platingRacks)] : projectFiles.length ? ['--files', ...projectFiles] : [];
-  const {write, invoke} = lineSession(page, binary, args);
+  const {write, invoke} = lineSession(page, binary, args, {env, timeout:60_000});
   write(JSON.stringify(custom ? {projects, prototypes, contexts} : projects));
   const first = await invoke(JSON.stringify({command:'sync_document', args:{base:null}}));
   if ('Err' in first) throw Error(JSON.stringify(first.Err));
@@ -49,6 +49,11 @@ async function editSession(page, projects, {
       return response.Ok;
     };
   }, {initial:first.Ok, catalog, solve});
+  return async (command, args = {}) => {
+    const reply = await invoke(JSON.stringify({command, args}));
+    if ('Err' in reply) throw Error(String(reply.Err));
+    return reply.Ok;
+  };
 }
 
 // Make a competing edit without counting it as a click in the current window.

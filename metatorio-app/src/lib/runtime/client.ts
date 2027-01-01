@@ -59,8 +59,6 @@ export const processLookup = commands.processLookup;
 export const processCoverage = commands.processCoverage;
 export const previewTemplate = commands.previewTemplate;
 export const openProjectFile = commands.openProjectFile;
-export const takeProjectOpenRequests = commands.takeProjectOpenRequests;
-export const pickProjectFile = commands.pickProjectFile;
 export const pickProjectSavePath = commands.pickProjectSavePath;
 
 // 适配器保留现有界面的参数顺序与可选 mod 目录参数。
@@ -80,7 +78,6 @@ export async function writeNetworkPngTile(exportId: number, x: number, y: number
   await commands.writeNetworkPngTile(exportId, x, y, imageBase64);
 }
 
-export const onProjectOpenRequested = (handler: () => void) => events.projectOpenRequested.listen(handler);
 export const onAutoPlanProgress = (handler: (progress: AutoPlanProgressNotification_Serialize) => void) => events.autoPlanProgress.listen(event => handler(event.payload));
 export const onSolveResult = (handler: (result: SolveResultEvent_Serialize) => void) => events.solveResult.listen(event => handler(event.payload));
 export const onSolveError = (handler: (message: SolveErrorEvent_Serialize) => void) => events.solveError.listen(event => handler(event.payload));

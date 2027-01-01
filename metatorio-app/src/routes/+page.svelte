@@ -115,7 +115,7 @@
   }
 
   async function initialize() {
-    await runtime.init(() => tabs.acceptsFiles("factorio"));
+    await runtime.init();
     let status = null;
     try { status = localStorage.getItem(guideKey); } catch { /* 依据工作区判断 */ }
     if (status === null) setGuide(!runtime.contexts.length && !runtime.document?.projects.length);
@@ -396,6 +396,7 @@
   // shortcuts; selecting a page only changes this renderer's World address.
   tabs.editors.set("factorio", {
     get selection() { return runtime.selectedProjectId == null ? null : String(runtime.selectedProjectId); },
+    open: file => runtime.openProject(file),
     select(key) {
       const id = Number(key);
       if (id !== runtime.selectedProjectId) void runtime.selectProject(id);

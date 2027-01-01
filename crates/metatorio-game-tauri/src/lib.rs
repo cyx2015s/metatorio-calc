@@ -11,7 +11,7 @@ pub mod commands;
 #[cfg(feature = "activities")]
 pub use activities::activity_ipc;
 mod startup;
-pub use startup::{ChosenDocument, DocumentPicker, FileDialog, InitialGame, StartupDocument};
+pub use startup::{ChosenDocument, DocumentPicker, FileDialog, OpenRequest, request};
 
 type Choose = dyn Fn(&str, &str, bool) -> Result<Option<PathBuf>, String> + Send + Sync;
 
@@ -39,10 +39,13 @@ pub fn ipc() -> Interface {
         "game-bindings.ts",
         tauri_specta::Builder::new()
             .typ::<metatorio_games::worksheet::RowEdit>()
-            .events(tauri_specta::collect_events![WorkspaceChangedEvent]),
+            .events(tauri_specta::collect_events![
+                WorkspaceChangedEvent,
+                startup::DocumentsRequestedEvent
+            ]),
         tauri_specta::collect_commands![
             commands::game_capabilities,
-            commands::take_initial_game,
+            commands::take_open_requests,
             commands::pick_game_document,
             commands::game_document_menu,
             commands::open_game_document,
@@ -64,28 +67,58 @@ pub fn ipc() -> Interface {
 #[tauri_specta(event_name = "workspace-changed")]
 struct WorkspaceChangedEvent(metatorio_workspace::WorkspaceChange);
 
-/// Every desktop, including the standalone picker, listens to this one
-/// invalidation stream. No editor needs to know the Tauri event contract.
-pub fn mount(app: &tauri::App, documents: Arc<DocumentHost>) {
+/// Install the session and its event subscriptions independently of
+/// application setup (window creation, editor setup or smoke harness).
+pub fn workspace(
+    builder: tauri::Builder<tauri::Wry>,
+    documents: Arc<DocumentHost>,
+    requests: Vec<OpenRequest<PathBuf>>,
+) -> tauri::Builder<tauri::Wry> {
     use tauri::{Emitter, Manager};
     use tauri_specta::Event;
-    let sender = app.handle().clone();
-    app.manage(documents.changes.listen(move |notice| {
-        let _ = sender.emit(WorkspaceChangedEvent::NAME, notice);
-    }));
-    app.manage(documents);
+    // Register the inbox before the first plugin initializes. Single-instance
+    // forwarding can race plugin setup on a second launch.
+    builder
+        .manage(startup::OpenRequests(std::sync::Mutex::new(requests)))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("metatorio-workspace")
+                .setup(move |app, _| {
+                    let sender = app.clone();
+                    app.manage(documents.changes.listen(move |notice| {
+                        let _ = sender.emit(WorkspaceChangedEvent::NAME, notice);
+                    }));
+                    app.manage(documents);
+                    Ok(())
+                })
+                .on_event(|app, event| {
+                    if let tauri::RunEvent::WindowEvent {
+                        event:
+                            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }),
+                        ..
+                    } = event
+                    {
+                        request(
+                            app,
+                            Ok(paths
+                                .iter()
+                                .map(|path| OpenRequest {
+                                    game: None,
+                                    source: Some(path.clone()),
+                                })
+                                .collect()),
+                        );
+                    }
+                })
+                .build(),
+        )
 }
 
-/// A standalone desktop needs no project shell, updater or game-specific API.
-pub fn desktop(games: Games) -> tauri::Builder<tauri::Wry> {
-    let ipc = ipc().bindings();
-    let invoke = ipc.invoke_handler();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .setup(move |app| {
-            ipc.mount_events(app);
-            mount(app, Arc::new(DocumentHost::new(games)));
-            Ok(())
-        })
-        .invoke_handler(invoke)
+pub fn desktop(games: Games, requests: Vec<OpenRequest<PathBuf>>) -> tauri::Builder<tauri::Wry> {
+    workspace(
+        tauri::Builder::default(),
+        Arc::new(DocumentHost::new(games)),
+        requests,
+    )
+    .invoke_handler(ipc().bindings().invoke_handler())
 }

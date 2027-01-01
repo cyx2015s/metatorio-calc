@@ -1,15 +1,18 @@
 //! Disk paths come from the launcher or a trusted native picker. The UI
 //! can retry companion selection with the same resource, but cannot send a
 //! path or substitute the contents to be written to it.
-use metatorio_games::Games;
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
+use tauri_specta::Event;
 
-#[derive(serde::Serialize, specta::Type)]
-pub struct InitialGame {
+/// No game with a source asks the window to choose a reader. No game
+/// and no source opens the chooser. Only a native launcher can supply a path.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[specta(inline)]
+pub struct OpenRequest<File> {
     pub game: Option<String>,
-    pub source: Option<ChosenDocument>,
+    pub source: Option<File>,
 }
 
 #[derive(serde::Serialize, specta::Type)]
@@ -22,17 +25,17 @@ struct PickedFile(PathBuf);
 impl tauri::Resource for PickedFile {}
 
 impl ChosenDocument {
-    pub(crate) fn register(app: &AppHandle, path: PathBuf) -> Result<Self, String> {
+    pub(crate) fn register(app: &AppHandle, path: PathBuf) -> Self {
         let name = path
             .file_name()
-            .ok_or("文档缺少文件名")?
+            .unwrap_or(path.as_os_str())
             .to_string_lossy()
             .into_owned();
         let file = app.resources_table().add(PickedFile(path));
-        Ok(Self { name, file })
+        Self { name, file }
     }
 
-    pub(crate) fn resolve(app: &AppHandle, file: u32) -> Result<PathBuf, String> {
+    pub fn resolve(app: &AppHandle, file: u32) -> Result<PathBuf, String> {
         app.resources_table()
             .get::<PickedFile>(file)
             .map(|p| p.0.clone())
@@ -40,48 +43,46 @@ impl ChosenDocument {
     }
 }
 
-struct Launch {
-    game: Option<String>,
-    file: Option<PathBuf>,
-}
+#[derive(Debug, Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
+#[serde(transparent)]
+#[tauri_specta(event_name = "documents-requested")]
+pub(crate) struct DocumentsRequestedEvent(Option<String>);
 
-/// Consume once, so remounting a panel cannot reopen the launch file.
-pub struct StartupDocument(Mutex<Option<Launch>>);
+/// The OS can deliver files before the client subscribes. Store the
+/// actual paths here until the single desktop window takes ownership.
+pub(crate) struct OpenRequests(pub Mutex<Vec<OpenRequest<PathBuf>>>);
 
-impl StartupDocument {
-    pub fn chooser() -> Self {
-        Self(Mutex::new(Some(Launch {
-            game: None,
-            file: None,
-        })))
-    }
-
-    pub fn new(games: &Games, game: String, file: Option<PathBuf>) -> Result<Self, String> {
-        games.companion(&game)?;
-        if let Some(path) = &file
-            && !path.is_file()
-        {
-            return Err(format!("找不到文档文件 {}", path.display()));
+pub fn request(app: &AppHandle, requests: Result<Vec<OpenRequest<PathBuf>>, String>) {
+    use tauri::Emitter;
+    let error = match requests {
+        Err(message) => Some(message),
+        Ok(incoming) if incoming.is_empty() => return,
+        Ok(incoming) => {
+            let inbox = app.state::<OpenRequests>();
+            let mut pending = inbox.0.lock().unwrap_or_else(|e| e.into_inner());
+            for entry in incoming {
+                if !pending.contains(&entry) {
+                    pending.push(entry);
+                }
+            }
+            None
         }
-        Ok(Self(Mutex::new(Some(Launch {
-            game: Some(game),
-            file,
-        }))))
-    }
-
-    pub(crate) fn take(&self, app: &AppHandle) -> Result<Option<InitialGame>, String> {
-        let entry = self.0.lock().map_err(|_| "启动文档不可用")?.take();
-        entry
-            .map(|Launch { game, file }| {
-                Ok(InitialGame {
-                    game,
-                    source: file.map(|p| ChosenDocument::register(app, p)).transpose()?,
-                })
-            })
-            .transpose()
-    }
+    };
+    let _ = app.emit(DocumentsRequestedEvent::NAME, error);
 }
 
+impl OpenRequests {
+    pub fn take(&self, app: &AppHandle) -> Vec<OpenRequest<ChosenDocument>> {
+        let batch = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        batch
+            .into_iter()
+            .map(|entry| OpenRequest {
+                game: entry.game,
+                source: entry.source.map(|p| ChosenDocument::register(app, p)),
+            })
+            .collect()
+    }
+}
 #[derive(Debug, Clone, Copy)]
 pub enum FileDialog {
     Open,

@@ -12,25 +12,21 @@ pub fn game_capabilities(
     Ok(documents.games()?.descriptors())
 }
 
-/// The only file here is the one supplied to this process at launch.
-/// There is no argument for the webview to substitute a path or a reader.
+/// Drain startup, forwarding and drop requests. The webview may only
+/// open or release the returned handles.
 #[tauri::command]
 #[specta::specta]
-pub fn take_initial_game(app: tauri::AppHandle) -> Result<Option<InitialGame>, String> {
-    match app.try_state::<StartupDocument>() {
-        Some(entry) => entry.take(&app),
-        None => Ok(None),
-    }
+pub fn take_open_requests(app: tauri::AppHandle) -> Vec<OpenRequest<ChosenDocument>> {
+    app.state::<startup::OpenRequests>().take(&app)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn pick_game_document(app: tauri::AppHandle) -> Result<Option<ChosenDocument>, String> {
-    FileDialog::Open
+    Ok(FileDialog::Open
         .choose(app.clone())
         .await?
-        .map(|p| ChosenDocument::register(&app, p))
-        .transpose()
+        .map(|p| ChosenDocument::register(&app, p)))
 }
 
 #[tauri::command]

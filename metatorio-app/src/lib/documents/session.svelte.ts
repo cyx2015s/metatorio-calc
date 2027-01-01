@@ -1,7 +1,15 @@
 import { commands, events, type WorkspaceTabs_Serialize, type WorkspaceChangedEvent_Serialize } from "$lib/runtime/game-bindings";
 import { desktopCommands } from "$lib/runtime/desktop-commands";
 
+import { Resource } from "@tauri-apps/api/core";
+import type { ChosenDocument } from "$lib/runtime/game-bindings";
+
 export const documents = desktopCommands(commands);
+export type OpenRequest = Awaited<ReturnType<typeof documents.takeOpenRequests>>[number];
+
+export function discard(file?: ChosenDocument | null) {
+  if (file) void new Resource(file.file).close().catch(() => {});
+}
 type Discovery = Awaited<ReturnType<typeof documents.gameCapabilities>>;
 
 // The shell owns one projection. A later read supersedes earlier replies,
@@ -21,15 +29,25 @@ export async function refreshTabs() {
   return snapshot;
 }
 
-export async function listenWorkspace(changed: (notice: WorkspaceChangedEvent_Serialize) => void) {
+export async function listenWorkspace(
+  changed: (notice: WorkspaceChangedEvent_Serialize) => void,
+  requested: (error: string | null) => void,
+) {
   const stop = await events.workspaceChanged.listen(({payload}) => changed(payload));
+  let stopRequests: (() => void) | undefined;
+  function dispose() { stop(); stopRequests?.(); }
   try {
+    stopRequests = await events.documentsRequested.listen(({payload}) => requested(payload));
     [installed] = await Promise.all([documents.gameCapabilities(), refreshTabs()]);
-    return stop;
+    return dispose;
   } catch (error) {
-    stop();
+    dispose();
     throw error;
   }
+}
+
+export function documentReaders() {
+  return installed.filter(game => !!game.document || hasEditor(game.id));
 }
 
 export function installedGame(id: string) {

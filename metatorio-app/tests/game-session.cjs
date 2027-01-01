@@ -17,7 +17,7 @@ async function installGameSession(page, invoke, {pauseConnect = false} = {}) {
   await page.addInitScript(() => {
     window.__TAURI_INTERNALS__ = {
       async invoke(command, args = {}) {
-        if (command === 'take_initial_game') return null;
+        if (command === 'take_open_requests') return [];
         return window.gameSessionInvoke(command, args);
       },
     };

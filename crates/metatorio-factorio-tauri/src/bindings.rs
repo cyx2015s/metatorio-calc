@@ -17,7 +17,7 @@ macro_rules! event_contracts {
             pub struct $name(pub $payload);
         )*
         fn register_events(builder: Builder<tauri::Wry>) -> Builder<tauri::Wry> {
-            builder.events(tauri_specta::collect_events![ProjectOpenRequestedEvent,$($name),*])
+builder.events(tauri_specta::collect_events![$($name),*])
         }
 
         pub(super) fn forward(app: &tauri::App, events:&metatorio_factorio_host::events::Events){
@@ -35,11 +35,6 @@ macro_rules! event_contracts {
         }
     };
 }
-
-#[derive(Debug, Clone, Serialize, Type, tauri_specta::Event)]
-#[serde(transparent)]
-#[tauri_specta(event_name = "project-open-requested")]
-pub struct ProjectOpenRequestedEvent(pub ());
 
 event_contracts! {
     analysis: AnalysisProgressEvent(metatorio_factorio_host::events::AnalysisProgress) => "analysis-progress",
@@ -106,14 +101,12 @@ pub fn ipc() -> Interface {
             editor::effective_quality_limit,
             editor::milestones_ordered,
             editor::productivity,
-            project_files::pick_project_file,
             project_files::pick_project_save_path,
             network_png::begin_network_png,
             network_png::write_network_png_tile,
             network_png::finish_network_png,
             network_png::abort_network_png,
             project_files::open_project_file,
-            project_files::take_project_open_requests,
         ],
     )
 }

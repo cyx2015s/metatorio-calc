@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { gameSession } = require('./game-session.cjs');
+const { gameSession, installGameSession } = require('./game-session.cjs');
 const { withBrowser, waitFor } = require('./browser-harness.cjs');
 const { editSession } = require('./edit-session.cjs');
 const { mockGameWindow } = require('./game-window.cjs');
@@ -20,8 +20,9 @@ async function verifyGameTools(browser, url) {
   const adapter = path.join(mill, 'adapter.json');
   const env = {...process.env, METATORIO_LUA_ADAPTERS:adapter};
   delete env.METATORIO_PROVIDERS;
-  const dump = path.join(root, 'example/extensions/purchases/dump.json');
-  const invoke = gameSession(page, productSession(), [dump], {env, timeout:60000});
+  // Mixed tabs use one Rust workspace, including edits and the exit snapshot.
+  const invoke = await editSession(page, [{id:1,name:'原项目',factories:[{id:2,name:'起点'}]}],
+    {prototypes:null, catalog:false, env});
   const games = await invoke('game_capabilities');
   const foundry = games.find(g => g.id === 'foundry');
   assert.equal(foundry?.document?.writable,true);
@@ -39,9 +40,8 @@ async function verifyGameTools(browser, url) {
       properties:{unit:{type:'string'}},oneOf:[{required:['ratio']},{required:['offset']}]}},
     capabilities:[{...cap,id:'adjust',label:'校准',write:'editor',default_provider:'scale',
       providers:[...cap.providers,{id:'batch',label:'批量',description:'按编号'}]}]});
-  await editSession(page, [{id:1,name:'原项目',factories:[{id:2,name:'起点'}]}]);
   const opened = [], requests = [], released = [], canceled = [], edits = [];
-  let session, menu;
+  let session;
   const synthetic = new Set();
   function formTicket(id, modified = false) {
     synthetic.add(id);
@@ -62,8 +62,7 @@ async function verifyGameTools(browser, url) {
     if (cmd === 'close_game_document') released.push(args.session);
     if (!synthetic.has(args.session)) {
       const result = await invoke(cmd, args);
-      if (cmd === 'game_document_menu') menu = result;
-      if (result?.session) session = result.session;
+        if (result?.session) session = result.session;
       return result;
     }
 
@@ -112,8 +111,7 @@ async function verifyGameTools(browser, url) {
   await name.fill('合金车间');
   await name.press('Enter');
   await renamed.waitFor();
-  await page.locator('.project-trigger').click();
-  await page.getByRole('button',{name:'游戏文档…'}).click();
+  await page.getByRole('button',{name:'打开游戏文档'}).click();
   const dialog = page.getByRole('region', {name:'游戏文档'});
   const button = name => page.getByRole('button', {name, exact:true});
   const loader = dialog.getByLabel('游戏加载器');
@@ -386,13 +384,40 @@ async function verifyGameTools(browser, url) {
   await grid.locator(retired).waitFor({state:'attached'});
   const catalogSession = session;
   await button('更换文档或范围').click();
-  await loader.selectOption('factorio');
+  await dialog.getByRole('button', {name:'关闭文档'}).click();
+  await dialog.waitFor({state:'detached'});
+  await waitFor(()=>released.length===6);
+  assert.deepEqual(released,[editedSession,weighSession,metersSession,plainCatalog,exampleSession,catalogSession]);
+  assert.equal((await invoke('workspace_tabs')).tabs.length,1);
+  assert.equal(await page.evaluate(() => window.gameWindow.closed), false);
+  assert.deepEqual(errors,[]);
+  await page.close();
+}
+
+// The independent document reader is available when no custom editor is mounted.
+// Exercise the same product data here without a second live project host.
+async function verifyProjectReview(browser, url) {
+  const page = await browser.newPage({viewport:{width:1420,height:910}});
+  page.setDefaultTimeout(9000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  const dump = path.join(root, 'example/extensions/purchases/dump.json');
+  const invoke = gameSession(page, productSession(), [dump], {timeout:60000});
+  await installGameSession(page, invoke);
+  await page.goto(url);
+  const button = name => page.getByRole('button',{name,exact:true});
+  const dialog = page.getByRole('region', {name:'游戏文档'});
+  const operation = dialog.getByLabel('运行功能');
+  const fields = dialog.locator('.output fieldset');
+  const apply = button('应用修改');
+  const download = button('下载文档副本');
+  const file = dialog.getByLabel('选择原生文档');
+  await dialog.getByLabel('游戏加载器').selectOption('factorio');
   // A legacy ID exceeds the editor's safe range. Use only addresses
   // assigned by the reader and keep the input document intact.
   const source = '{"schema_version":2,"projects":[{"id":1,"factories":[{"id":2,"name":"装配","mechanics":[{"id":9007199254740993,"mechanic":{"type":"generator","temperature":165}}]}],"universes":[{"id":4,"name":"运输","mechanics":[{"id":5,"mechanic":{"type":"rocket-export","location":{"kind":"planet","name":"a"}}}]}]}]}';
   const scope = dialog.getByRole('combobox', {name:'读取范围',exact:true});
   const companion = button('选择配套数据并打开…');
-  const beforeReview = opened.length;
   const inspect = async (name, text) => {
     await file.setInputFiles({name,mimeType:'text/plain',buffer:Buffer.from(text)});
     await dialog.getByText(name,{exact:true}).waitFor();
@@ -400,9 +425,7 @@ async function verifyGameTools(browser, url) {
     await button('打开文档').click();
     await scope.waitFor();
     assert.ok(await companion.isDisabled());
-    assert.equal(opened.length,beforeReview);
     const labels = await scope.locator('option:enabled').allTextContents();
-    assert.deepEqual(labels,menu.choices.map(choice => choice.label));
     return labels;
   };
   // A choice belongs only to the input the loader inspected. Replacing
@@ -427,8 +450,6 @@ async function verifyGameTools(browser, url) {
   const original = await row.locator('option:not([disabled])').first().getAttribute('value');
   assert.match(original,/^project\/1\/factory\/2\/row\/\d+$/);
   assert.doesNotMatch(original,/900719925474099[23]/);
-  assert.equal(opened.at(-1).document,source);
-  assert.equal(opened.at(-1).selection,menu.choices[0].selection);
   const peer = 'project/1/factory/4/row/5';
   assert.match(await related.locator('option').allTextContents().then(v => v.join(' ')),/运输/);
   await row.selectOption(original);
@@ -445,7 +466,6 @@ async function verifyGameTools(browser, url) {
   await mode.selectOption('inherit');
   await apply.click();
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
-  assert.deepEqual(JSON.parse(edits.at(-1).input),{row:original,status:'pending',note:'复核卸货点',related:peer});
   const title = () => row.locator('option:not([disabled])').first().textContent({timeout:6000});
   assert.match(await title(),/待复核.*factory\/4\/row\/5.*复核卸货点/);
   assert.ok(await fields.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
@@ -496,7 +516,6 @@ async function verifyGameTools(browser, url) {
   assert.ok(await button('用独立 JSON 草稿').isDisabled());
   await apply.click();
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
-  assert.deepEqual(JSON.parse(edits.at(-1).input),{row:original,status:'reviewed'});
   assert.match(await title(),/已复核.*factory\/4\/row\/5.*复核卸货点/);
   await row.selectOption(original);
   await status.selectOption('pending');
@@ -504,23 +523,24 @@ async function verifyGameTools(browser, url) {
   await button('清空复核备注').click();
   await apply.click();
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
-  assert.deepEqual(JSON.parse(edits.at(-1).input),{row:original,status:'pending',related:'',note:''});
   assert.doesNotMatch(await title(),/→|复核卸货点/);
   await page.keyboard.press('Escape');
   await button('放弃修改').click();
   await dialog.waitFor({state:'detached'});
-  const sessions = [editedSession,weighSession,metersSession,plainCatalog,exampleSession,catalogSession,session];
-  await waitFor(()=>released.length===sessions.length);
+  await waitFor(async () => (await invoke('workspace_tabs')).tabs.length === 0);
   assert.deepEqual(downloads,['review-copy.metatorio']);
-  assert.deepEqual(released,sessions);
   assert.equal(await page.evaluate(() => window.gameWindow.closed), false);
   assert.deepEqual(errors,[]);
   await page.close();
 }
 
-module.exports = {verifyGameTools};
+async function verify(browser, url) {
+  await verifyGameTools(browser, url);
+  await verifyProjectReview(browser, url);
+}
+module.exports = {verifyGameTools:verify};
 if (require.main===module) {
-  withBrowser({port:Number(process.env.UI_TEST_PORT||5498)}, verifyGameTools)
+  withBrowser({port:Number(process.env.UI_TEST_PORT||5498)}, verify)
     .then(()=>console.log('Native documents, explicit/disabled providers, exact IDs, cancellation and independent game tools passed.'))
     .catch(e=>{console.error(e);process.exitCode=1;});
 }

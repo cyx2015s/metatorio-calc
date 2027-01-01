@@ -7,10 +7,13 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
 	/**
-	 *  The only file here is the one supplied to this process at launch.
-	 *  There is no argument for the webview to substitute a path or a reader.
+	 *  Drain startup, forwarding and drop requests. The webview may only
+	 *  open or release the returned handles.
 	 */
-	takeInitialGame: () => __TAURI_INVOKE<InitialGame_Serialize | null>("take_initial_game"),
+	takeOpenRequests: () => __TAURI_INVOKE<({
+	game: string | null,
+	source: ChosenDocument | null,
+})[]>("take_open_requests"),
 	pickGameDocument: () => __TAURI_INVOKE<ChosenDocument | null>("pick_game_document"),
 	gameDocumentMenu: (runId: string, game: string, document: DocumentSource<number>) => __TAURI_INVOKE<GameDocumentMenu>("game_document_menu", { runId, game, document }),
 	openGameDocument: (runId: string, game: string, document: DocumentSource<number>, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
@@ -32,6 +35,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	documentsRequested: makeEvent<DocumentsRequestedEvent_Serialize, DocumentsRequestedEvent_Deserialize>("documents-requested"),
 	workspaceChanged: makeEvent<WorkspaceChangedEvent_Serialize, WorkspaceChangedEvent_Deserialize>("workspace-changed"),
 };
 
@@ -152,6 +156,12 @@ export type DocumentFile_Serialize = {
  */
 export type DocumentSource<F> = string | { file: F; version: FileRead } | null;
 
+export type DocumentsRequestedEvent = DocumentsRequestedEvent_Serialize | DocumentsRequestedEvent_Deserialize;
+
+export type DocumentsRequestedEvent_Deserialize = string | null;
+
+export type DocumentsRequestedEvent_Serialize = string | null;
+
 /**
  *  A picker can read the current file. Opening a menu choice must read
  *  exactly the bytes from which the choices were produced. The opaque tag
@@ -267,18 +277,6 @@ export type GameQuery_Serialize = {
 	 *  on the host that authorized them, outside the presentation budget.
 	 */
 	actions?: PreparedEdit[],
-};
-
-export type InitialGame = InitialGame_Serialize | InitialGame_Deserialize;
-
-export type InitialGame_Deserialize = {
-	game?: string | null,
-	source?: ChosenDocument | null,
-};
-
-export type InitialGame_Serialize = {
-	game: string | null,
-	source: ChosenDocument | null,
 };
 
 export type PreparedEdit = {

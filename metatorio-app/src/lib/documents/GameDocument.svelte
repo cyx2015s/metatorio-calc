@@ -1,11 +1,10 @@
 <script lang="ts">
   import { onDestroy, setContext, untrack } from "svelte";
   import { IconCache } from "$lib/runtime/icon-cache";
-  import { Resource } from "@tauri-apps/api/core";
   import { guardWindow } from "./exit.svelte";
   import { documentTabs, type DocumentTab } from "./tabs.svelte";
   import type { ChosenDocument, DocumentSource, GameDocumentEdit, GameQuery, SelectionChoice, Value } from "$lib/runtime/game-bindings";
-  import { documents, nativeGames } from "./session.svelte";
+  import { documents, discard, nativeGames } from "./session.svelte";
   import { downloadFile } from "$lib/ui/download";
   import { decodeExtension } from "$lib/ui/input";
   import GameArguments from "./GameArguments.svelte";
@@ -178,7 +177,8 @@
   untrack(() => {
     tab.pane = {
       get title() { return title; },
-      get game() { return game?.label ?? gameId; },
+      get game() { return gameId; },
+      get draft() { return pending || pasted; },
       get modified() { return pending || !!ticket?.modified || pasted; },
       get busy() { return !!phase || saving; },
       get blocked() { return paused; },
@@ -201,10 +201,6 @@
     proposal = null;
     forgetForm();
     action?.();
-  }
-
-  function discard(file: ChosenDocument | null) {
-    if (file) void new Resource(file.file).close().catch(() => {});
   }
 
   function clearInput(clear = true) {
