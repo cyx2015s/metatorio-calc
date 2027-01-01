@@ -2,11 +2,11 @@
 //! command execution, history and file queue as the WebView and MCP hosts.
 use crate::{
     editor::{Editor, Intent, preview::Preview},
-    process::ProcessPanel,
     project::{Scope, View},
     solution::ResultView,
 };
 use egui::Context;
+use metatorio_activity_native::ProcessPanel;
 use metatorio_factorio_host::{
     FactorioHost,
     app::{self, FactorioEditor},

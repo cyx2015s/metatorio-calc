@@ -1,10 +1,10 @@
 use clap::Parser;
+use metatorio_activity_native::ProcessPanel;
 use metatorio_factorio_host::app::FactorioEditor;
 use metatorio_native::{
     configure,
     desktop::{self, CloseGuard},
     games::Window,
-    process::ProcessPanel,
     profiles::ProfilePanel,
     scenario,
     session::Session,
@@ -187,7 +187,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Some((dump, capture)) => {
                     Tool::Profiles(Box::new(ProfilePanel::open(dump, capture)))
                 }
-                None => Tool::Processes(Box::default()),
+                None => Tool::Processes(Box::new(ProcessPanel::from_providers(
+                    metatorio_bundle::CATALOG.configured().loaders,
+                ))),
             };
             Ok(Box::new(ToolWindow {
                 tool,

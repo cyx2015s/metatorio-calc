@@ -1,7 +1,7 @@
 //! Standalone activity workbench. The document, form, compiled coefficients
 //! and solution come from the same providers as the other shells.
 
-use metatorio_factorio_host::activities::{
+use metatorio_activity_io::{
     Evaluation, Fidelity, Mode, Outcome, Report,
     editor::{Change, Field},
     loaders::{LoaderDescriptor, Loaders},
@@ -220,17 +220,7 @@ pub struct ProcessPanel {
     error: Option<String>,
 }
 
-impl Default for ProcessPanel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl ProcessPanel {
-    pub fn new() -> Self {
-        Self::from_providers(metatorio_bundle::CATALOG.configured().loaders)
-    }
-
     pub fn from_providers(loaders: Result<Loaders, String>) -> Self {
         let setup_error = loaders.as_ref().err().cloned();
         let loaders = loaders.unwrap_or_else(|_| Loaders::portable());
@@ -262,7 +252,7 @@ impl ProcessPanel {
                 "扩展初始化失败，仍可取回原文并用内置活动目录试算。{e}"
             ));
             panel.import = Some((
-                metatorio_factorio_host::activities::loaders::DEFAULT_ID.into(),
+                metatorio_activity_io::loaders::DEFAULT_ID.into(),
                 String::new(),
             ));
             return panel;
@@ -315,7 +305,7 @@ impl ProcessPanel {
 
     /// The project shell can request a joint scenario only with a reviewed
     /// document. Dropping the approval or editing a parameter revokes it.
-    pub(crate) fn exchange_source(&self) -> Option<ExchangeSource<'_>> {
+    pub fn exchange_source(&self) -> Option<ExchangeSource<'_>> {
         let doc = self.ready()?;
         let model = doc.preview.model();
         if doc.changed() || model.cost_unit != "factory-cost" {
@@ -487,7 +477,7 @@ impl ProcessPanel {
         });
     }
 
-    pub(crate) fn poll(&mut self, ctx: &egui::Context) {
+    pub fn poll(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else { return };
         let result = match job.result.try_recv() {
             Ok(result) => result,
@@ -565,7 +555,7 @@ impl ProcessPanel {
     }
 }
 
-pub(crate) struct ExchangeSource<'a> {
+pub struct ExchangeSource<'a> {
     pub version: u64,
     pub loader: &'a str,
     pub document: &'a Arc<String>,

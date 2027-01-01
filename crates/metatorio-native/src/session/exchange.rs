@@ -2,16 +2,14 @@
 //! Closing this panel drops its worker and its receiver. Late results cannot
 //! re-enter a different editor, even if the previous contents are restored.
 use super::{EditGuard, NativeHost, Scope, View};
-use crate::{
-    process::{ExchangeSource, ProcessPanel},
-    solution::label,
-};
+use crate::solution::label;
 use egui::{Button, Context, Ui};
+use metatorio_activity_native::{ExchangeSource, ProcessPanel};
+use metatorio_factorio_host::app::exchange::{self, Input, Output};
 use metatorio_runtime::{
     FactoryId,
     analysis::exchange::{Direction, Port},
 };
-use metatorio_factorio_host::app::exchange::{self, Input, Output};
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},

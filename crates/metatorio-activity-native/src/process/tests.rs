@@ -1,6 +1,6 @@
 use super::*;
 use egui::{CentralPanel, Context, Event, RawInput, Rect, pos2, vec2};
-use metatorio_factorio_host::activities::NativeExport;
+use metatorio_activity_io::NativeExport;
 use std::time::{Duration, Instant};
 
 const WASHING: &str = include_str!("../../../../example/extensions/ore-washing/washing.json");
@@ -111,7 +111,7 @@ fn graph_and_table_treat_adapter_keys_as_opaque() {
 #[test]
 fn a_host_can_omit_the_editable_adapter_and_even_all_examples() {
     use ecs_app::{App, order::Node};
-    use metatorio_factorio_host::activities::loaders::{self, Loader};
+    use metatorio_activity_io::loaders::{self, Loader};
     let ctx = Context::default();
     let mut panel = ProcessPanel::from_providers(
         App::new()
@@ -158,7 +158,7 @@ fn paste_source(panel: &mut ProcessPanel, ctx: &Context, text: &str) {
 #[test]
 fn validating_user_input_is_not_a_save_even_after_undo() {
     let ctx = Context::default();
-    let mut panel = ProcessPanel::new();
+    let mut panel = panel();
     finish(&mut panel, &ctx);
     assert!(!panel.unsaved());
     let source = format!("{}\n", panel.document.as_ref().unwrap().text);
@@ -194,7 +194,7 @@ fn validating_user_input_is_not_a_save_even_after_undo() {
 #[test]
 fn replacing_text_or_a_working_copy_requires_consent_and_a_valid_document() {
     let ctx = Context::default();
-    let mut panel = ProcessPanel::new();
+    let mut panel = panel();
     finish(&mut panel, &ctx);
     let example = panel
         .providers
@@ -253,7 +253,7 @@ fn replacing_text_or_a_working_copy_requires_consent_and_a_valid_document() {
 #[test]
 fn text_edit_history_does_not_cross_document_boundaries() {
     let ctx = Context::default();
-    let mut panel = ProcessPanel::new();
+    let mut panel = panel();
     finish(&mut panel, &ctx);
     click(&mut panel, &ctx, "1000");
     events(
@@ -279,7 +279,7 @@ fn text_edit_history_does_not_cross_document_boundaries() {
 #[test]
 fn native_controls_require_consent_and_copy_the_registered_export() {
     let ctx = Context::default();
-    let mut panel = ProcessPanel::new();
+    let mut panel = panel();
     finish(&mut panel, &ctx);
     if !LpSolver::default().is_available() {
         assert!(frame(&mut panel, &ctx).shapes.iter().any(|s| {
@@ -313,11 +313,7 @@ fn native_controls_require_consent_and_copy_the_registered_export() {
 #[test]
 fn native_pricing_and_full_highs_use_the_same_document_and_manifest() {
     let ctx = Context::default();
-    let mut panel = ProcessPanel::from_providers(
-        metatorio_bundle::BUNDLED
-            .install()
-            .map(|e| e.into_loaders()),
-    );
+    let mut panel = ProcessPanel::from_providers(Ok(installed([])));
     finish(&mut panel, &ctx);
     let revision = panel
         .document
@@ -379,7 +375,7 @@ fn native_pricing_and_full_highs_use_the_same_document_and_manifest() {
 #[test]
 fn native_frames_edit_solve_and_replay_real_documents() {
     let ctx = Context::default();
-    let mut panel = ProcessPanel::new();
+    let mut panel = panel();
     finish(&mut panel, &ctx);
     assert!(panel.error.is_none(), "{:?}", panel.error);
     let doc = panel.document.as_ref().unwrap();
@@ -448,7 +444,7 @@ fn native_frames_edit_solve_and_replay_real_documents() {
 #[test]
 fn switching_loaders_discards_stale_results_and_isolates_history() {
     let ctx = Context::default();
-    let mut panel = ProcessPanel::new();
+    let mut panel = panel();
     let old = panel.job.as_ref().unwrap().token.clone();
     panel.open("catalog", WASHING.into());
     assert!(old.is_cancelled());
@@ -477,9 +473,9 @@ fn lua_mill_rewires_a_grid_and_replays_without_reusing_results_or_consent() {
     const ORDER: &str = include_str!("../../../../example/extensions/twin-mill/order.json");
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../example/extensions/twin-mill/adapter.json");
-    let providers = metatorio_bundle::BUNDLED.with_lua([manifest]).unwrap();
+    let providers = installed([manifest]);
     let ctx = Context::default();
-    let mut panel = ProcessPanel::from_providers(Ok(providers.into_loaders()));
+    let mut panel = ProcessPanel::from_providers(Ok(providers));
     finish(&mut panel, &ctx);
     for button in ["载入模型", "每秒 12 份铁粉", "校验并载入"] {
         click(&mut panel, &ctx, button);
@@ -566,7 +562,7 @@ fn lua_mill_rewires_a_grid_and_replays_without_reusing_results_or_consent() {
             }
         })
         .unwrap();
-    let standalone = metatorio_bundle::BUNDLED.install().unwrap().into_loaders();
+    let standalone = installed([]);
     let replay = standalone
         .evaluate("catalog", frozen, Mode::Full(None), true)
         .unwrap();
@@ -601,7 +597,7 @@ fn lua_mill_rewires_a_grid_and_replays_without_reusing_results_or_consent() {
 fn native_field_can_change_exported_ports_independently_of_the_lp() {
     const SOURCE: &str = include_str!("../../../metatorio-foundry/fixtures/brass-oriented.json");
     let ctx = Context::default();
-    let mut panel = ProcessPanel::new();
+    let mut panel = panel();
     finish(&mut panel, &ctx);
     paste_source(&mut panel, &ctx, SOURCE);
     click(&mut panel, &ctx, "校验并载入");
@@ -636,4 +632,18 @@ fn native_field_can_change_exported_ports_independently_of_the_lp() {
     finish(&mut panel, &ctx);
     assert!(panel.solution.is_none());
     assert_eq!(panel.document.as_ref().unwrap().text.as_str(), SOURCE);
+}
+
+fn installed<const N: usize>(paths: [std::path::PathBuf; N]) -> Loaders {
+    use metatorio_bundle::{CATALOG, bundled_games};
+    let games = ecs_app::App::new()
+        .add(bundled_games)
+        .try_finish(metatorio_games::Games::assemble)
+        .unwrap();
+    let games = CATALOG.extend(&games, paths).unwrap();
+    CATALOG.bundled(&games).unwrap()
+}
+
+fn panel() -> ProcessPanel {
+    ProcessPanel::from_providers(Ok(installed([])))
 }

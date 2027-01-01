@@ -38,7 +38,7 @@ required-features = ["workspace"]
 [features]
 default = ["workspace", "highs"]
 # The document-only workbench only links providers selected for its installation.
-workspace = ["metatorio-bundle/product", "dep:metatorio-bundle", "dep:metatorio-core", "dep:metatorio-data", "dep:metatorio-runtime", "dep:metatorio-solver", "dep:metatorio-factorio-host", "dep:clap"]
+workspace = ["dep:metatorio-activity-native", "metatorio-bundle/product", "dep:metatorio-bundle", "dep:metatorio-core", "dep:metatorio-data", "dep:metatorio-runtime", "dep:metatorio-solver", "dep:metatorio-factorio-host", "dep:clap"]
 workshop = ["dep:metatorio-foundry"]
 workshop-highs = ["workshop", "metatorio-foundry/highs"]
 games = ["dep:metatorio-bundle"]
@@ -52,9 +52,10 @@ dsp-tools = ["dsp", "metatorio-bundle/dsp-tools"]
 dsp-logistics = ["dsp", "metatorio-bundle/dsp-logistics"]
 highs = ["metatorio-bundle?/highs", "metatorio-factorio-host?/highs"]
 microlp = ["metatorio-bundle?/microlp", "metatorio-factorio-host?/microlp"]
-desktop = ["dep:eframe", "dep:rfd"]
+desktop = ["metatorio-activity-native?/desktop", "dep:eframe", "dep:rfd"]
 
 [dependencies]
+metatorio-activity-native = { path = "../metatorio-activity-native", optional = true }
 metatorio-bundle = { workspace = true, optional = true }
 metatorio-tasks.workspace = true
 metatorio-games.workspace = true

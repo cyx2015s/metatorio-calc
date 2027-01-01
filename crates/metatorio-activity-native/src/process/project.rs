@@ -3,7 +3,7 @@
 use super::{Document, ProcessPanel, Transition, Update};
 use crate::write_new;
 use egui::{Label, Ui};
-use metatorio_factorio_host::activities::{
+use metatorio_activity_io::{
     loaders::DEFAULT_ID,
     project::{self, ActivityCompatibility, ActivityRecovery},
 };
@@ -148,24 +148,15 @@ impl ProcessPanel {
         // between the system dialog closing and the main loop reading its path.
         let saving = matches!(dialog, Dialog::SaveAs);
         self.work("请选择 .mactivity 文件", saving, move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?;
-            let file = rt.block_on(async {
-                let picker = rfd::AsyncFileDialog::new().add_filter("产线工程", &["mactivity"]);
-                match dialog {
-                    Dialog::Open => picker.set_title("打开产线工程").pick_file().await,
-                    Dialog::SaveAs => {
-                        picker
-                            .set_title("另存产线工程 · 请选用新文件名")
-                            .set_file_name("line.mactivity")
-                            .save_file()
-                            .await
-                    }
-                }
-            });
-            Ok(Update::Picked(dialog, file.map(|f| f.path().to_owned())))
+            let picker = rfd::FileDialog::new().add_filter("产线工程", &["mactivity"]);
+            let file = match dialog {
+                Dialog::Open => picker.set_title("打开产线工程").pick_file(),
+                Dialog::SaveAs => picker
+                    .set_title("另存产线工程 · 请选用新文件名")
+                    .set_file_name("line.mactivity")
+                    .save_file(),
+            };
+            Ok(Update::Picked(dialog, file))
         });
     }
 

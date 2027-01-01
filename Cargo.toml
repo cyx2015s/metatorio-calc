@@ -41,6 +41,7 @@ members = [
     "crates/metatorio-factorio-host",
     "crates/metatorio-factorio-tauri",
     "crates/metatorio-headless",
+    "crates/metatorio-activity-native",
     "crates/metatorio-native",
     "metatorio-app/src-tauri",
     "metatorio-app/game-host",

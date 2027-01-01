@@ -5,8 +5,8 @@ use crate::{editor::catalog::show_results, project::site_name};
 use metatorio_core::{
     Location, ProcessKey, Processes, expand::AddressedPreview, process::FrozenProcess,
 };
-use metatorio_runtime::{SelectionEdit, editor::ProcessSite, factorio::processes::ProcessCatalog};
 use metatorio_factorio_host::app::{CatalogLabels, CatalogStamp};
+use metatorio_runtime::{SelectionEdit, editor::ProcessSite, factorio::processes::ProcessCatalog};
 
 mod filters;
 use filters::Filters;

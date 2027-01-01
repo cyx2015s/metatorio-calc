@@ -3454,6 +3454,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-activity-native"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "egui",
+ "metatorio-activity-io",
+ "metatorio-bundle",
+ "metatorio-games",
+ "metatorio-solver",
+ "metatorio-tasks",
+ "rfd",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "metatorio-app"
 version = "1.7.5"
 dependencies = [
@@ -3939,6 +3955,7 @@ dependencies = [
  "ecs-app",
  "eframe",
  "egui",
+ "metatorio-activity-native",
  "metatorio-bundle",
  "metatorio-core",
  "metatorio-data",

@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_factorio_host::activities::{
+use metatorio_activity_io::{
     loaders::{self, Adapter, Loader},
     project::{pack, read},
 };
@@ -18,7 +18,7 @@ fn visible(panel: &mut ProcessPanel, ctx: &Context, text: &str) -> bool {
 
 #[test]
 fn text_adapter_controls_the_working_copy_history_and_package() {
-    use metatorio_factorio_host::activities::{Failure, editor::Editor};
+    use metatorio_activity_io::{Failure, editor::Editor};
 
     fn power(text: &str) -> Result<f64, Failure> {
         text.strip_prefix("drive ")
@@ -103,7 +103,7 @@ fn text_adapter_controls_the_working_copy_history_and_package() {
 
 #[test]
 fn a_compact_adapter_preserves_its_zero_byte_defaults() {
-    use metatorio_factorio_host::activities::{Failure, editor::Editor};
+    use metatorio_activity_io::{Failure, editor::Editor};
 
     // A different source format for the same two looms. Omit the default
     // order entirely, without changing the contract of the weaving example.
@@ -227,7 +227,7 @@ fn a_foreign_text_order_survives_copy_solve_and_save_as() {
     finish(&mut panel, &ctx);
     assert_eq!(fs::read(copy).unwrap(), original);
 
-    let bundled = metatorio_bundle::BUNDLED.install().unwrap().into_loaders();
+    let bundled = installed([]);
     let installed = bundled.descriptors().iter().any(|d| d.id == "weaving");
     let mut host = ProcessPanel::from_providers(Ok(bundled));
     finish(&mut host, &ctx);
@@ -258,10 +258,7 @@ fn a_foreign_text_order_survives_copy_solve_and_save_as() {
 fn save_checkpoint_tracks_undo_and_failed_replacement_keeps_drafts() {
     let ctx = Context::default();
     let temp = tempfile::tempdir().unwrap();
-    let mut panel = ProcessPanel::from_providers(Ok(metatorio_bundle::BUNDLED
-        .install()
-        .unwrap()
-        .into_loaders()));
+    let mut panel = ProcessPanel::from_providers(Ok(installed([])));
     finish(&mut panel, &ctx);
     panel.document.as_mut().unwrap().form.draft[0] = "101".into();
     panel.apply();
@@ -328,10 +325,7 @@ fn offline_replay_preserves_lua_source_and_requires_fresh_consent() {
     let ctx = Context::default();
     let tmp = tempfile::tempdir().unwrap();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/twin-mill");
-    let loaders = metatorio_bundle::BUNDLED
-        .with_lua([dir.join("adapter.json")])
-        .unwrap()
-        .into_loaders();
+    let loaders = installed([dir.join("adapter.json")]);
     let order = fs::read_to_string(dir.join("order.json")).unwrap();
     let source = format!("\u{feff}{}\n", order.replace("\"once\"", "\"recover\""));
     let raw = pack(&loaders, "twin-mill", &source, None).unwrap();
@@ -443,7 +437,7 @@ fn inspection_is_inert_and_even_a_matching_adapter_must_reproduce_the_preview() 
 
 #[test]
 fn an_editable_example_does_not_run_on_entry_in_an_embedded_host() {
-    use metatorio_factorio_host::activities::editor::Editor;
+    use metatorio_activity_io::editor::Editor;
     let mut app = ecs_app::App::new().add(metatorio_bundle::bundled_catalog);
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();

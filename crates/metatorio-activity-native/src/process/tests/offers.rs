@@ -6,10 +6,7 @@ const ID: &str = "etching-lab";
 fn open(ctx: &Context, offers: Value) -> ProcessPanel {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../example/extensions/etching-lab/adapter.json");
-    let loaders = metatorio_bundle::BUNDLED
-        .with_lua([path])
-        .unwrap()
-        .into_loaders();
+    let loaders = installed([path]);
     let mut panel = ProcessPanel::from_providers(Ok(loaders));
     finish(&mut panel, ctx);
     let example = panel
@@ -109,7 +106,7 @@ fn valid_offer_with_command_separator_remains_solvable_in_native_project() {
 #[test]
 fn only_optional_form_read_errors_can_be_downgraded() {
     use ecs_app::{App, order::Node};
-    use metatorio_factorio_host::activities::{Failure, editor::Editor, loaders};
+    use metatorio_activity_io::{Failure, editor::Editor, loaders};
     for code in ["cancelled", "editor-limit"] {
         let mut app = App::new().add(loaders::install);
         app.provide::<Editor>(Node::new(

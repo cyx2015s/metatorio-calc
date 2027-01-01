@@ -4,7 +4,7 @@ use super::{
 };
 use egui::{Button, Color32, ComboBox, Frame, Label, RichText, ScrollArea, TextEdit, Ui, vec2};
 use graph::{OCHRE, TEAL, number};
-use metatorio_factorio_host::activities::{NativeExport, editor::FieldKind};
+use metatorio_activity_io::{NativeExport, editor::FieldKind};
 
 #[derive(PartialEq)]
 pub(super) enum Tab {

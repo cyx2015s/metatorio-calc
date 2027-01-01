@@ -79,7 +79,8 @@ impl Icons {
         // Keep visible and recently used textures, not every item the
         // user has ever scrolled past in a long-running installation.
         if self.entries.len() >= 256 && self.pending == 0 {
-            self.entries.retain(|_, (used, _)| pass.saturating_sub(*used) <= 1);
+            self.entries
+                .retain(|_, (used, _)| pass.saturating_sub(*used) <= 1);
         }
         self.entries.insert(key.clone(), (pass, None));
         self.pending += 1;
