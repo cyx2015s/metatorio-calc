@@ -2,7 +2,7 @@
 //! first restricted solve. Only this assembly step needs the concrete indices.
 use super::{
     Algorithm, ColumnGenStats, FactoryInputs, Failure, MechanicId, PlanColumn, Resource, auction,
-    cone::prune_backward_cone, pricing, seeds, transport,
+    cone::prune_backward_cone, pricing, transport,
 };
 use metatorio_core::Location;
 use metatorio_factorio_candidates::{CandidateCoverage, MeasuredGrades};
@@ -57,14 +57,19 @@ pub(super) struct Initial<'a> {
 /// Assign a stable column id exactly once, including manual activities and
 /// witnesses that only exist to establish attainable conversion rows.
 #[derive(Default)]
-pub(super) struct Seeds {
+pub(super) struct Seeds<'a> {
+    pub domains: Vec<Box<dyn auction::Domain + 'a>>,
     pub stats: ColumnGenStats,
     pub coverage: CandidateCoverage,
     pub boundary: Boundary,
     entries: Vec<ProductionEntry>,
+    manual: std::ops::Range<usize>,
 }
 
-impl Seeds {
+impl Seeds<'_> {
+    pub fn manual(&self) -> &[ProductionEntry] {
+        &self.entries[self.manual.clone()]
+    }
     pub fn append(&mut self, columns: impl IntoIterator<Item = PlanColumn>) -> &[ProductionEntry] {
         let first = self.entries.len();
         for mechanic in columns {
@@ -77,7 +82,7 @@ impl Seeds {
         }
         &self.entries[first..]
     }
-    fn preserve(&mut self, inputs: &FactoryInputs<'_>) -> usize {
+    fn preserve(&mut self, inputs: &FactoryInputs<'_>) {
         let start = self.entries.len();
         if inputs.rules.planning.preserve_existing_mechanics {
             let ctx = metatorio_core::Context::new(inputs.store, &inputs.game);
@@ -89,7 +94,7 @@ impl Seeds {
                 ),
             );
         }
-        start
+        self.manual = start..self.entries.len();
     }
 }
 pub(super) fn start<'a>(
@@ -102,20 +107,15 @@ pub(super) fn start<'a>(
     let mut search = inputs.search(MeasuredGrades::saved(budgets))?;
     let mut seeds = Seeds::default();
     let placed = pricing::gather(inputs, pricing, &mut search, &mut seeds)?;
-    let manual = seeds.preserve(inputs);
-    let mut routes = search.routes;
-    let witnesses = transport::seed(
-        &mut routes,
-        &seeds.entries[manual..],
-        &mut seeds.boundary,
-        !budgets.is_empty(),
-    )?;
-    seeds.append(witnesses);
+    seeds.preserve(inputs);
+    transport::gather(search.routes, &mut seeds, !budgets.is_empty())?;
     let Seeds {
         mut stats,
         coverage,
         boundary,
         entries,
+        mut domains,
+        ..
     } = seeds;
     stats.enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.;
     let temp = inputs.plan_frame(entries.into());
@@ -128,19 +128,7 @@ pub(super) fn start<'a>(
     let conversions = crate::support::ConversionSupport::collect(&seed_problem, &routing.vent)
         .map_err(Failure::invalid)?;
 
-    // This heuristic moves columns back to their owner. It never discards
-    // candidates. Only actually reachable transfers need to be followed.
-    let deferred = seeds::back_edges(&seed_problem, &temp.mechanics, placed.movable(), |node| {
-        transport::successors(&routes, node)
-    });
-    if !deferred.is_empty() {
-        seed_problem.activities.retain(|id| !deferred.contains(id));
-    }
-    let mut domains = placed.domains(&deferred);
-
-    if !routes.is_empty() {
-        domains.push(Box::new(routes));
-    }
+    placed.install(&mut domains, &mut seed_problem, &temp.mechanics);
     stats.seed_candidates = seed_problem.activities.len();
     stats.planning_notices =
         coverage.plan_notices(!temp.mechanics.is_empty() || !domains.is_empty());

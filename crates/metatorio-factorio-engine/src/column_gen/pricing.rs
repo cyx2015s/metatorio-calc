@@ -100,7 +100,7 @@ enum PricingKernel<'s> {
 
 #[derive(Debug, Clone)]
 pub(super) struct PricingGroup<'s> {
-    /// A witness for family-constant components such as equipment. Never
+    /// A witness for family-constant charges and signed support. Never
     /// admit a template in place of a proposal's actual physical selection.
     pub(super) template: LocalActivity,
     added: Vec<bool>,
@@ -367,7 +367,7 @@ pub(super) struct SeedSet<'s> {
     pub unavailable: Option<String>,
     pub groups: Vec<PricingGroup<'s>>,
     pub catalog: Vec<PricingGroup<'s>>,
-    pub recipe_seed_links: Vec<(usize, usize)>,
+    pub seed_links: Vec<(usize, usize)>,
     pub raw_full_candidates: usize,
     pub total_unique_candidates: usize,
     pub coverage: metatorio_factorio_candidates::CandidateCoverage,
@@ -392,7 +392,7 @@ pub(super) fn enumerate_cached<'s>(
     let mut groups = Vec::new();
     let mut catalog = Vec::new();
     let delayed = pending.finish(&mut catalog);
-    let mut recipe_seed_links = Vec::new();
+    let mut seed_links = Vec::new();
     let mut conversion_keys = HashSet::new();
     let mut raw_full_candidates = environment.fixed_aliases.saturating_add(delayed);
     let mut total_unique_candidates = delayed;
@@ -571,17 +571,17 @@ pub(super) fn enumerate_cached<'s>(
                         );
                         continue;
                     }
-                    let recipe = group.recipe().is_some();
-                    if !*seeded {
+                    let first = !*seeded;
+                    if first {
                         *seeded = true;
                         group.mark_added(0);
-                        if recipe {
-                            recipe_seed_links.push((seeds.len(), groups.len()));
+                        if site.meters.is_empty() {
+                            seed_links.push((seeds.len(), groups.len()));
                         }
                         seeds.push(group.materialize(0));
                     }
                     group.prepare_support(ctx, &mut seeds, &mut conversion_keys);
-                    if recipe || group.has_pending() {
+                    if (first && site.meters.is_empty()) || group.has_pending() {
                         groups.push(group);
                     }
                 }
@@ -625,7 +625,7 @@ pub(super) fn enumerate_cached<'s>(
         unavailable,
         groups,
         catalog,
-        recipe_seed_links,
+        seed_links,
         raw_full_candidates,
         total_unique_candidates,
         coverage,

@@ -13,6 +13,14 @@ use super::{
 pub(super) trait Domain {
     fn describe(&self, profiles: &mut Profiles<'_>) -> Result<(), String>;
     fn search(&mut self, round: &mut Prices<'_>) -> Result<Coverage, Failure>;
+    /// Optional one-step hints for staging the first basis. Omitted edges
+    /// change the order of admission only. Never used as a pruning proof.
+    fn successors<'a>(
+        &'a self,
+        _from: super::seeds::Node<'a>,
+        _out: &mut Vec<super::seeds::Node<'a>>,
+    ) {
+    }
     /// Describe signed support, without enumerating the priced product.
     /// Returning None disables hard pruning and unsupported-flow claims.
     fn graph(&self) -> Result<Option<Graph<'_>>, Failure> {

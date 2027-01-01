@@ -32,11 +32,11 @@ fn is_crop(row: &LocalActivity) -> bool {
     row.kind() == metatorio_core::mechanic::MechanicKind::Plant
 }
 
-pub(super) fn back_edges<'a, Step: IntoIterator<Item = Node<'a>>>(
+pub(super) fn back_edges<'a>(
     problem: &'a BalanceModel<Resource, ExpandedVarId>,
     rows: &[metatorio_factorio_model::ProductionEntry],
     ids: impl Iterator<Item = MechanicId>,
-    successors: impl Fn(Node<'a>) -> Step,
+    domains: &'a [Box<dyn super::auction::Domain + '_>],
 ) -> AIndexSet<ExpandedVarId> {
     let mut ids = ids.peekable();
     if !problem.strict_source || ids.peek().is_none() {
@@ -92,7 +92,11 @@ pub(super) fn back_edges<'a, Step: IntoIterator<Item = Node<'a>>>(
             edges.insert((inputs, outputs));
         }
     }
-    let Some(depths) = compute_forward_depths(roots, edges, successors) else {
+    let Some(depths) = compute_forward_depths(roots, edges, |from, out| {
+        for domain in domains {
+            domain.successors(from, out);
+        }
+    }) else {
         return AIndexSet::default();
     };
     ids.map(ExpandedVarId::Mechanic)
@@ -116,10 +120,10 @@ pub(super) fn back_edges<'a, Step: IntoIterator<Item = Node<'a>>>(
 
 /// FIFO visits inputs in nondecreasing depth. The first exporter to reach
 /// a platform sets its depth. A recipe fires only on arrival of its last input.
-fn compute_forward_depths<K: Eq + std::hash::Hash + Copy, Next: IntoIterator<Item = K>>(
+fn compute_forward_depths<K: Eq + std::hash::Hash + Copy>(
     roots: impl IntoIterator<Item = K>,
     raw_edges: impl IntoIterator<Item = (Vec<K>, Vec<K>)>,
-    successors: impl Fn(K) -> Next,
+    successors: impl Fn(K, &mut Vec<K>),
 ) -> Option<AIndexMap<K, usize>> {
     let mut nodes = AIndexMap::<K, usize>::default();
     for key in roots {
@@ -169,6 +173,7 @@ fn compute_forward_depths<K: Eq + std::hash::Hash + Copy, Next: IntoIterator<Ite
         rules.push((pending, outputs));
     }
 
+    let mut adjacent = Vec::new();
     let mut head = 0usize;
     while let Some(&id) = queue.get(head) {
         if head.is_multiple_of(1024) {
@@ -185,7 +190,8 @@ fn compute_forward_depths<K: Eq + std::hash::Hash + Copy, Next: IntoIterator<Ite
                 }
             }
         }
-        for next in successors(key) {
+        successors(key, &mut adjacent);
+        for next in adjacent.drain(..) {
             let to = intern(&mut nodes, next);
             discover(&mut nodes, &mut queue, to, depth + 1);
         }
@@ -293,7 +299,7 @@ mod tests {
                 (vec![mk_ore], vec![mk_plate]),
                 (vec![mk_plate], vec![mk_ore]),
             ],
-            |_| [],
+            |_, _| {},
         )
         .unwrap();
 
@@ -341,7 +347,7 @@ mod tests {
     #[test]
     fn dissipative_self_loop_respects_strict_sink_and_target() {
         let mk_x = (PrototypeGroup::Item, "widget");
-        let depths = compute_forward_depths([mk_x], [], |_| []).unwrap();
+        let depths = compute_forward_depths([mk_x], [], |_, _| {}).unwrap();
         let unconstrained: metatorio_solver::AIndexSet<DualVar> = Default::default();
         let empty_target: metatorio_solver::AIndexSet<DualVar> = Default::default();
         let x_target: metatorio_solver::AIndexSet<DualVar> =
@@ -395,7 +401,7 @@ mod tests {
                 (vec![mk_b], vec![mk_a]),
                 (vec![mk_raw], vec![mk_fuel]),
             ],
-            |_| [],
+            |_, _| {},
         )
         .unwrap();
 
@@ -497,7 +503,7 @@ mod tests {
                     vec![(n, mk_steel, bare), (n, mk_fluid, bare)],
                 ),
             ],
-            |node| crate::column_gen::transport::successors(&routes, node),
+            |from, out| crate::column_gen::auction::Domain::successors(&routes, from, out),
         )
         .unwrap();
         assert_eq!(depths[&(a, mk_fluid, bare)], 0);
@@ -566,10 +572,10 @@ mod tests {
             (vec![12], vec![11]),
         ];
         for _ in 0..2 {
-            let h = compute_forward_depths([0], rules.clone(), |at| match at {
-                3 | 4 | 8 => vec![7],
-                7 => vec![4, 3, 8],
-                _ => vec![],
+            let h = compute_forward_depths([0], rules.clone(), |at, out| match at {
+                3 | 4 | 8 => out.push(7),
+                7 => out.extend([4, 3, 8]),
+                _ => {}
             })
             .unwrap();
             let got = (0..13).map(|i| h.get(&i).copied()).collect::<Vec<_>>();
@@ -595,7 +601,7 @@ mod tests {
         }
         let n = 4096;
         let backwards = (1..=n).rev().map(|i| (vec![i - 1], vec![i]));
-        let h = compute_forward_depths([0], backwards, |_| []).unwrap();
+        let h = compute_forward_depths([0], backwards, |_, _| {}).unwrap();
         assert_eq!(h.get(&n), Some(&n));
     }
 }

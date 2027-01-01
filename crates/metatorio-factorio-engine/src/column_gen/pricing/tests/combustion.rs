@@ -50,7 +50,7 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
     assert!(!priced.groups.iter().any(|g| relevant(&g.materialize(0))));
     assert!(
         priced
-            .recipe_seed_links
+            .seed_links
             .iter()
             .all(|&(i, _)| !relevant(&priced.seeds[i]))
     );

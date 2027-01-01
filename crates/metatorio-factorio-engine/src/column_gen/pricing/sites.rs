@@ -13,22 +13,16 @@ pub(super) struct LocationPricing<'s> {
     pub location: Option<metatorio_core::Location>,
     pub game: metatorio_core::GameState,
     pub groups: Vec<PricingGroup<'s>>,
+    // Seed ordinal to local group. Only empty configurations with
+    // another path to admission are eligible for postponement.
+    movable: Vec<(MechanicId, usize)>,
 }
-
-/// Both enumerators share placement and physical witnesses. Only the empty
-/// loadouts can move back into pricing after inspecting the initial graph.
-pub(in crate::column_gen) struct Prepared<'a> {
-    loadouts: Sites<'a>,
-    catalog: Vec<LocationPricing<'a>>,
-    links: Vec<(MechanicId, (usize, usize))>,
-}
-
 pub(in crate::column_gen) fn gather<'a>(
     inputs: &'a FactoryInputs<'a>,
     pricing: &'a dyn Algorithm,
     search: &mut Search<'a>,
-    initial: &mut Seeds,
-) -> Result<Prepared<'a>, Failure> {
+    initial: &mut Seeds<'a>,
+) -> Result<Sites<'a>, Failure> {
     let store = inputs.store;
     let frame = inputs.frame();
     let budgets = &frame.budgets;
@@ -41,7 +35,6 @@ pub(in crate::column_gen) fn gather<'a>(
     let mut cache = super::EffectCache::default();
     let mut groups_by_site = Vec::with_capacity(search.locations.len());
     let mut catalog_sites = Vec::new();
-    let mut links = Vec::new();
     for location in &search.locations {
         metatorio_factorio_model::check_solve_cancelled()?;
         let (game, options, local) = search.sites.at(location.as_ref());
@@ -81,74 +74,74 @@ pub(in crate::column_gen) fn gather<'a>(
                 location: location.clone(),
                 game: game.clone(),
                 groups: batch.catalog,
+                movable: Vec::new(),
             });
         }
         if !batch.groups.is_empty() {
-            let idx = groups_by_site.len();
-            if budgets.is_empty() {
-                links.extend(
-                    batch
-                        .recipe_seed_links
-                        .into_iter()
-                        .map(|(seed, group)| (entries[seed].id, (idx, group))),
-                );
-            }
+            let movable = batch
+                .seed_links
+                .into_iter()
+                .map(|(seed, group)| (entries[seed].id, group))
+                .collect();
             groups_by_site.push(LocationPricing {
                 location: location.clone(),
                 game,
                 groups: batch.groups,
+                movable,
             });
         }
     }
-    Ok(Prepared {
-        loadouts: Sites {
-            inputs,
-            pricing,
-            sites: groups_by_site,
-        },
-        catalog: catalog_sites,
-        links,
-    })
+    let book = |sites| Sites {
+        inputs,
+        pricing,
+        sites,
+    };
+    if !catalog_sites.is_empty() {
+        initial
+            .domains
+            .push(Box::new(Catalog::new(book(catalog_sites))));
+    }
+    Ok(book(groups_by_site))
 }
 
-impl<'a> Prepared<'a> {
-    pub(in crate::column_gen) fn movable(&self) -> impl Iterator<Item = MechanicId> + '_ {
-        self.links.iter().map(|(id, _)| *id)
-    }
-    pub(in crate::column_gen) fn domains(
+impl<'a> Sites<'a> {
+    pub(in crate::column_gen) fn install(
         mut self,
-        deferred: &metatorio_solver::AIndexSet<ExpandedVarId>,
-    ) -> Vec<Box<dyn auction::Domain + 'a>> {
-        let mut domains: Vec<Box<dyn auction::Domain + 'a>> = vec![];
-
-        for (id, (site, group)) in self.links {
-            if deferred.contains(&ExpandedVarId::Mechanic(id)) {
-                self.loadouts.sites[site].groups[group].defer_seed();
-            }
+        domains: &mut Vec<Box<dyn auction::Domain + 'a>>,
+        model: &mut metatorio_production::BalanceModel<metatorio_core::Resource, ExpandedVarId>,
+        rows: &[metatorio_factorio_model::ProductionEntry],
+    ) {
+        let deferred = crate::column_gen::seeds::back_edges(
+            model,
+            rows,
+            self.sites
+                .iter()
+                .flat_map(|s| s.movable.iter().map(|(id, _)| *id)),
+            domains,
+        );
+        if !deferred.is_empty() {
+            model.activities.retain(|id| !deferred.contains(id));
         }
-        for site in &mut self.loadouts.sites {
+
+        for site in &mut self.sites {
+            for (id, group) in std::mem::take(&mut site.movable) {
+                if deferred.contains(&ExpandedVarId::Mechanic(id)) {
+                    site.groups[group].defer_seed();
+                }
+            }
             site.groups.retain(|g| g.has_pending());
         }
-
-        let catalog = Sites {
-            inputs: self.loadouts.inputs,
-            pricing: self.loadouts.pricing,
-            sites: self.catalog,
-        };
-        if self.loadouts.sites.iter().any(|s| !s.groups.is_empty()) {
-            domains.push(Box::new(self.loadouts));
+        self.sites.retain(|s| !s.groups.is_empty());
+        if !self.sites.is_empty() {
+            domains.insert(0, Box::new(self));
         }
-        if !catalog.sites.is_empty() {
-            domains.push(Box::new(Catalog::new(catalog)));
-        }
-        domains
     }
 }
 
-pub(super) struct Sites<'a> {
-    pub inputs: &'a FactoryInputs<'a>,
-    pub pricing: &'a dyn Algorithm,
-    pub sites: Vec<LocationPricing<'a>>,
+pub(in crate::column_gen) struct Sites<'a> {
+    inputs: &'a FactoryInputs<'a>,
+    pricing: &'a dyn Algorithm,
+    pub(super) sites: Vec<LocationPricing<'a>>,
 }
 
 impl Sites<'_> {
