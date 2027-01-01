@@ -1,7 +1,7 @@
 //! Independent feasibility oracles for sub-degree grades. The gross
 //! catalyst ports and the paid objective are checked separately.
 use super::*;
-use metatorio_runtime::ProductionEntry;
+use metatorio_factorio_project::ProductionEntry;
 
 fn cycle(returned: f64) -> Value {
     json!({
@@ -67,9 +67,10 @@ fn an_impossible_catalog_inlet_invalidates_the_operation_not_just_the_fluid_leg(
     d["recipe"]["cycle"]["ingredients"][0]["temperature"] = json!(1.0001);
     let rt = make_runtime(&d, fluid("f", 1.), &[(product(), 1.)]);
     let store = rt.context_store(P).unwrap();
-    let problem = metatorio_runtime::validate::allowed_machines(store, press().components())
-        .unwrap_err()
-        .to_string();
+    let problem =
+        metatorio_factorio_project::validate::allowed_machines(store, press().components())
+            .unwrap_err()
+            .to_string();
     assert!(
         problem.contains("cycle") && problem.contains("温区"),
         "{problem}"
@@ -108,7 +109,7 @@ fn below_default_is_diagnosed_even_on_imported_and_signed_ports() {
             assert_eq!(issue.code, "invalid-flow", "{issue:?}");
             assert_eq!(
                 issue.flows,
-                [analysis::Resource {
+                [metatorio_core::Resource {
                     dimensions: Default::default(),
                     location,
                     flow: invalid.clone()

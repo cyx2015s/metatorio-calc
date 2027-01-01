@@ -3,6 +3,15 @@
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
 mod planner;
+use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_project::plan::PlanColumn;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, BudgetEdit, Diagnostic, ExpressionTerm, ExternalInput,
+    ExternalInputAction, ExternalInputId, FactoryDocument, FactoryId, FlowTarget, LpSolver,
+    MechanicAction, MechanicId, MechanicKind, ProductionEntry, ProjectDocument, ProjectId,
+    ProjectSettings, RuntimeError, ScopeAction, SelectionEdit, SettingAction, TargetAction,
+    TargetExpressionAction, TargetId, settings, state,
+};
 #[cfg(feature = "highs")]
 use planner::PlanMode;
 
@@ -382,7 +391,7 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     rt.dispatch(AppMessage::edit(
         P,
         F,
-        ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+        ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
             expected: None,
             budgets: vec![Budget {
                 metric: Indicator::Supply(Resource {
@@ -576,7 +585,7 @@ fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
         rt.dispatch(AppMessage::edit(
             P,
             F,
-            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                 expected: None,
                 budgets: vec![Budget {
                     metric: metric.clone(),

@@ -3,7 +3,7 @@
 use super::{
     Arc, DispatchResult, InstalledContext, PrototypeStore, Runtime, RuntimeError, WorkspaceId,
 };
-use crate::{AppMessage, FactoryId, ProjectAction, ProjectId};
+use metatorio_factorio_project::{AppMessage, FactoryId, ProjectAction, ProjectId};
 
 /// A named installation, pinned before name resolution and before the
 /// preparation worker is scheduled. No project exists at capture time.
@@ -18,7 +18,7 @@ pub struct NewProjectTask {
 pub struct PreparedProject {
     workspace: WorkspaceId,
     generation: u64,
-    draft: crate::state::ProjectDraft,
+    draft: metatorio_factorio_project::state::ProjectDraft,
 }
 
 impl Runtime {
@@ -92,7 +92,11 @@ impl NewProjectTask {
             }
             draft.dispatch(message)?;
         }
-        let draft = crate::state::ProjectDraft::capture(draft.state, project, factory)?;
+        let draft = metatorio_factorio_project::state::ProjectDraft::capture(
+            draft.state,
+            project,
+            factory,
+        )?;
         Ok(PreparedProject {
             workspace,
             generation,
@@ -109,8 +113,8 @@ impl PreparedProject {
     pub fn with_components(
         mut self,
         apply: impl FnOnce(
-            crate::state::read::ReadScope<'_>,
-            &mut crate::state::ComponentEdit<'_>,
+            metatorio_factorio_project::state::read::ReadScope<'_>,
+            &mut metatorio_factorio_project::state::ComponentEdit<'_>,
         ) -> Result<(), RuntimeError>,
     ) -> Result<Self, RuntimeError> {
         self.draft.attach(apply)?;

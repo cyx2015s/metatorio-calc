@@ -40,7 +40,8 @@ fn abstract_supply_cannot_bypass_a_flow_cap_and_the_mismatch_is_explained() {
 
 #[test]
 fn scoped_candidate_notices_match_planning_without_blaming_the_current_solution() {
-    use metatorio_runtime::analysis::{AnalysisQuery, Indicator};
+    use metatorio_factorio_project::budget::Indicator;
+    use metatorio_runtime::analysis::AnalysisQuery;
 
     // Old projects could save a multi-row automatic layout. Keep it available
     // to edit but do not silently lose it when previewing candidate prices.

@@ -8,13 +8,14 @@ use metatorio_core::{
     process::{orbital_drop, orbital_export},
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::{
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::{
     AppMessage, MechanicAction, MechanicId, MechanicKind, MechanicListAction, NewMechanic,
-    ProjectId, Runtime, ScopeAction, SelectionEdit, SolveStatus,
+    ProjectId, ScopeAction, SelectionEdit,
     document::AppDocument,
     state::{DisplayAnnotation, RowAnnotation, SessionComponent},
 };
+use metatorio_runtime::{Runtime, SolveStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

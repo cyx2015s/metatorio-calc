@@ -4,7 +4,8 @@ use metatorio_activity_io::editor::Change;
 use metatorio_core::Accessible;
 use metatorio_data::profile;
 use metatorio_extensions::{Extensions, profiles::ProfileSource};
-use metatorio_runtime::{AppMessage, ApplicationAction, Runtime, SettingAction, settings::fields};
+use metatorio_factorio_project::{AppMessage, ApplicationAction, SettingAction, settings::fields};
+use metatorio_runtime::Runtime;
 use std::{
     fs,
     path::{Path, PathBuf},

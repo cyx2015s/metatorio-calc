@@ -7,14 +7,15 @@ mod heap;
 use fixture::plating;
 use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, ProcessMechanic, Resource};
 use metatorio_factorio_host::app::{self, CatalogPin, FactorioEditor, ProcessQuery};
-use metatorio_runtime::{
-    AppMessage, DocumentUpdate, EditGuard, FactoryId, MechanicAction, MechanicKind, NewMechanic,
+use metatorio_factorio_project::{
+    AppMessage, DocumentUpdate, FactoryId, MechanicAction, MechanicKind, NewMechanic,
     SelectionEdit, editor::EditorDocument,
 };
+use metatorio_runtime::EditGuard;
 use serde_json::json;
 use std::{collections::HashSet, sync::Arc};
 
-fn project(racks: u16) -> metatorio_runtime::document::ProjectDocument {
+fn project(racks: u16) -> metatorio_factorio_project::document::ProjectDocument {
     serde_json::from_value(json!({
         "id": 1, "settings": {"all_accessible": true},
         "planning": {"process_filters": [{
@@ -146,7 +147,7 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
         .find(|s| s.default_location.is_none())
         .unwrap()
         .id;
-    let file = metatorio_runtime::AppDocument::from_projects(vec![project(65)]);
+    let file = metatorio_factorio_project::AppDocument::from_projects(vec![project(65)]);
     let saved = serde_json::to_string(&file).unwrap();
     let games = state.games()?;
     let session = games.open(

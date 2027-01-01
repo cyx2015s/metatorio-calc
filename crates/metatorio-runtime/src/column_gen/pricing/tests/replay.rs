@@ -131,7 +131,7 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
 
 #[test]
 fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
-    use crate::{FactoryFrame, MechanicEntry, id::MechanicId};
+    use metatorio_factorio_project::{FactoryFrame, MechanicEntry, id::MechanicId};
     let (store, game, mut options, access) = fixture_with(|data| {
         data["module"]["alt"] = data["module"]["efficiency"].clone();
         data["assembling-machine"]["grid"]["module_slots"] = json!(2);
@@ -389,7 +389,7 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
 
 #[test]
 fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
-    use crate::{FactoryFrame, MechanicEntry, id::MechanicId};
+    use metatorio_factorio_project::{FactoryFrame, MechanicEntry, id::MechanicId};
     let (store, mut game, mut options, access) = fixture_with(|data| {
         data["resource"] = json!({});
         data["recipe"] = json!({"grid":data["recipe"]["grid"].clone()});

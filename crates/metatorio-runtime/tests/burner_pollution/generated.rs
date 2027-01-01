@@ -1,11 +1,11 @@
 use super::*;
 use metatorio_core::Resource;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::TargetExpression;
-use metatorio_runtime::TargetTerm;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_project::TargetExpression;
+use metatorio_factorio_project::TargetTerm;
 use metatorio_runtime::column_gen::solve_autoplan_column_gen;
 
 #[test]
@@ -172,7 +172,7 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     let master_columns = columns.as_ref().ok().map(|(_, _, stats)| stats.final_cols);
     if mixed_goal {
         for error in [ordinary.unwrap_err(), columns.unwrap_err()] {
-            let diagnostic = metatorio_runtime::Diagnostic::from(error);
+            let diagnostic = metatorio_factorio_project::Diagnostic::from(error);
             assert_eq!(
                 diagnostic.reason,
                 Some(metatorio_solver::FailureReason::UnsupportedModel)

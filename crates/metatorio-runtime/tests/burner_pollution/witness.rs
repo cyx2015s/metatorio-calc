@@ -1,15 +1,16 @@
 //! A zero-load machine can introduce the only legal outlet for a category
 //! balance. Its conversion remains necessary even if no burner is operating.
 use super::*;
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_project::ProductionEntry;
 
-use metatorio_runtime::{CleanupAction, CommandEffect, RuntimeCommand, SolveResult};
+use metatorio_factorio_project::{CleanupAction, RuntimeCommand};
+use metatorio_runtime::{CommandEffect, SolveResult};
 
 const F: FactoryId = FactoryId(2);
 const U: FactoryId = FactoryId(3);

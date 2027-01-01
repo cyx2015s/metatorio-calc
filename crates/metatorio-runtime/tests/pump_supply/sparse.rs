@@ -2,15 +2,15 @@
 //! Use real intake physics but let a third party own the legal tuples.
 use super::*;
 use ecs_app::App;
+use metatorio_core::PlanColumn;
 use metatorio_core::{Accessible, IdWithQuality, ProcessKey, ProcessMechanic, process::offshore};
 use metatorio_data::store::PrototypeCatalog;
 use metatorio_factorio_catalog::processes;
+use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_project::document::Milestone;
 use metatorio_games::{Games, Preference, Provider};
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
     auto_plan::candidates::{Equipment, Variants},
-    document::Milestone,
     factorio,
     solve::factory_candidates,
 };

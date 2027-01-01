@@ -2,9 +2,15 @@
 use metatorio_core::{Location, Processes};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_host::app::{self, CatalogLabels, FactorioEditor};
+use metatorio_factorio_project::state::read::ReadSnapshot;
+pub(crate) use metatorio_factorio_project::state::read::{ReadRow as Row, ReadScope as Rows};
+use metatorio_factorio_project::{
+    AppMessage, FactoryId, MechanicAction, MechanicId, MechanicListAction, ProjectId, ScopeAction,
+    SolveAction,
+};
+#[cfg(test)]
+use metatorio_factorio_project::{ApplicationAction, MechanicKind, ProjectAction};
 use metatorio_runtime::factorio::labels;
-use metatorio_runtime::state::read::ReadSnapshot;
-pub(crate) use metatorio_runtime::state::read::{ReadRow as Row, ReadScope as Rows};
 use metatorio_runtime::*;
 use std::{
     collections::HashMap,
@@ -243,7 +249,7 @@ pub(crate) fn row_filter<'a>(
 ) -> impl FnMut(Row<'_>) -> bool + 'a {
     let needle = text.trim().to_lowercase();
     let mut search = store.map(|store| {
-        metatorio_runtime::editor::ProcessSearch::words(
+        metatorio_factorio_project::editor::ProcessSearch::words(
             Processes::active(store),
             labels.map(|l| l.names.as_ref()),
             &needle,

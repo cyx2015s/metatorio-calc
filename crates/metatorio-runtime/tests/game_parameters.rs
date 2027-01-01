@@ -1,8 +1,8 @@
 //! Exercise the same document, provider selection and JSON transport as
 //! an external host. No desktop, auto-plan, file writer or background jobs.
 use ecs_app::App;
+use metatorio_factorio_project::FactoryId;
 use metatorio_games::{Games, Preference, Provider, Session};
-use metatorio_runtime::FactoryId;
 use metatorio_runtime::factorio::{self, Parameter, Parameters, Project};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -333,8 +333,10 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
 // project nor needs the built-in parameters service or a workspace.
 mod shifts {
     use super::*;
+    use metatorio_factorio_project::{
+        AppMessage, ProjectId, RuntimeError, ScopeAction, TargetAction,
+    };
     use metatorio_games::{Capability, Editable, Editor, Service};
-    use metatorio_runtime::{AppMessage, ProjectId, RuntimeError, ScopeAction, TargetAction};
 
     struct Shift;
     impl Capability for Shift {
@@ -449,7 +451,7 @@ mod shifts {
 
     #[test]
     fn a_late_or_ignored_failure_cannot_publish_a_partial_proposal() {
-        use metatorio_runtime::{
+        use metatorio_factorio_project::{
             CleanupAction, HistoryAction, ProjectAction, SettingAction, SolveAction, TargetId,
             TimeScale, settings::fields,
         };
@@ -524,11 +526,11 @@ mod shifts {
 
 #[test]
 fn notes_belong_to_the_current_draft_and_scope_even_when_file_ids_are_equal() {
-    use metatorio_games::Editable;
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         AppMessage, ScopeAction,
         state::{DisplayAnnotation, RowAnnotation, read::ReadSnapshot},
     };
+    use metatorio_games::Editable;
     #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
     struct Status(bool);
     impl DisplayAnnotation for Status {
@@ -546,8 +548,8 @@ fn notes_belong_to_the_current_draft_and_scope_even_when_file_ids_are_equal() {
     let doc = native(&document);
     let p = doc.id();
     let f = doc.scope();
-    assert_eq!(f, metatorio_runtime::FactoryId(2));
-    let u = metatorio_runtime::FactoryId(5);
+    assert_eq!(f, metatorio_factorio_project::FactoryId(2));
+    let u = metatorio_factorio_project::FactoryId(5);
     let entity = |s: &ReadSnapshot, scope| s.scope(p, scope).unwrap().row_entity(0).unwrap();
     let source = doc.runtime().state().read_snapshot();
     let rename = || {

@@ -83,7 +83,7 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
     assert!(sites.iter().any(|v| v.location == Some(Location::space())));
     // A zero direct order is a balance. An expression term gives its
     // planet a source only while its coefficient is nonzero.
-    use metatorio_runtime::{TargetExpressionAction, TargetExpressionId, TargetTermId};
+    use metatorio_factorio_project::{TargetExpressionAction, TargetExpressionId, TargetTermId};
     for coefficient in [1., 0.] {
         let revision = {
             let mut rt = host.runtime.lock().unwrap();

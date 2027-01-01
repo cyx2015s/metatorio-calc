@@ -2,9 +2,9 @@
 use super::*;
 use metatorio_core::Resource;
 use metatorio_core::dual_var::role as port;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::ScopeAction;
-use metatorio_runtime::document::OrbitalTransportCosts;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::ScopeAction;
+use metatorio_factorio_project::document::OrbitalTransportCosts;
 
 fn model() -> Runtime {
     let mut rt = fixture_with_budgets(vec![Budget {

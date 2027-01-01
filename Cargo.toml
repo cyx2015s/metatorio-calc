@@ -27,6 +27,7 @@ members = [
     "crates/metatorio-core",
     "crates/metatorio-factorio-output",
     "crates/metatorio-factorio-catalog",
+    "crates/metatorio-factorio-project",
     "crates/metatorio-runtime",
     "crates/metatorio-factorio-insights",
     "crates/metatorio-insights",
@@ -71,6 +72,7 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+metatorio-factorio-project = { path = "crates/metatorio-factorio-project" }
 metatorio-factorio-catalog = { path = "crates/metatorio-factorio-catalog" }
 egui = "0.31.1"
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }

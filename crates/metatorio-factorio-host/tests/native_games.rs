@@ -5,10 +5,10 @@ use metatorio_bundle::bundled_games;
 use metatorio_core::DualVar;
 #[cfg(feature = "highs")]
 use metatorio_extensions::select_providers;
+use metatorio_factorio_project::SelectionEdit;
 #[cfg(feature = "highs")]
 use metatorio_games::Request;
 use metatorio_games::{Games, Source};
-use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::factorio;
 use serde_json::{Value, json};
 
@@ -351,9 +351,9 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
                 // already emitted by this provider.
                 for mut row in suggest_for_flow(store, flow) {
                     if let Some(id) = row.preset.fields.iter().find_map(|field| match field {
-                        metatorio_runtime::MechanicAction::Select(SelectionEdit::Recipe(id)) => {
-                            Some(id)
-                        }
+                        metatorio_factorio_project::MechanicAction::Select(
+                            SelectionEdit::Recipe(id),
+                        ) => Some(id),
                         _ => None,
                     }) && let Some(recipe) = store.get(PrototypeGroup::Recipe, &id.id)
                         && let Some(note) = recipe.component::<Note>()
@@ -528,12 +528,12 @@ fn a_native_import_cannot_accidentally_register_a_workspace_tool() {
 
 #[test]
 fn native_embedded_and_offline_projects_share_service_fields_without_an_inspector() {
-    use metatorio_games::{Capability, Editable, Preference, Provider, Service, Writable};
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         AppMessage, ProjectImport,
         message::InspectionAction,
         settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
     };
+    use metatorio_games::{Capability, Editable, Preference, Provider, Service, Writable};
     use std::{path::Path, sync::Arc};
 
     struct Batch;

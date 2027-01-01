@@ -313,7 +313,7 @@ pub(super) fn resolve_auto_plan_targets(
                 }
             };
             let flow = DualVar::fluid(name, temperature);
-            metatorio_runtime::validate::require_flow(store, &flow)
+            metatorio_factorio_project::validate::require_flow(store, &flow)
                 .map_err(|err| err.to_string())?;
             flow
         } else {

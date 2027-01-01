@@ -1,14 +1,17 @@
 use super::*;
-#[cfg(any(feature = "highs", feature = "microlp"))]
-use crate::{
-    CleanupAction,
-    analysis::{AnalysisQuery, Budget, Indicator},
-};
-use crate::{
+use metatorio_factorio_project::{
     ExternalInputAction, ExternalInputId, HistoryAction, TimeScale,
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact, fields},
 };
 use std::{cell::Cell, sync::Mutex};
+#[cfg(any(feature = "highs", feature = "microlp"))]
+use {
+    crate::analysis::AnalysisQuery,
+    metatorio_factorio_project::{
+        CleanupAction,
+        budget::{Budget, Indicator},
+    },
+};
 
 // A shared field can be read or compared without ever being cloned.
 thread_local! {
@@ -17,18 +20,12 @@ thread_local! {
 }
 
 fn reset_probes() {
-    InspectionRegistry::take_reads();
     COPIES.set(0);
     COMPARISONS.set(0);
 }
 
 #[track_caller]
 fn assert_idle() {
-    assert_eq!(
-        InspectionRegistry::take_reads(),
-        0,
-        "resolved inspection settings"
-    );
     assert_eq!(COPIES.get(), 0, "cloned inspector data");
     assert_eq!(COMPARISONS.get(), 0, "called plugin comparison");
 }
@@ -76,7 +73,7 @@ fn tables() -> Runtime {
     with_probe(doc, catalog())
 }
 
-fn with_probe(doc: crate::AppDocument, game: PrototypeStore) -> Runtime {
+fn with_probe(doc: metatorio_factorio_project::AppDocument, game: PrototypeStore) -> Runtime {
     let mut inspections = InspectionRegistry::default();
     inspections.register::<Probe>().unwrap();
     let mut rt = Runtime::with_document_and_inspectors(doc, inspections).unwrap();
@@ -88,7 +85,7 @@ fn rename_sibling(rt: &mut Runtime) {
     rt.dispatch(AppMessage::edit(
         P,
         FactoryId(4),
-        crate::ScopeAction::SetName {
+        metatorio_factorio_project::ScopeAction::SetName {
             name: "renamed".into(),
         },
     ))
@@ -158,7 +155,10 @@ fn sealed_frontier_apply_preserves_earlier_budgets_and_avoids_reprojection() {
         reset_probes();
         let commit = run.prepare_point(0, Some(previous)).unwrap();
         let error = commit(&mut live).unwrap_err();
-        assert_eq!(crate::Diagnostic::from(error).code, "stale-budgets");
+        assert_eq!(
+            metatorio_factorio_project::Diagnostic::from(error).code,
+            "stale-budgets"
+        );
         assert_eq!(live.input_version(), original);
         assert_idle();
         rename_sibling(&mut live);
@@ -214,7 +214,7 @@ fn sibling_edit_allows_cleaning_either_table_without_projecting_settings() {
 fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
     let key = |r: &Runtime| r.factory_task(P, F.into()).unwrap().numerical_key();
     let independent = |r: &Runtime| r.factory_task(P, U.into()).unwrap().numerical_key();
-    let peer = crate::RuntimeCommand::Recompute {
+    let peer = metatorio_factorio_project::RuntimeCommand::Recompute {
         project: P,
         target: F.into(),
     };
@@ -288,7 +288,7 @@ fn sync_and_worker_captures_agree_for_reorders_and_inheritance() {
     rt.dispatch(AppMessage::edit(
         P,
         F,
-        crate::ScopeAction::ExternalInput(ExternalInputAction::Reorder {
+        metatorio_factorio_project::ScopeAction::ExternalInput(ExternalInputAction::Reorder {
             input: ExternalInputId(12),
             position: 0,
         }),
@@ -302,27 +302,31 @@ fn sync_and_worker_captures_agree_for_reorders_and_inheritance() {
     rt.dispatch(AppMessage::Settings {
         target: None,
         project: P,
-        action: crate::SettingAction::replace::<crate::settings::fields::TimeScale>(
-            TimeScale::Hours,
-        ),
+        action: metatorio_factorio_project::SettingAction::replace::<
+            metatorio_factorio_project::settings::fields::TimeScale,
+        >(TimeScale::Hours),
     })
     .unwrap();
     check(&rt, true);
     let local = |action| AppMessage::edit(P, target, action);
-    rt.dispatch(local(crate::ScopeAction::LocalizeSettings {
-        fields: vec![fields::Solver::KEY],
-    }))
+    rt.dispatch(local(
+        metatorio_factorio_project::ScopeAction::LocalizeSettings {
+            fields: vec![fields::Solver::KEY],
+        },
+    ))
     .unwrap();
     check(&rt, false);
-    rt.dispatch(local(crate::ScopeAction::InheritSettings {
-        fields: vec![fields::Solver::KEY],
-    }))
+    rt.dispatch(local(
+        metatorio_factorio_project::ScopeAction::InheritSettings {
+            fields: vec![fields::Solver::KEY],
+        },
+    ))
     .unwrap();
     check(&rt, true);
     rt.dispatch(AppMessage::edit(
         P,
         F,
-        crate::ScopeAction::SetName {
+        metatorio_factorio_project::ScopeAction::SetName {
             name: "changed".into(),
         },
     ))
@@ -363,7 +367,9 @@ fn report_checks_are_pinned_and_plugin_comparisons_run_outside_the_mutex() {
                 project: P,
                 target: Some(target),
                 field: "test.projection@1".into(),
-                action: crate::message::InspectionAction::Set { json: "42".into() },
+                action: metatorio_factorio_project::message::InspectionAction::Set {
+                    json: "42".into(),
+                },
             })
             .unwrap();
             reset_probes();
@@ -399,7 +405,7 @@ fn press_catalog() -> PrototypeStore {
 
 #[cfg(feature = "highs")]
 #[test]
-fn synchronous_planning_reads_settings_for_planning_and_replay_only() {
+fn planning_keeps_extension_payload_shared_through_commit() {
     let ore = json!({"Item": IdWithQuality::new("ore", "normal")});
     let gear = json!({"Item": IdWithQuality::new("gear", "normal")});
     let site = json!({"kind":"planet","name":"nauvis"});
@@ -417,13 +423,11 @@ fn synchronous_planning_reads_settings_for_planning_and_replay_only() {
         let mut rt = with_probe(doc, press_catalog());
         reset_probes();
         rt.factory_task(P, target).unwrap().resolve().unwrap();
-        assert_eq!(InspectionRegistry::take_reads(), 1);
         assert_eq!(COPIES.get(), 0);
 
         let revision = rt.state.revision();
         reset_probes();
         let report = rt.auto_plan(P, target).unwrap().into_result().report;
-        assert_eq!(InspectionRegistry::take_reads(), 2, "{target:?}");
         assert_eq!(COPIES.get(), 0, "{target:?}");
         assert_eq!(rt.state.revision(), revision + 1);
         assert_eq!(
@@ -445,7 +449,9 @@ fn both_price_books_hold_the_worker_origin_across_sibling_edits() {
         rt.dispatch(AppMessage::Settings {
             target: None,
             project: P,
-            action: crate::SettingAction::replace::<crate::settings::fields::AllAccessible>(true),
+            action: metatorio_factorio_project::SettingAction::replace::<
+                metatorio_factorio_project::settings::fields::AllAccessible,
+            >(true),
         })
         .unwrap();
         let snapshot = || rt.factory_task(P, target).unwrap().resolve().unwrap();

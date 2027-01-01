@@ -11,8 +11,12 @@ mod route;
 
 use metatorio_core::{Accessible, DualVar, LaunchChoice, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppMessage, ExternalInputId, LpSolver, MechanicAction, MechanicId, MechanicKind, Milestone,
+    ProductionEntry, ProjectDocument, ScopeAction, TargetId,
+};
 use metatorio_runtime::{
-    SelectionEdit,
     solve::{PlanMethod, factory_candidates},
     *,
 };
@@ -399,7 +403,7 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
 
 #[test]
 fn an_item_field_only_checks_the_launch_role_when_installed() {
-    use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
+    use metatorio_factorio_project::validate::{MechanicOptions, MechanicPicker};
     let mut data = dump(json!({"too-small":weight(499),"fits":weight(500),"slot":slots(1)}));
     data["item"]["huge"] = json!({"stack_size":1,"weight":600,"rocket_launch_products":[{"name":"science","amount":1}]});
     let catalog = PrototypeStore::load(&data).unwrap();
@@ -446,11 +450,11 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
             })
         );
         assert_eq!(
-            MechanicPicker::Prototype(metatorio_runtime::PrototypeRole::Item)
+            MechanicPicker::Prototype(metatorio_factorio_project::PrototypeRole::Item)
                 .options(&catalog, local)
                 .unwrap(),
             Some(MechanicOptions::Prototype {
-                role: metatorio_runtime::PrototypeRole::Item,
+                role: metatorio_factorio_project::PrototypeRole::Item,
                 inherited_name: None,
                 names: vec!["payload".into()]
             })

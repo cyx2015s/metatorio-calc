@@ -1,7 +1,7 @@
 //! In-memory editor fixtures share relative and orbital rows.
+use metatorio_core::PlanColumn;
 use metatorio_core::{LocalActivity, Location};
-use metatorio_runtime::analysis::PlanColumn;
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     FactoryDocument, FactoryId, MechanicId, ProductionEntry, ProjectDocument, ProjectId,
 };
 

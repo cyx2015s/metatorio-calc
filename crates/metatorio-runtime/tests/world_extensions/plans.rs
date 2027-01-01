@@ -2,7 +2,7 @@
 //! must retain its actual entity, including extensions that have no DTO.
 use super::*;
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::FactoryId;
+use metatorio_factorio_project::FactoryId;
 const NETWORK: FactoryId = FactoryId(7);
 
 fn annotated(preserve: bool) -> RuntimeState {

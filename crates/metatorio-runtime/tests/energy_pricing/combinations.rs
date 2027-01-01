@@ -2,8 +2,8 @@
 //! independent physical optimum with the fully enumerated model.
 use super::*;
 use metatorio_core::Resource;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FlowTarget;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FlowTarget;
 
 #[test]
 fn cost_floor_needs_an_expensive_loadout_even_with_no_material_price() {

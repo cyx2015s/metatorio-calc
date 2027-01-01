@@ -1,21 +1,22 @@
 //! The game command reports the planner's exact choices. Publishing on a
 //! private branch may also retain other rows or reactivate their old IDs.
 use super::{Project, labels};
-use crate::analysis::PlanEntry;
 use crate::{
-    FactorySnapshot, Runtime, RuntimeError,
-    analysis::PlanColumn,
+    FactorySnapshot, Runtime,
     solve::{
         AutoPlanReport, PlanMethod,
         planning::{Planner, Planning},
     },
 };
+use metatorio_core::PlanColumn;
+use metatorio_factorio_project::RuntimeError;
+use metatorio_factorio_project::plan::PlanEntry;
 use metatorio_games::{Empty, Operation, Proposal, ReportView, Response, Selected, present};
 
 #[derive(serde::Serialize)]
 pub(super) struct Plan {
     report: AutoPlanReport,
-    #[serde(serialize_with = "crate::analysis::present_rows")]
+    #[serde(serialize_with = "metatorio_factorio_project::plan::present_rows")]
     mechanics: Vec<PlanColumn>,
     preserve: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

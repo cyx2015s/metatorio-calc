@@ -2,7 +2,7 @@
 //! No work-specific condition belongs in the identity of a factory row.
 use super::*;
 use metatorio_core::Accessible;
-use metatorio_runtime::settings::fields::{AllAccessible, PreserveExistingMechanics};
+use metatorio_factorio_project::settings::fields::{AllAccessible, PreserveExistingMechanics};
 
 struct Drives(Sorter);
 

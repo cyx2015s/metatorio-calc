@@ -2,7 +2,7 @@
 //! Project and factory preferences restrict generation, never saved physics.
 use super::*;
 use metatorio_factorio_catalog::processes::ProcessFilter;
-use metatorio_runtime::settings::{
+use metatorio_factorio_project::settings::{
     SettingField,
     fields::{PreserveExistingMechanics, ProcessFilters},
 };

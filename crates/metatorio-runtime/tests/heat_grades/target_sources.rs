@@ -1,7 +1,7 @@
 //! Signed target rows are balances, including the ones on heat grades.
 use super::*;
 use metatorio_core::Resource;
-use metatorio_runtime::ScopeAction;
+use metatorio_factorio_project::ScopeAction;
 use metatorio_runtime::solve::BoundaryRole;
 
 fn local(rt: &mut Runtime, action: ScopeAction) {

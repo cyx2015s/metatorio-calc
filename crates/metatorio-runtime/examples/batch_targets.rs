@@ -3,6 +3,9 @@
 //! Excludes the prototype load, name resolution, output comparison and any LP.
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, DispatchResult, NewTarget, ScopeAction, TargetAction,
+};
 use metatorio_runtime::*;
 use serde_json::json;
 use std::time::{Duration, Instant};

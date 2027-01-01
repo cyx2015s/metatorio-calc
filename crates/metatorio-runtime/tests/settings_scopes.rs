@@ -2,7 +2,13 @@
 //! solutions, prepared plans, edit lifetimes and visibility use one fixture.
 use metatorio_core::{Accessible, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::settings::{SettingField, fields};
+use metatorio_factorio_project::settings::{SettingField, fields};
+use metatorio_factorio_project::{
+    AppMessage, DispatchResult, FactoryId, HistoryAction, InfiniteTechLevel, MechanicId,
+    ProjectAction, ProjectId, ProjectImport, RuntimeCommand, RuntimeState, ScopeAction, SettingKey,
+    TimeScale, settings, write_document_file,
+};
+use metatorio_factorio_project::{PlanningAction, SettingAction};
 use metatorio_runtime::*;
 use serde_json::json;
 
@@ -737,7 +743,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         let unchanged = r
             .factory_snapshot(P, s)
             .unwrap()
-            .publish(&mut r, &[] as &[analysis::PlanColumn])
+            .publish(&mut r, &[] as &[metatorio_core::PlanColumn])
             .unwrap();
         assert!(!unchanged.changed);
         assert!(before.is_current(r.state()));
@@ -749,7 +755,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         let replaced = r
             .factory_snapshot(P, s)
             .unwrap()
-            .publish(&mut r, &[] as &[analysis::PlanColumn])
+            .publish(&mut r, &[] as &[metatorio_core::PlanColumn])
             .unwrap();
         assert!(replaced.changed);
         assert_eq!(requests(&replaced), [s]);

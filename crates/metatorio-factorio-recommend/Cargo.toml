@@ -6,6 +6,7 @@ publish = false
 description = "Optional Factorio supply and demand suggestions from prototype ports"
 
 [dependencies]
+metatorio-factorio-project.workspace = true
 metatorio-recommend.workspace = true
 ecs-app.workspace = true
 metatorio-games.workspace = true

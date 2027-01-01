@@ -3476,10 +3476,10 @@ dependencies = [
  "clap",
  "metatorio-bundle",
  "metatorio-factorio-host",
+ "metatorio-factorio-project",
  "metatorio-factorio-tauri",
  "metatorio-game-mcp",
  "metatorio-game-tauri",
- "metatorio-runtime",
  "serde_json",
  "specta-typescript",
  "tauri",
@@ -3700,6 +3700,7 @@ dependencies = [
  "metatorio-factorio-catalog",
  "metatorio-factorio-insights",
  "metatorio-factorio-network",
+ "metatorio-factorio-project",
  "metatorio-factorio-recommend",
  "metatorio-foundry",
  "metatorio-game-mcp",
@@ -3731,6 +3732,7 @@ dependencies = [
  "metatorio-data",
  "metatorio-factorio-catalog",
  "metatorio-factorio-output",
+ "metatorio-factorio-project",
  "metatorio-games",
  "metatorio-insights",
  "metatorio-reachability",
@@ -3749,6 +3751,7 @@ dependencies = [
  "ecs-app",
  "metatorio-data",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-project",
  "metatorio-games",
  "metatorio-json",
  "metatorio-lua",
@@ -3774,6 +3777,7 @@ dependencies = [
  "metatorio-extensions",
  "metatorio-factorio-catalog",
  "metatorio-factorio-host",
+ "metatorio-factorio-project",
  "metatorio-game-native",
  "metatorio-games",
  "metatorio-runtime",
@@ -3795,6 +3799,7 @@ dependencies = [
  "metatorio-data",
  "metatorio-factorio-catalog",
  "metatorio-factorio-output",
+ "metatorio-factorio-project",
  "metatorio-games",
  "metatorio-network",
  "metatorio-production",
@@ -3815,6 +3820,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-factorio-project"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-ecs",
+ "metatorio-factorio-catalog",
+ "metatorio-factorio-output",
+ "metatorio-games",
+ "metatorio-json",
+ "metatorio-solver",
+ "metatorio-tasks",
+ "schemars 1.2.3",
+ "serde",
+ "serde_ignored",
+ "serde_json",
+ "serde_path_to_error",
+ "specta",
+ "tempfile",
+]
+
+[[package]]
 name = "metatorio-factorio-recommend"
 version = "0.1.0"
 dependencies = [
@@ -3822,6 +3850,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-data",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-project",
  "metatorio-games",
  "metatorio-recommend",
  "metatorio-runtime",
@@ -3835,6 +3864,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-factorio-catalog",
  "metatorio-factorio-host",
+ "metatorio-factorio-project",
  "metatorio-forms",
  "metatorio-game-tauri",
  "metatorio-runtime",
@@ -4086,6 +4116,7 @@ dependencies = [
  "metatorio-ecs",
  "metatorio-factorio-catalog",
  "metatorio-factorio-output",
+ "metatorio-factorio-project",
  "metatorio-games",
  "metatorio-json",
  "metatorio-production",
@@ -4094,9 +4125,7 @@ dependencies = [
  "rayon",
  "schemars 1.2.3",
  "serde",
- "serde_ignored",
  "serde_json",
- "serde_path_to_error",
  "specta",
  "tempfile",
 ]

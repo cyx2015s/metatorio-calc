@@ -463,7 +463,7 @@ fn reversing_cargo_keeps_the_named_platform_until_the_user_selects_shared_space(
                 P,
                 target,
                 ScopeAction::Context(
-                    metatorio_runtime::message::FactoryContextAction::SetPlanet {
+                    metatorio_factorio_project::message::FactoryContextAction::SetPlanet {
                         planet: Some("nauvis".into()),
                     },
                 ),

@@ -1,9 +1,15 @@
 //! Exercise the actual session, not a separately populated test world.
-use metatorio_runtime::{
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, DispatchResult, DocumentUpdate, FactoryId, HistoryAction,
+    MechanicAction, MechanicId, MechanicKind, MechanicListAction, ProjectId, RuntimeCommand,
+    RuntimeState, ScopeAction, SettingAction, SettingKey, TargetExpressionId, TargetId,
+    TargetTermId, TemperatureEdit, settings, state,
+};
+use metatorio_factorio_project::{
     settings::{Setting, fields::QualityLimit},
     state::{Changed, ChildOf, Enabled},
-    *,
 };
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -219,7 +225,7 @@ fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components(
 
 #[test]
 fn sparse_roles_keep_scope_and_borrow_the_live_values() {
-    use metatorio_runtime::state::mechanism::{self, InputTemperature, Machine};
+    use metatorio_factorio_project::state::mechanism::{self, InputTemperature, Machine};
     let mut s = session();
     let read = |state: &RuntimeState| {
         mechanism::rows::<InputTemperature>(state.world())

@@ -1,13 +1,13 @@
 //! A physical additional recipe can be the first burner in a category with
 //! nonzero emissions. Its fuel can neither borrow a multiplier nor lose one.
 use super::*;
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_project::ProductionEntry;
 
 use metatorio_runtime::analysis::{PriceReport, RecipePrice, RecipeStatus};
 

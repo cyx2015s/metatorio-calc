@@ -12,11 +12,12 @@ pub(super) fn disk_name(path: &Path) -> String {
 }
 #[cfg(feature = "highs")]
 use crate::events::observe;
-use metatorio_runtime::message::{
+use metatorio_factorio_project::AppDocument;
+use metatorio_factorio_project::message::{
     ApplicationAction, MechanicAction, NewMechanic, ProjectAction, SettingAction,
 };
-use metatorio_runtime::settings::fields;
-use metatorio_runtime::{AppDocument, SolveStatus};
+use metatorio_factorio_project::settings::fields;
+use metatorio_runtime::SolveStatus;
 
 use super::*;
 
@@ -60,7 +61,9 @@ async fn suggestions_for_a_quality_item_are_not_normal_recipe_rows() {
             assert_eq!(
                 choice.preset.fields,
                 [MechanicAction::Select(
-                    metatorio_runtime::SelectionEdit::Recipe(IdWithQuality::new(name, quality))
+                    metatorio_factorio_project::SelectionEdit::Recipe(IdWithQuality::new(
+                        name, quality
+                    ))
                 )]
             );
         }
@@ -94,7 +97,7 @@ fn desktop_history_cursor_rejects_incomplete_or_mistyped_project_guards() {
 
 #[tokio::test]
 async fn desktop_history_checks_the_shared_stack_even_when_no_project_is_open() {
-    use metatorio_runtime::message::HistoryAction::{Redo, Undo};
+    use metatorio_factorio_project::message::HistoryAction::{Redo, Undo};
     let host = Arc::new(FactorioEditor::default());
     let add =
         |name: &str| AppMessage::Application(ApplicationAction::NewProject { name: name.into() });
@@ -103,7 +106,7 @@ async fn desktop_history_checks_the_shared_stack_even_when_no_project_is_open() 
     let project = first.created.projects[0];
     let guard = host.runtime.lock().unwrap().edit_guard(project).unwrap();
     let before = sync_document(&host, None).await.unwrap().snapshot;
-    let at = |sync: &metatorio_runtime::DocumentSync| {
+    let at = |sync: &metatorio_factorio_project::DocumentSync| {
         Some(DispatchGuard::History(DocumentCursor {
             session: sync.session.clone(),
             revision: sync.revision,
@@ -155,7 +158,7 @@ async fn desktop_history_checks_the_shared_stack_even_when_no_project_is_open() 
         );
     }
     both.session = original;
-    let step = |sync: &metatorio_runtime::DocumentSync, action| {
+    let step = |sync: &metatorio_factorio_project::DocumentSync, action| {
         desktop(
             at(sync),
             AppMessage::History {
@@ -259,7 +262,7 @@ fn best_modules_checks_the_displayed_edit_and_projects_without_the_runtime_lock(
 }
 
 async fn check_best_modules() {
-    use metatorio_runtime::settings::{
+    use metatorio_factorio_project::settings::{
         Definition, InspectionRegistry, SettingField, SettingImpact,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -315,9 +318,11 @@ async fn check_best_modules() {
     let message = || AppMessage::Settings {
         project,
         target: None,
-        action: SettingAction::Planning(metatorio_runtime::PlanningAction::UseBestModules {
-            quality: "normal".into(),
-        }),
+        action: SettingAction::Planning(
+            metatorio_factorio_project::PlanningAction::UseBestModules {
+                quality: "normal".into(),
+            },
+        ),
     };
     assert_eq!(
         dispatch_at(&host, Some(version), message())
@@ -385,7 +390,7 @@ async fn check_best_modules() {
 
 #[test]
 fn planning_report_can_cross_metadata_but_not_another_context_or_preference_aba() {
-    use metatorio_runtime::{FactoryDocument, ProjectDocument};
+    use metatorio_factorio_project::{FactoryDocument, ProjectDocument};
 
     let project = ProjectId(1);
     let factory = FactoryId(2);
@@ -463,7 +468,7 @@ fn planning_report_can_cross_metadata_but_not_another_context_or_preference_aba(
     // Return to the very same revision and catalog as publication.
     let file = runtime.state().read_snapshot().export_document();
     runtime
-        .replace_workspace(metatorio_runtime::RuntimeState::new(file).unwrap())
+        .replace_workspace(metatorio_factorio_project::RuntimeState::new(file).unwrap())
         .unwrap();
     assert_eq!(runtime.state().revision(), publication.revision);
     drop(runtime);
@@ -518,7 +523,7 @@ fn module_slot_quality_overrides_only_report_effective_changes() {
 #[cfg(any(feature = "highs", feature = "microlp"))]
 #[tokio::test]
 async fn mcp_factory_recompute_warms_a_cold_pinned_catalog_without_activating_it() {
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, ProjectDocument, TargetId,
     };
     let dir = tempfile::tempdir().unwrap();
@@ -596,7 +601,7 @@ async fn mcp_factory_recompute_warms_a_cold_pinned_catalog_without_activating_it
 #[cfg(any(feature = "highs", feature = "microlp"))]
 #[test]
 fn cleanup_witnesses_are_bound_to_the_scope_and_catalog_of_the_write() {
-    use metatorio_runtime::{FactoryDocument, ProjectDocument};
+    use metatorio_factorio_project::{FactoryDocument, ProjectDocument};
     let project = ProjectId(1);
     let factory = FactoryId(2);
     let universe = FactoryId(3);
@@ -672,10 +677,11 @@ fn cleanup_witnesses_are_bound_to_the_scope_and_catalog_of_the_write() {
 #[tokio::test]
 async fn factory_analysis_previews_are_read_only_cancelable_and_single_use() {
     use metatorio_core::{DualVar, IdWithQuality};
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisRequest, Indicator};
-    use metatorio_runtime::{
+    use metatorio_factorio_project::budget::Indicator;
+    use metatorio_factorio_project::{
         ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, ProjectDocument, TargetId,
     };
+    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisRequest};
 
     let host = Arc::new(FactorioEditor::default());
     let state = &host;
@@ -819,7 +825,7 @@ async fn factory_analysis_previews_are_read_only_cancelable_and_single_use() {
 
 #[test]
 fn universe_preview_publishes_only_live_completed_local_accessibility() {
-    use metatorio_runtime::FactoryId;
+    use metatorio_factorio_project::FactoryId;
     use serde_json::json;
     use std::future::Future;
 
@@ -857,7 +863,11 @@ fn universe_preview_publishes_only_live_completed_local_accessibility() {
     };
     let preview = || {
         let request = flow::request(host.as_ref(), project, universe);
-        mechanic_preview_batch(&host, request, vec![(0, metatorio_runtime::MechanicId(3))])
+        mechanic_preview_batch(
+            &host,
+            request,
+            vec![(0, metatorio_factorio_project::MechanicId(3))],
+        )
     };
     let reference = capture().preview();
     assert_eq!(reference.mechanics.len(), 1);
@@ -941,7 +951,7 @@ fn snapshot_accessibility_is_published_only_after_current_success() {
         runtime.set_active_context(Some("snapshot-test".into()));
         runtime
             .dispatch(AppMessage::Application(
-                metatorio_runtime::ApplicationAction::NewProject {
+                metatorio_factorio_project::ApplicationAction::NewProject {
                     name: "test".into(),
                 },
             ))
@@ -1019,8 +1029,8 @@ fn snapshot_accessibility_is_published_only_after_current_success() {
     assert!(current().has_cached_accessibility());
 }
 
-fn fixture_project(id: u64) -> metatorio_runtime::document::ProjectDocument {
-    metatorio_runtime::document::ProjectDocument {
+fn fixture_project(id: u64) -> metatorio_factorio_project::document::ProjectDocument {
+    metatorio_factorio_project::document::ProjectDocument {
         id: ProjectId(id),
         name: format!("p{id}"),
         ..Default::default()
@@ -1294,7 +1304,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
                 .dispatch(AppMessage::edit(
                     project,
                     target,
-                    NewMechanic::new(metatorio_runtime::MechanicKind::Recipe).at(location),
+                    NewMechanic::new(metatorio_factorio_project::MechanicKind::Recipe).at(location),
                 ))
                 .unwrap()
                 .created
@@ -1302,8 +1312,8 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
             (project, target, mechanic)
         };
         let empty = preview_request(state, project, target);
-        let role = metatorio_runtime::PrototypeRole::Machine;
-        let field = metatorio_runtime::validate::MechanicPicker::Prototype(role);
+        let role = metatorio_factorio_project::PrototypeRole::Machine;
+        let field = metatorio_factorio_project::validate::MechanicPicker::Prototype(role);
         let location = universe_mode.then(|| metatorio_core::Location::planet("nauvis"));
         let draft = serde_json::from_value(
             serde_json::json!({"template":{"kind":"recipe"},"location":location}),
@@ -1323,7 +1333,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
                 &app,
                 empty.clone(),
                 PickerTarget::Template {
-                    template: NewMechanic::new(metatorio_runtime::MechanicKind::Plant),
+                    template: NewMechanic::new(metatorio_factorio_project::MechanicKind::Plant),
                     location: location.clone(),
                 },
                 field
@@ -1331,7 +1341,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
             .await
             .is_err()
         );
-        let preset = NewMechanic::new(metatorio_runtime::MechanicKind::Recipe)
+        let preset = NewMechanic::new(metatorio_factorio_project::MechanicKind::Recipe)
                 .with(serde_json::from_value(serde_json::json!({"select":{"role":"recipe","value":{"id":"reduce-iron-chloride","quality":"normal"}}})).unwrap());
         let conditional = mechanic_options(
             &app,
@@ -1367,8 +1377,9 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
                 }
             });
             if !valid {
-                use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
-                let machine = MechanicPicker::Prototype(metatorio_runtime::PrototypeRole::Machine);
+                use metatorio_factorio_project::validate::{MechanicOptions, MechanicPicker};
+                let machine =
+                    MechanicPicker::Prototype(metatorio_factorio_project::PrototypeRole::Machine);
                 assert!(
                     mechanic_options(&app, empty.clone(), PickerTarget::Row(mechanic), machine)
                         .await
@@ -1382,7 +1393,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
                 assert_eq!(
                     offered,
                     Some(MechanicOptions::Prototype {
-                        role: metatorio_runtime::PrototypeRole::Machine,
+                        role: metatorio_factorio_project::PrototypeRole::Machine,
                         inherited_name: None,
                         names: vec!["blast-furnace".into()]
                     })
@@ -1404,7 +1415,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
             let selected = row.content;
             assert_eq!(
                 selected.kind,
-                metatorio_runtime::document::MechanicKind::Recipe
+                metatorio_factorio_project::document::MechanicKind::Recipe
             );
             assert_eq!(selected.machine.unwrap().id, "blast-furnace");
         }
@@ -1489,7 +1500,7 @@ fn mechanic_flow_reports_recipe_rates_at_coefficient_one() {
         .dispatch(AppMessage::edit(
             project,
             factory,
-            NewMechanic::new(metatorio_runtime::document::MechanicKind::Recipe).at(None),
+            NewMechanic::new(metatorio_factorio_project::document::MechanicKind::Recipe).at(None),
         ))
         .unwrap();
     let mechanic = runtime
@@ -1499,10 +1510,10 @@ fn mechanic_flow_reports_recipe_rates_at_coefficient_one() {
         .row_id(0)
         .unwrap();
     for action in [
-        MechanicAction::Select(metatorio_runtime::SelectionEdit::Recipe(
+        MechanicAction::Select(metatorio_factorio_project::SelectionEdit::Recipe(
             IdWithQuality::new("iron-gear-wheel", "normal"),
         )),
-        MechanicAction::Select(metatorio_runtime::SelectionEdit::Machine(
+        MechanicAction::Select(metatorio_factorio_project::SelectionEdit::Machine(
             IdWithQuality::new("assembling-machine-1", "normal"),
         )),
     ] {
@@ -1833,18 +1844,18 @@ fn context_manifest_records_mods_and_tolerates_old_caches() {
 #[test]
 fn context_reference_guard_is_exact() {
     let mut document = AppDocument::default();
-    let pinned = metatorio_runtime::document::ProjectDocument {
+    let pinned = metatorio_factorio_project::document::ProjectDocument {
         context_id: Some("hash-a".to_string()),
         ..Default::default()
     };
-    let follows_active = metatorio_runtime::document::ProjectDocument {
+    let follows_active = metatorio_factorio_project::document::ProjectDocument {
         context_id: None,
         ..Default::default()
     };
     document.projects.push(pinned);
     document.projects.push(follows_active);
 
-    let state = metatorio_runtime::RuntimeState::new(document).unwrap();
+    let state = metatorio_factorio_project::RuntimeState::new(document).unwrap();
     assert!(context_referenced(&state, "hash-a"));
     assert!(!context_referenced(&state, "hash-b"));
     assert!(!context_referenced(&state, ""));
@@ -2321,11 +2332,11 @@ async fn cleanup_and_plan_cannot_adopt_a_replacement_during_context_load() {
         RuntimeCommand::Cleanup {
             project,
             target: FactoryId(2).into(),
-            action: metatorio_runtime::message::CleanupAction::RemoveUnused,
+            action: metatorio_factorio_project::message::CleanupAction::RemoveUnused,
         },
         RuntimeCommand::AutoPlan {
             project,
-            target: metatorio_runtime::FactoryId(3).into(),
+            target: metatorio_factorio_project::FactoryId(3).into(),
         },
     ] {
         let runtime = Runtime::from_document(AppDocument::from_projects(
@@ -2478,7 +2489,7 @@ async fn autoplan_failure_emits_structured_flow_diagnostic() {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                ScopeAction::Target(metatorio_runtime::TargetAction::add(
+                ScopeAction::Target(metatorio_factorio_project::TargetAction::add(
                     DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
@@ -2530,7 +2541,7 @@ fn mechanic_quality_level_covers_every_quality_bearing_field() {
         .collect();
     let q = |name: &str| IdWithQuality::new("thing", name);
     let level = |mechanic: &LocalActivity| {
-        metatorio_runtime::state::mechanic_quality_level(&qualities, mechanic)
+        metatorio_factorio_project::state::mechanic_quality_level(&qualities, mechanic)
     };
 
     // 各机制主设备（含曾被 `_` 吞掉的 Solar）。

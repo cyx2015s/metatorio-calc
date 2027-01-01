@@ -2,9 +2,9 @@
 //! rows. Subsequent choices need only their catalog references and numeric
 //! coefficients. They remain distinct even at identical rates.
 use super::*;
-use crate::analysis::{Budget, Indicator, Measure};
 use crate::auto_plan::{OperatingPoint, fluids::LocalInputs};
 use metatorio_core::{Location, ProcessKey, Resource, resource::FlowView};
+use metatorio_factorio_project::budget::{Budget, Indicator, Measure};
 
 #[derive(Default)]
 pub(in crate::column_gen) struct Site<'a> {

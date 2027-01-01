@@ -2,11 +2,11 @@
 name = "metatorio-runtime"
 version = "0.1.0"
 edition = "2024"
-description = "Metatorio application document model and framework-independent messages"
+description = "Factorio planning, solve sessions and game services"
 license = "MIT"
 
 [features]
-specta = ["dep:specta", "metatorio-factorio-catalog/specta", "metatorio-core/specta", "metatorio-factorio-output/specta", "metatorio-production/specta", "metatorio-solver/specta", "metatorio-games/specta"]
+specta = ["dep:specta", "metatorio-factorio-project/specta", "metatorio-factorio-catalog/specta", "metatorio-core/specta", "metatorio-factorio-output/specta", "metatorio-production/specta", "metatorio-solver/specta", "metatorio-games/specta"]
 default = ["all-lp"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
 clarabel = ["metatorio-production/clarabel"]
@@ -15,6 +15,7 @@ microlp = ["metatorio-production/microlp"]
 soplex = ["metatorio-production/soplex"]
 
 [dependencies]
+metatorio-factorio-project.workspace = true
 metatorio-factorio-catalog.workspace = true
 metatorio-tasks.workspace = true
 bit-set = "0.8"
@@ -33,8 +34,6 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 # 为 AppMessage 派生 JsonSchema（供 MCP dispatch 工具生成 inputSchema）。
 schemars = { version = "1", features = ["chrono04"] }
-serde_ignored = "0.1"
-serde_path_to_error = "0.1"
 tempfile = "3"
 
 [dev-dependencies]

@@ -17,11 +17,11 @@ use ecs_app::App;
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::processes::{DualVar, IdWithQuality, ResourceId, Temperature};
 use metatorio_factorio_lua::install_processes;
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{MechanicAction::Select, ProjectId, ProjectImport};
 use metatorio_games::{Games, Session, Source, select_providers};
-use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    MechanicAction::Select,
-    ProjectId, ProjectImport, Runtime,
+    Runtime,
     factorio::{self, ProjectLoader},
 };
 use serde_json::{Value, json};
@@ -95,7 +95,11 @@ fn near(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
 }
 
-fn selection(provider: &str, revision: u32, id: &str) -> metatorio_runtime::MechanicAction {
+fn selection(
+    provider: &str,
+    revision: u32,
+    id: &str,
+) -> metatorio_factorio_project::MechanicAction {
     serde_json::from_value(json!({"select":{"role":"process","value":{
         "provider":provider, "revision":revision, "id":id
     }}}))
@@ -209,7 +213,8 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
 
 #[test]
 fn technology_and_both_sites_gate_discovery_and_downstream_unlocks() {
-    use metatorio_runtime::{FactoryId, ProjectId, solve::factory_candidates};
+    use metatorio_factorio_project::{FactoryId, ProjectId};
+    use metatorio_runtime::solve::factory_candidates;
     let dir = tempfile::tempdir().unwrap();
     let path = script(
         dir.path(),
@@ -258,10 +263,11 @@ fn technology_and_both_sites_gate_discovery_and_downstream_unlocks() {
                 {"node":{"Space":"relay"},"unlocked":relay}
             ]
         },"scopes":[{"id":2,"settings":{"planet":home},"discover_sites":true}]}]);
-        let mut rt = Runtime::from_document(metatorio_runtime::AppDocument::from_projects(
-            serde_json::from_value(doc).unwrap(),
-        ))
-        .unwrap();
+        let mut rt =
+            Runtime::from_document(metatorio_factorio_project::AppDocument::from_projects(
+                serde_json::from_value(doc).unwrap(),
+            ))
+            .unwrap();
         rt.install_games(games.clone()).unwrap();
         let store = PrototypeStore::load_with(&dump, |b| rt.catalog_passes().attach(b)).unwrap();
         let Select(SelectionEdit::Process(key)) = selection("trial", 7, "foil") else {
@@ -326,7 +332,7 @@ fn a_new_inventory_balance_does_not_prove_a_craft_without_growth_or_a_new_grade(
     ]},"factories":[{"id":2}]}]});
     let rt = import(&games, &dump.to_string(), &project.to_string());
     let access = rt
-        .project_accessibility(metatorio_runtime::ProjectId(1))
+        .project_accessibility(metatorio_factorio_project::ProjectId(1))
         .unwrap();
     let tech = |id| access.is_prototype_accessible(PrototypeGroup::Technology, id);
     assert!(!tech("transfer"));

@@ -11,7 +11,7 @@ fn reject_stale(runtime: &mut Runtime, source: FactorySnapshot) {
     assert!(!source.current(runtime));
     assert!(
         source
-            .publish(runtime, &[] as &[crate::analysis::PlanColumn])
+            .publish(runtime, &[] as &[metatorio_core::PlanColumn])
             .is_err()
     );
     assert_eq!(before, runtime.state().checkpoint());
@@ -27,7 +27,7 @@ fn catalog() -> PrototypeStore {
 
 fn runtime() -> Runtime {
     let ore = json!({"Item":IdWithQuality::new("ore","rare")});
-    let doc = crate::AppDocument::from_projects(
+    let doc = metatorio_factorio_project::AppDocument::from_projects(
         serde_json::from_value(
             json!([{"id":1,"context_id":"game","settings":{"all_accessible":false},
                 "factories":[
@@ -61,7 +61,7 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     r.dispatch(AppMessage::edit(
         P,
         F,
-        crate::ScopeAction::SetStrictSource { strict: false },
+        metatorio_factorio_project::ScopeAction::SetStrictSource { strict: false },
     ))
     .unwrap();
     r.install_context("game".into(), catalog()).unwrap();
@@ -177,22 +177,22 @@ fn pinned_plans_tolerate_sibling_edits_but_keep_the_full_source_check() {
     r.dispatch(AppMessage::Settings {
         target: None,
         project: P,
-        action: crate::SettingAction::replace::<crate::settings::fields::QualityLimit>(Some(
-            "rare".into(),
-        )),
+        action: metatorio_factorio_project::SettingAction::replace::<
+            metatorio_factorio_project::settings::fields::QualityLimit,
+        >(Some("rare".into())),
     })
     .unwrap();
     let factory = r.factory_task(P, F).unwrap().resolve().unwrap();
     let change = |factory: FactoryId, action| AppMessage::edit(P, factory, action);
     r.dispatch(change(
         FactoryId(4),
-        crate::ScopeAction::SetStrictSource { strict: true },
+        metatorio_factorio_project::ScopeAction::SetStrictSource { strict: true },
     ))
     .unwrap();
     assert!(factory.current(&r));
     r.dispatch(change(
         F,
-        crate::ScopeAction::SetName {
+        metatorio_factorio_project::ScopeAction::SetName {
             name: "edited".into(),
         },
     ))
@@ -208,7 +208,7 @@ fn touch_header(rt: &mut Runtime, scope: FactoryId) {
         rt.dispatch(AppMessage::edit(
             P,
             scope,
-            crate::ScopeAction::SetName { name },
+            metatorio_factorio_project::ScopeAction::SetName { name },
         ))
         .unwrap();
     }
@@ -223,7 +223,7 @@ fn a_touched_scope_rechecks_the_complete_planning_frame() {
     r.dispatch(AppMessage::edit(
         P,
         F,
-        crate::ScopeAction::SetStrictSource { strict: false },
+        metatorio_factorio_project::ScopeAction::SetStrictSource { strict: false },
     ))
     .unwrap();
     reject_stale(&mut r, ordinary);
@@ -233,9 +233,9 @@ fn a_touched_scope_rechecks_the_complete_planning_frame() {
     r.dispatch(AppMessage::Settings {
         project: P,
         target: Some(U),
-        action: crate::SettingAction::replace::<crate::settings::fields::QualityLimit>(Some(
-            "rare".into(),
-        )),
+        action: metatorio_factorio_project::SettingAction::replace::<
+            metatorio_factorio_project::settings::fields::QualityLimit,
+        >(Some("rare".into())),
     })
     .unwrap();
     reject_stale(&mut r, universe);

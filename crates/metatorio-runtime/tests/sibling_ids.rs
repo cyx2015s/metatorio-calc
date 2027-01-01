@@ -1,5 +1,9 @@
 //! File aliases are resolved once, before an edit can address a World row.
-use metatorio_runtime::*;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ExternalInputId, FactoryId, MechanicId, ProjectId, ProjectImport,
+    RuntimeState, ScopeAction, TargetExpressionAction, TargetExpressionId, TargetId, TargetTermId,
+    write_document_file,
+};
 use serde_json::json;
 
 fn projects() -> serde_json::Value {

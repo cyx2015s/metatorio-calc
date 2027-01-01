@@ -1,9 +1,14 @@
 //! An external inspector registers one field without editing any runtime list.
-use metatorio_runtime::{
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, DocumentUpdate, FactoryDocument, FactoryId, MechanicId, MechanicKind,
+    MechanicListAction, ProductionEntry, ProjectDocument, ProjectId, RuntimeCommand, RuntimeState,
+    ScopeAction, settings,
+};
+use metatorio_factorio_project::{
     message::InspectionAction as Action,
     settings::{Definition, InspectionRegistry, Setting, SettingField, SettingImpact},
-    *,
 };
+use metatorio_runtime::*;
 use serde_json::json;
 
 const KEY: &str = "example.top@1";
@@ -354,10 +359,12 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     ]))
     .unwrap();
     // The same project needs both scoped settings and opaque extensions.
-    let imported = solve::ProjectImport::parse(&serde_json::to_string(&original).unwrap())
-        .unwrap()
-        .into_document()
-        .unwrap();
+    let imported = metatorio_factorio_project::ProjectImport::parse(
+        &serde_json::to_string(&original).unwrap(),
+    )
+    .unwrap()
+    .into_document()
+    .unwrap();
     let mut state = RuntimeState::new(imported).unwrap();
     let owner = state.project_entity(P).unwrap();
     let child = state.scope_entity(P, F).unwrap();
@@ -751,7 +758,7 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
 
 #[test]
 fn inspector_controls_follow_the_declared_domain_not_the_default_literal() {
-    use metatorio_runtime::settings::InspectionEditor;
+    use metatorio_factorio_project::settings::InspectionEditor;
     struct Flag;
     impl SettingField for Flag {
         type Value = bool;

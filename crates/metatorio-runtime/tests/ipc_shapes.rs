@@ -2,8 +2,8 @@
 //! Svelte frontend sends (see metatorio-app/src/lib/runtime/types.ts) so a
 //! serde mismatch between frontend and backend fails here, not in the GUI.
 
-use metatorio_runtime::message::{AppMessage, RuntimeCommand};
-use metatorio_runtime::settings::fields;
+use metatorio_factorio_project::message::{AppMessage, RuntimeCommand};
+use metatorio_factorio_project::settings::fields;
 use metatorio_runtime::solve::{Runtime, SolveStatus};
 use serde_json::json;
 
@@ -50,7 +50,7 @@ fn frontend_json_new_project_selects_the_project() {
 fn dispatch(
     runtime: &mut Runtime,
     json: serde_json::Value,
-) -> metatorio_runtime::state::DispatchResult {
+) -> metatorio_factorio_project::state::DispatchResult {
     let message: AppMessage = serde_json::from_value(json).unwrap();
     runtime.dispatch(message).unwrap()
 }
@@ -425,7 +425,7 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
 
 #[test]
 fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
-    use metatorio_runtime::{FactoryId, ProjectId, settings::fields::QualityLimit};
+    use metatorio_factorio_project::{FactoryId, ProjectId, settings::fields::QualityLimit};
     let document = json!({"projects":[{"id":1, "factories":[{"id":2}], "universes":[{"id":3}]}]});
     let mut runtime = Runtime::from_document(serde_json::from_value(document).unwrap()).unwrap();
     let project = ProjectId(1);

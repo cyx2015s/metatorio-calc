@@ -1,7 +1,8 @@
 //! Force a real edit between publication and the read-only re-solve.
 //! The numerical job and the planner use independent per-factory queues.
 use super::*;
-use metatorio_runtime::{Runtime, ScopeAction, SettingAction, SolveAction, TargetAction, TargetId};
+use metatorio_factorio_project::{ScopeAction, SettingAction, SolveAction, TargetAction, TargetId};
+use metatorio_runtime::Runtime;
 use std::sync::Mutex;
 
 const P: ProjectId = ProjectId(1);
@@ -20,7 +21,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
         *published.lock().unwrap() = Some(event.result.clone().into_result());
     });
     let mcp = FactoryTools::new(host.clone());
-    let doc = metatorio_runtime::AppDocument::from_projects(serde_json::from_value(json!([{
+    let doc = metatorio_factorio_project::AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"context_id":"game",
         "settings":{"all_accessible":true},"scopes":[{"id":2,"strict_source":false,
             "targets":[{"id":3,"flow":{"flow":{"Item":IdWithQuality::from("iron-gear-wheel")}},"amount":1}],
@@ -124,9 +125,8 @@ async fn change_demand(amount: f64, direct: bool) -> (Value, metatorio_runtime::
     };
     let (reply, solve) =
         run_with_edit(AppMessage::edit(P, F, ScopeAction::Target(target)), direct).await;
-    let gear = metatorio_runtime::analysis::Resource::from(DualVar::item(IdWithQuality::from(
-        "iron-gear-wheel",
-    )));
+    let gear =
+        metatorio_core::Resource::from(DualVar::item(IdWithQuality::from("iron-gear-wheel")));
     let SolveStatus::Solved { flows, .. } = &solve.status else {
         panic!("expected a current solve after changing the target");
     };

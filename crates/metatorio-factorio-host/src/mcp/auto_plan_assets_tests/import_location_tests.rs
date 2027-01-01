@@ -527,7 +527,8 @@ async fn electromagnetic_science_no_modules_standard_beacons_regression() {
 #[tokio::test]
 #[ignore = "full strict-output Fulgora quality comparison"]
 async fn fulgora_strict_quality_comparison() {
-    use metatorio_runtime::{AppDocument, FlowTarget, Runtime, TargetId};
+    use metatorio_factorio_project::{AppDocument, FlowTarget, TargetId};
+    use metatorio_runtime::Runtime;
     let _permit = GATE.acquire().await.unwrap();
     let template: AppDocument =
         serde_json::from_str(include_str!("fixtures/fulgora-strict-quality.json")).unwrap();

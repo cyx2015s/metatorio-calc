@@ -1,6 +1,6 @@
 //! Public registration and edit APIs, including catalog changes after import.
 use metatorio_ecs::World;
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     LocalSettings, ProjectDocument,
     settings::{Definition, Setting, SettingField, SettingImpact, builtin_settings, fields},
 };
@@ -27,7 +27,8 @@ fn project() -> ProjectDocument {
 
 #[test]
 fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
-    use metatorio_runtime::{AppMessage, FactoryId, ProjectId, Runtime, SettingAction};
+    use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, SettingAction};
+    use metatorio_runtime::Runtime;
     let p = ProjectId(1);
     let target = FactoryId(2);
     for field in fields::CATALOG {
@@ -80,7 +81,7 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
 
 #[test]
 fn malformed_direct_writes_are_rejected_before_dispatch() {
-    use metatorio_runtime::SettingAction;
+    use metatorio_factorio_project::SettingAction;
     for payload in [
         json!(["all_accessible", true]),
         json!({"field":"quality_limit"}),
@@ -111,7 +112,7 @@ fn a_real_link_follows_only_its_parent_and_preserves_local_null_false_and_empty(
         settings.all_accessible = false;
         settings.quality_limit = None;
         planning.machine_preferences.clear();
-        metatorio_runtime::ResolvedSettings {
+        metatorio_factorio_project::ResolvedSettings {
             settings,
             planning,
             ..Default::default()
@@ -300,14 +301,14 @@ fn independent_plugin_field_requires_explicit_registration() {
             .is_err()
     );
     assert_eq!(r.overrides(&world, child).unwrap(), layer);
-    let mut file = metatorio_runtime::AppDocument::default();
+    let mut file = metatorio_factorio_project::AppDocument::default();
     let mut project = doc;
     project.scopes.push(Default::default());
     project.factories_mut().next_back().unwrap().overrides = layer;
     file.projects.push(project);
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("not-registered.metatorio");
-    assert!(metatorio_runtime::write_document_file(&file, &path).is_err());
+    assert!(metatorio_factorio_project::write_document_file(&file, &path).is_err());
     assert!(!path.exists());
 }
 
@@ -330,7 +331,7 @@ fn missing_value_is_not_a_saved_null_and_duplicates_are_not_last_writer_wins() {
 
 #[test]
 fn project_file_reader_checks_both_defaults_and_local_settings_before_converting() {
-    use metatorio_runtime::ProjectImport;
+    use metatorio_factorio_project::ProjectImport;
     for version in ["2", r#"{"game":"factorio","requires":["scoped-settings"]}"#] {
         let raw =
             |project: &str| format!(r#"{{"schema_version":{version},"projects":[{{{project}}}]}}"#);
@@ -366,7 +367,7 @@ fn project_file_reader_checks_both_defaults_and_local_settings_before_converting
 #[cfg(target_pointer_width = "64")]
 fn large_integers_never_pass_through_a_float_in_the_rust_reader() {
     let raw = r#"{"schema_version":{"game":"factorio","requires":["scoped-settings"]},"projects":[{"planning":{"alternative_count":9007199254740993},"factories":[{"overrides":[{"field":"alternative_count","value":9007199254740995}]}]}]}"#;
-    let document = metatorio_runtime::ProjectImport::parse(raw)
+    let document = metatorio_factorio_project::ProjectImport::parse(raw)
         .unwrap()
         .into_document()
         .unwrap();
@@ -436,7 +437,8 @@ fn a_wider_registry_cannot_mask_tracked_settings() {
 
 #[test]
 fn foreign_settings_are_rejected_before_an_import_starts() {
-    use metatorio_runtime::{AppDocument, Runtime, RuntimeError, RuntimeState};
+    use metatorio_factorio_project::{AppDocument, RuntimeError, RuntimeState};
+    use metatorio_runtime::Runtime;
 
     let mut provider = builtin_settings().clone();
     provider.register::<StressLimit>().unwrap();
@@ -482,7 +484,7 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
 
 #[test]
 fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
-    use metatorio_runtime::{AppMessage, FactoryId, ProjectId, RuntimeState, ScopeAction};
+    use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, RuntimeState, ScopeAction};
     let mut state = RuntimeState::new(
         serde_json::from_value(json!({"projects":[{
             "id":1, "factories":[{"id":2}], "universes":[{"id":3}]
@@ -530,7 +532,7 @@ fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
 
 #[test]
 fn offline_noop_preserves_the_link_but_explicit_equal_writes_pin_it() {
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         AppMessage, FactoryId, PlanningAction, ProjectId, RuntimeState, ScopeAction, SettingAction,
     };
     let project = ProjectId(1);
@@ -599,7 +601,7 @@ fn offline_noop_preserves_the_link_but_explicit_equal_writes_pin_it() {
 
 #[test]
 fn offline_list_commands_obey_the_same_checks_before_changing_history() {
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         AppMessage, FactoryId, PlanningAction, ProjectId, RuntimeState, ScopeAction, SettingAction,
     };
     let project = ProjectId(1);
@@ -607,7 +609,7 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
         "id":1, "factories":[{"id":2}], "universes":[{"id":3}], "planning":{"enumerate_beacons":[{}]}
     }]})).unwrap()).unwrap();
     let set = |name: &str| SettingAction::SetInfiniteTechLevel {
-        level: metatorio_runtime::InfiniteTechLevel {
+        level: metatorio_factorio_project::InfiniteTechLevel {
             tech: name.to_owned(),
             level: 3,
         },
@@ -622,7 +624,7 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
     state.undo().unwrap();
     let before = state.checkpoint();
     let view = state.read_snapshot();
-    let mut plan = metatorio_runtime::AutoBeaconPlan::default();
+    let mut plan = metatorio_factorio_project::AutoBeaconPlan::default();
     plan.module_config
         .beacons
         .push(metatorio_core::BeaconConfig {
@@ -673,7 +675,7 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
 
 #[test]
 fn project_defaults_cannot_serialize_nonfinite_numbers_as_null() {
-    use metatorio_runtime::{AppDocument, RuntimeState, write_document_file};
+    use metatorio_factorio_project::{AppDocument, RuntimeState, write_document_file};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.metatorio");
     let valid = AppDocument {
@@ -723,7 +725,7 @@ fn project_defaults_cannot_serialize_nonfinite_numbers_as_null() {
 
 #[test]
 fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         AppDocument, AppMessage, ProjectId, ProjectImport, RuntimeState, SettingAction,
         write_document_file,
     };
@@ -797,7 +799,7 @@ fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
     );
 }
 
-fn mounted(document: metatorio_runtime::AppDocument) -> metatorio_runtime::Runtime {
+fn mounted(document: metatorio_factorio_project::AppDocument) -> metatorio_runtime::Runtime {
     use metatorio_data::store::PrototypeStore;
     let store = PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0}},
@@ -817,7 +819,7 @@ fn mounted(document: metatorio_runtime::AppDocument) -> metatorio_runtime::Runti
 #[test]
 fn mounted_cleanup_matches_the_visible_key_even_after_a_mod_or_quality_disappears() {
     use metatorio_core::IdWithQuality;
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         AppMessage, FactoryId, InfiniteTechLevel, PlanningAction::*, ProjectId, RecipeProductivity,
         SettingAction::*,
     };

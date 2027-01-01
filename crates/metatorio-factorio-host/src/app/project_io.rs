@@ -121,7 +121,8 @@ async fn open(
         // Opening once ensures that even a concurrent replacement cannot
         // give the parser and the recorded version two different inputs.
         let raw = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
-        let value = metatorio_runtime::ProjectImport::parse(&raw).map_err(|e| e.to_string())?;
+        let value =
+            metatorio_factorio_project::ProjectImport::parse(&raw).map_err(|e| e.to_string())?;
         Ok::<_, String>((
             value,
             claim.map(|c| c.bind(DiskVersion::of(raw.as_bytes()))),
@@ -198,7 +199,10 @@ async fn open(
     })
 }
 
-fn import_notices(runtime: &Runtime, projects: &[ProjectId]) -> Vec<metatorio_runtime::Diagnostic> {
+fn import_notices(
+    runtime: &Runtime,
+    projects: &[ProjectId],
+) -> Vec<metatorio_factorio_project::Diagnostic> {
     projects
         .iter()
         .flat_map(|id| runtime.state().import_notices(*id).iter().cloned())

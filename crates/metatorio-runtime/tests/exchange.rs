@@ -1,16 +1,20 @@
 //! Hand-solvable stress-constrained operation sharing a real factory's
 //! material, electricity, price and budget rows. No script engine required.
+use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_project::{
+    AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget, LpSolver,
+    MechanicId, ProductionEntry, ProjectDocument, ProjectId, ProjectSettings, TargetExpression,
+    TargetExpressionId, TargetId, TargetTerm, TargetTermId,
+};
 use metatorio_production::{ActivityTable, Program, Row};
 use metatorio_runtime::{
-    analysis::{
-        Budget, Indicator, LinearIndicator, LinearTerm, Measure, Resource,
-        exchange::{
-            self,
-            Direction::{FromFactory, ToFactory},
-            Port, Report,
-        },
+    analysis::exchange::{
+        self,
+        Direction::{FromFactory, ToFactory},
+        Port, Report,
     },
     *,
 };

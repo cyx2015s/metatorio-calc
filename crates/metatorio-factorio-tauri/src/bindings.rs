@@ -42,7 +42,7 @@ event_contracts! {
     solve_error: SolveErrorEvent(metatorio_factorio_host::events::SolveError) => "solve-error",
     planning: AutoPlanProgressNotification(metatorio_factorio_host::events::AutoPlanProgressEvent) => "auto-plan-progress",
     contexts: ContextsChangedEvent(ContextList) => "contexts-changed",
-    command_error: CommandErrorEvent(Vec<metatorio_runtime::Diagnostic>) => "command-error",
+    command_error: CommandErrorEvent(Vec<metatorio_factorio_project::Diagnostic>) => "command-error",
 }
 
 pub fn ipc() -> Interface {
@@ -50,10 +50,13 @@ pub fn ipc() -> Interface {
         "bindings.ts",
         register_events(
             Builder::new()
-                .constant("PRODUCTION_FORMS", metatorio_runtime::editor::forms())
+                .constant(
+                    "PRODUCTION_FORMS",
+                    metatorio_factorio_project::editor::forms(),
+                )
                 .constant(
                     "SETTINGS_CATALOG",
-                    metatorio_runtime::settings::fields::CATALOG,
+                    metatorio_factorio_project::settings::fields::CATALOG,
                 )
                 .constant(
                     "MECHANIC_FLOW_BATCH_LIMIT",

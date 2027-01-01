@@ -6,7 +6,8 @@ use std::io::Write;
 #[tokio::test]
 #[ignore = "requires AMMONIA_CONTEXT_DUMP; real modded quantum-dot regression"]
 async fn ammonia_quantum_dot_existing_and_auto_plan() {
-    use metatorio_runtime::{AppDocument, Runtime};
+    use metatorio_factorio_project::AppDocument;
+    use metatorio_runtime::Runtime;
     let _permit = GATE.acquire().await.unwrap();
     let path = std::env::var_os("AMMONIA_CONTEXT_DUMP").expect("AMMONIA_CONTEXT_DUMP");
     let dump = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -89,7 +90,8 @@ async fn ammonia_quantum_dot_existing_and_auto_plan() {
 #[tokio::test]
 #[ignore = "requires unique LP_BENCH_REPORT; optional LP_BENCH_PROJECT; serialized real-asset benchmark"]
 async fn project_file_auto_plan_benchmark() {
-    use metatorio_runtime::{AppDocument, Runtime};
+    use metatorio_factorio_project::AppDocument;
+    use metatorio_runtime::Runtime;
     let _permit = GATE.acquire().await.unwrap();
     let begun = Instant::now();
     let context = if let Some(path) = std::env::var_os("LP_BENCH_CONTEXT_DUMP") {
@@ -170,7 +172,8 @@ async fn project_file_auto_plan_benchmark() {
 #[tokio::test]
 #[ignore = "full lengden legendary LDS 120/s; serialized real-asset optimization benchmark"]
 async fn lengden_legendary_lds_auto_plan() {
-    use metatorio_runtime::{AppDocument, Runtime};
+    use metatorio_factorio_project::AppDocument;
+    use metatorio_runtime::Runtime;
     let _permit = GATE.acquire().await.unwrap();
     let context = if let Some(path) = std::env::var_os("LENGDEN_CONTEXT_DUMP") {
         let dump = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();

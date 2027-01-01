@@ -1,8 +1,11 @@
 use super::*;
 use ecs_app::{App, order::Node};
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, SolarMechanic};
+use metatorio_factorio_project::budget::{LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_project::plan::{PlanColumn, PlanUsage};
+use metatorio_factorio_project::{FactoryId, MechanicId};
 use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
-use metatorio_runtime::{FactoryId, MechanicId, analysis::*};
+use metatorio_runtime::analysis::*;
 
 const SCOPE: FactoryId = FactoryId(2);
 
@@ -280,7 +283,7 @@ fn invalid_numbers_are_visible_failures_and_cancellation_discards_work() {
 
 #[test]
 fn installed_equipment_provider_owns_its_setting_and_splits_only_the_observation() {
-    use metatorio_runtime::{AppDocument, RuntimeState};
+    use metatorio_factorio_project::{AppDocument, RuntimeState};
     let inspectors = App::new()
         .add(equipment)
         .try_finish(Inspectors::assemble)
@@ -297,7 +300,7 @@ fn installed_equipment_provider_owns_its_setting_and_splits_only_the_observation
     r.attach_inspectors(inspectors.settings()).unwrap();
     let selected = r
         .read_snapshot()
-        .resolved_settings(metatorio_runtime::ProjectId(1), None)
+        .resolved_settings(metatorio_factorio_project::ProjectId(1), None)
         .unwrap()
         .extensions;
     let mut input = report();

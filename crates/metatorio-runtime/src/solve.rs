@@ -1,6 +1,6 @@
-use crate::flow::{FlowView, Resource};
 #[cfg(test)]
 use metatorio_core::LocalActivity;
+use metatorio_core::resource::{FlowView, Resource};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::{collections::HashMap, sync::Arc};
@@ -10,16 +10,15 @@ mod answer;
 pub(crate) type Prepared = metatorio_production::PreparedTargets<Resource, ExpandedVarId>;
 pub use answer::ScopedSolution;
 mod calculation;
-mod frame;
-pub use frame::{FactoryEnvironment, FactoryFrame, Requirements};
+use metatorio_factorio_project::{FactoryEnvironment, FactoryFrame};
 pub(crate) mod combustion;
 pub(crate) mod conversion;
 pub(crate) mod rockets;
 pub(crate) mod routing;
-use crate::ResolvedSettings;
-use crate::analysis::PlanColumn;
 use conversion::Origins;
 pub use conversion::ResourceTransfer;
+use metatorio_core::PlanColumn;
+use metatorio_factorio_project::ResolvedSettings;
 use metatorio_solver::FailureReason;
 mod cleanup;
 mod modules;
@@ -28,6 +27,8 @@ mod edit;
 mod task;
 pub use task::{FactorySnapshot, FactoryTask, SettingsTask};
 mod files;
+mod review;
+pub use review::{MachineReview, MachineReviewSnapshot};
 pub mod planning;
 pub use planning::{AutoPlanReport, PlanMethod, PlanSummary};
 mod prepare;
@@ -40,8 +41,6 @@ pub use edit::EditGuard;
 pub(crate) mod support;
 
 pub use cleanup::PreparedCleanup;
-pub use files::{ProjectImport, parse_document_file, stage_document_file, write_document_file};
-pub(crate) use files::{check_setting_fields, setting_input, strict_input};
 
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{
@@ -54,12 +53,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::metrics::MeasuredGrades;
 use crate::auto_plan::Enumeration;
-use crate::document::{AppDocument, InfiniteTechLevel, ProjectSettings};
 use crate::factorio::ProjectLoader;
-use crate::id::{FactoryId, MechanicId, ProjectId};
-use crate::message::{AppMessage, PlanningAction, ProjectAction, RuntimeCommand};
-use crate::state::{DispatchResult, RuntimeError, RuntimeState};
 use metatorio_factorio_catalog::CatalogPasses;
+use metatorio_factorio_project::document::{AppDocument, InfiniteTechLevel, ProjectSettings};
+use metatorio_factorio_project::id::{FactoryId, MechanicId, ProjectId};
+use metatorio_factorio_project::message::{
+    AppMessage, PlanningAction, ProjectAction, RuntimeCommand,
+};
+use metatorio_factorio_project::state::{DispatchResult, RuntimeError, RuntimeState};
 
 /// 真实生产单元各占一个变量；虚拟转换流按独立索引编号。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -127,7 +128,7 @@ pub struct SolveDiagnostics {
     pub planning_notices: Vec<String>,
     /// 按工厂保存的预算顺序返回实际用量，避免用净流量估算外购或总用电。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub budgets: Vec<crate::analysis::BudgetUsage>,
+    pub budgets: Vec<metatorio_factorio_project::budget::BudgetUsage>,
     /// 实际复算的后端和解向量。无可行解时不编造列数。
     pub solver: metatorio_solver::LpSolver,
     pub columns: Option<metatorio_solver::ColumnCounts>,
@@ -184,8 +185,8 @@ pub enum SolveStatus {
     NotSolved {
         reason: FailureReason,
         description: String,
-        no_provider: Vec<crate::flow::Resource>,
-        no_consumer: Vec<crate::flow::Resource>,
+        no_provider: Vec<metatorio_core::resource::Resource>,
+        no_consumer: Vec<metatorio_core::resource::Resource>,
     },
 }
 
@@ -406,7 +407,9 @@ impl Runtime {
         Self::default()
     }
 
-    pub fn with_inspectors(registry: crate::settings::InspectionRegistry) -> Self {
+    pub fn with_inspectors(
+        registry: metatorio_factorio_project::settings::InspectionRegistry,
+    ) -> Self {
         Self {
             state: RuntimeState::with_inspectors(registry),
             ..Default::default()
@@ -419,7 +422,7 @@ impl Runtime {
 
     pub fn with_document_and_inspectors(
         document: AppDocument,
-        registry: crate::settings::InspectionRegistry,
+        registry: metatorio_factorio_project::settings::InspectionRegistry,
     ) -> Result<Self, RuntimeError> {
         Ok(Self {
             state: RuntimeState::with_document_and_inspectors(document, registry)?,
@@ -445,13 +448,15 @@ impl Runtime {
         if matches!(
             message,
             AppMessage::Edit {
-                action: crate::ScopeAction::Solve(crate::SolveAction::AutoPlan),
+                action: metatorio_factorio_project::ScopeAction::Solve(
+                    metatorio_factorio_project::SolveAction::AutoPlan
+                ),
                 ..
             }
         ) {
             planning::check_available(&self.games).map_err(RuntimeError::InvalidValue)?;
         }
-        let affects_access = message_affects_accessibility(&message);
+        let affects_access = message.affects_accessibility();
         let receipt = self.reduce(message)?;
         if receipt.changed && affects_access {
             self.invalidate_accessibility();
@@ -473,7 +478,7 @@ impl Runtime {
         if let AppMessage::Settings {
             project,
             target,
-            action: crate::SettingAction::SetDefaultMilestones,
+            action: metatorio_factorio_project::SettingAction::SetDefaultMilestones,
         } = &message
         {
             let store = self.context_arc(*project)?;
@@ -489,14 +494,14 @@ impl Runtime {
                 .collect();
             let milestones = packs
                 .into_iter()
-                .map(|name| crate::Milestone {
+                .map(|name| metatorio_factorio_project::Milestone {
                     node: Accessible::item(name.clone()),
                     unlocked: true,
                 })
                 .collect();
             return self
                 .state
-                .assign_prepared::<crate::settings::fields::Milestones>(
+                .assign_prepared::<metatorio_factorio_project::settings::fields::Milestones>(
                     *project,
                     *target,
                     milestones,
@@ -511,7 +516,9 @@ impl Runtime {
         // 其它编辑先校验原型名，找到目标后再检查该设备实际支持的字段。
         // 项目还没绑定/载入上下文时跳过（此时无从校验，也不应阻塞）。
         let store = match &message {
-            AppMessage::Application(crate::ApplicationAction::NewProject { .. }) => self
+            AppMessage::Application(
+                metatorio_factorio_project::ApplicationAction::NewProject { .. },
+            ) => self
                 .active_context()
                 .and_then(|id| self.context_arc_by_id(id)),
             AppMessage::Project {
@@ -525,11 +532,6 @@ impl Runtime {
                 .project()
                 .and_then(|project| self.context_arc(project).ok()),
         };
-        if let Some(store) = store.as_deref()
-            && !matches!(&message, AppMessage::Settings { .. })
-        {
-            crate::validate::validate_message(store, &message)?;
-        }
         self.state
             .dispatch_in(message, store.as_deref(), self.active_context.as_deref())
     }
@@ -648,7 +650,7 @@ impl Runtime {
 
     /// Read document, history and store identities under the same lock.
     /// These process-local generations never enter project files or history.
-    pub fn sync_document(&self, base: Option<u64>) -> crate::DocumentSync {
+    pub fn sync_document(&self, base: Option<u64>) -> metatorio_factorio_project::DocumentSync {
         self.sync_task(base)()
     }
 
@@ -657,7 +659,7 @@ impl Runtime {
     pub fn sync_task(
         &self,
         base: Option<u64>,
-    ) -> impl FnOnce() -> crate::DocumentSync + Send + use<> {
+    ) -> impl FnOnce() -> metatorio_factorio_project::DocumentSync + Send + use<> {
         let session = self.workspace_id().wire_session();
         let mut qualities = Vec::new();
         let mut online = Vec::new();
@@ -753,7 +755,7 @@ impl Runtime {
     pub fn ordered_project_milestones(
         &mut self,
         project_id: ProjectId,
-    ) -> Result<Vec<crate::document::Milestone>, RuntimeError> {
+    ) -> Result<Vec<metatorio_factorio_project::document::Milestone>, RuntimeError> {
         let snapshot = self.project_settings_snapshot(project_id)?;
         Ok(ordered_milestones(&snapshot))
     }
@@ -773,7 +775,7 @@ impl Runtime {
         &self,
         project: ProjectId,
         target: FactoryId,
-    ) -> Result<crate::ResolvedSettings, RuntimeError> {
+    ) -> Result<metatorio_factorio_project::ResolvedSettings, RuntimeError> {
         match self.context_store(project) {
             Ok(store) => self.state.resolved_inputs(project, Some(target), store),
             Err(_) => self.state.resolved_settings(project, Some(target)),
@@ -816,7 +818,7 @@ impl Runtime {
     /// Use an already resolved view without a second scan of the project's rows.
     /// The settings and the store must belong to the same game context.
     pub fn resolved_quality_limit<'a>(
-        resolved: &crate::ResolvedSettings,
+        resolved: &metatorio_factorio_project::ResolvedSettings,
         store: &'a PrototypeStore,
     ) -> Option<&'a str> {
         let order = store.quality_order();
@@ -924,11 +926,17 @@ pub(crate) fn enumerate_universe_rows(
     inputs: &crate::universe::UniverseInputs<'_>,
     measured: MeasuredGrades<'_>,
     enumeration: &mut Enumeration,
-) -> Result<(Vec<crate::ProductionEntry>, Vec<String>), RuntimeError> {
+) -> Result<
+    (
+        Vec<metatorio_factorio_project::ProductionEntry>,
+        Vec<String>,
+    ),
+    RuntimeError,
+> {
     let (store, effective, universe_doc, accessibility) = inputs.parts();
     let recipes_only = enumeration.recipes_only();
-    use crate::document::ProductionEntry;
-    crate::validate::frame_profile(
+    use metatorio_factorio_project::document::ProductionEntry;
+    metatorio_factorio_project::validate::frame_profile(
         store,
         universe_doc,
         !recipes_only && effective.planning.preserve_existing_mechanics,
@@ -994,8 +1002,11 @@ pub(crate) fn enumerate_universe_rows(
     }
     if !recipes_only && effective.planning.preserve_existing_mechanics {
         let ctx = Context::new(store, inputs.base());
-        for mechanic in crate::auto_plan::existing::additional_located(&ctx, universe_doc, &entries)
-        {
+        for mechanic in metatorio_factorio_project::plan::existing::additional_located(
+            &ctx,
+            universe_doc,
+            &entries,
+        ) {
             if let Some(index) = enumeration.prices_mut() {
                 index.record_manual(Some((mechanic.location(), &mechanic.activity)))?;
             }
@@ -1100,7 +1111,10 @@ fn planning_backend(
     let solver = snapshot.selected.settings.solver;
     if !solver.is_available() {
         return Err(RuntimeError::Diagnostic(Box::new(
-            crate::Diagnostic::failed_plan(FailureReason::Backend, solver.unavailable_reason()),
+            metatorio_factorio_project::Diagnostic::failed_plan(
+                FailureReason::Backend,
+                solver.unavailable_reason(),
+            ),
         )));
     }
     // Cargo may link HiGHS through another crate without enabling this
@@ -1119,9 +1133,11 @@ pub(crate) fn universe_failure(
     description: String,
     no_provider: Vec<metatorio_core::Resource>,
     no_consumer: Vec<metatorio_core::Resource>,
-) -> crate::Diagnostic {
-    let mut diagnostic =
-        crate::Diagnostic::failed_plan(reason, format!("自动规划未求解：{description}"));
+) -> metatorio_factorio_project::Diagnostic {
+    let mut diagnostic = metatorio_factorio_project::Diagnostic::failed_plan(
+        reason,
+        format!("自动规划未求解：{description}"),
+    );
     diagnostic.no_provider = no_provider.into_iter().map(Into::into).collect();
     diagnostic.no_consumer = no_consumer.into_iter().map(Into::into).collect();
     diagnostic
@@ -1369,7 +1385,9 @@ pub fn productivity_view(snapshot: &ProjectSnapshot) -> ProductivityView {
 
 /// 纯函数：里程碑按依赖关系**拓扑排序**（依赖在前），`unlocked` 随节点保留；
 /// 依赖环内的节点按原序附加。
-pub fn ordered_milestones(snapshot: &ProjectSnapshot) -> Vec<crate::document::Milestone> {
+pub fn ordered_milestones(
+    snapshot: &ProjectSnapshot,
+) -> Vec<metatorio_factorio_project::document::Milestone> {
     let settings = &snapshot.selected.settings;
     let nodes: Vec<Accessible> = settings.milestones.iter().map(|m| m.node.clone()).collect();
     let order = snapshot.graph().milestone_order(&nodes);
@@ -1381,7 +1399,7 @@ pub fn ordered_milestones(snapshot: &ProjectSnapshot) -> Vec<crate::document::Mi
                 .iter()
                 .find(|m| m.node == node)
                 .cloned()
-                .unwrap_or(crate::document::Milestone {
+                .unwrap_or(metatorio_factorio_project::document::Milestone {
                     node,
                     unlocked: true,
                 })
@@ -1389,10 +1407,7 @@ pub fn ordered_milestones(snapshot: &ProjectSnapshot) -> Vec<crate::document::Mi
         .collect()
 }
 
-pub(crate) fn check_solve_cancelled() -> Result<(), RuntimeError> {
-    metatorio_tasks::check_cancelled().map_err(|_| RuntimeError::SolveCancelled)
-}
-
+use metatorio_factorio_project::check_solve_cancelled;
 impl ProjectSnapshot {
     // The version travels with every projection, including synchronous
     // snapshots, reports, paged quotes and prepared writes.
@@ -1630,7 +1645,7 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) 
 #[inline]
 pub(crate) fn local_cost<C, K: Eq + std::hash::Hash>(
     column: &metatorio_core::ExpandedVariable<C, K>,
-    costs: &crate::document::OrbitalTransportCosts,
+    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
 ) -> f64 {
     device_cost(column.cost, column.items_per_second, costs)
 }
@@ -1639,7 +1654,7 @@ pub(crate) fn local_cost<C, K: Eq + std::hash::Hash>(
 pub(crate) fn device_cost(
     installed: f64,
     items_per_second: f64,
-    costs: &crate::document::OrbitalTransportCosts,
+    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
 ) -> f64 {
     let rate = costs.item_flow_penalty_per_sec;
     if rate > 0. {
@@ -1667,26 +1682,6 @@ pub fn mechanic_usage(result: &SolveResult) -> Option<HashMap<MechanicId, f64>> 
         *used.entry(solution.mechanic).or_default() += solution.amount.max(0.0);
     }
     Some(used)
-}
-
-/// 该消息是否可能改变项目的可达性（里程碑/无视可达性/绑定上下文/换仓库）。
-/// 若是则需失效 `accessibilities` 缓存；否则保留（可达性计算耗时，不每次重算）。
-fn message_affects_accessibility(message: &AppMessage) -> bool {
-    match message {
-        AppMessage::Settings { action, .. } => {
-            crate::SettingKey::for_edit(action).is_ok_and(|key| key.impact().accessibility())
-        }
-        AppMessage::Edit {
-            action: crate::ScopeAction::InheritSettings { fields },
-            ..
-        } => fields.iter().any(|key| key.impact().accessibility()),
-        AppMessage::History { .. }
-        | AppMessage::Project {
-            action: ProjectAction::SetContext { .. },
-            ..
-        } => true,
-        _ => false,
-    }
 }
 
 /// Every Factorio operating point, including a shipment, expands to at
@@ -1729,17 +1724,6 @@ pub(crate) fn with_factory_environment(
     game
 }
 
-impl ResolvedSettings {
-    fn accessibility_options(
-        &self,
-        store: &PrototypeStore,
-    ) -> Result<AccessibilityOptions, RuntimeError> {
-        let mut options = accessibility_options(store, &self.settings)?;
-        options.ignore_surface_conditions = self.planning.ignore_surface_conditions;
-        Ok(options)
-    }
-}
-
 fn production_game(
     prototype: &PrototypeStore,
     settings: &ProjectSettings,
@@ -1756,30 +1740,6 @@ fn production_game(
     game.mining_productivity = productivity.mining_productivity;
     game.recipe_productivity = productivity.recipe_productivity;
     game
-}
-
-pub fn accessibility_options(
-    store: &PrototypeStore,
-    settings: &ProjectSettings,
-) -> Result<AccessibilityOptions, RuntimeError> {
-    Ok(AccessibilityOptions {
-        connections: metatorio_core::process::Connections::compile(store, &settings.connections)
-            .map_err(RuntimeError::InvalidValue)?,
-        forced_accessible: settings
-            .milestones
-            .iter()
-            .filter(|milestone| milestone.unlocked)
-            .map(|milestone| milestone.node.clone())
-            .collect(),
-        forced_inaccessible: settings
-            .milestones
-            .iter()
-            .filter(|milestone| !milestone.unlocked)
-            .map(|milestone| milestone.node.clone())
-            .collect(),
-        ignore_surface_conditions: false,
-        all_accessible: settings.all_accessible,
-    })
 }
 
 /// 计算项目的最终配方/采矿产能（自动推算 + 用户覆盖）。
@@ -1825,16 +1785,17 @@ fn productivity_for_game(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SelectionEdit;
-    use crate::document::{MechanicKind, RecipeProductivity};
-    #[cfg(feature = "highs")]
-    use crate::message::ExternalInputAction;
-    use crate::message::{
-        MechanicAction, ProjectAction, RuntimeCommand, SolveAction, TargetAction,
-    };
-    use crate::{settings::fields, state::read::ReadScope};
     use metatorio_core::IdWithQuality;
     use metatorio_data::store::PrototypeStore;
+    use metatorio_factorio_project::SelectionEdit;
+    use metatorio_factorio_project::document::{MechanicKind, RecipeProductivity};
+    #[cfg(feature = "highs")]
+    use metatorio_factorio_project::message::ExternalInputAction;
+    use metatorio_factorio_project::message::{
+        MechanicAction, ProjectAction, RuntimeCommand, SolveAction, TargetAction,
+    };
+    use metatorio_factorio_project::{ProjectImport, stage_document_file, write_document_file};
+    use metatorio_factorio_project::{settings::fields, state::read::ReadScope};
     use serde_json::json;
 
     fn first_factory(runtime: &Runtime, project: ProjectId) -> FactoryId {
@@ -1866,10 +1827,12 @@ mod tests {
                 .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    crate::ScopeAction::Target(crate::message::TargetAction::SetAmount {
-                        target,
-                        amount: 1.0 + (i % 11) as f64,
-                    }),
+                    metatorio_factorio_project::ScopeAction::Target(
+                        metatorio_factorio_project::message::TargetAction::SetAmount {
+                            target,
+                            amount: 1.0 + (i % 11) as f64,
+                        },
+                    ),
                 ))
                 .unwrap();
             let snapshot = runtime.factory_snapshot(project, factory).unwrap();
@@ -1962,22 +1925,20 @@ mod tests {
         let manual = make("manual");
         let disabled = make("disabled");
         let generated = make("generated");
-        let factory = FactoryFrame {
-            mechanics: vec![
-                crate::document::MechanicEntry {
-                    id: MechanicId(1),
-                    enabled: true,
-                    mechanic: manual.clone().into(),
-                },
-                crate::document::MechanicEntry {
-                    id: MechanicId(2),
-                    enabled: false,
-                    mechanic: disabled.clone().into(),
-                },
-            ]
-            .into(),
-            ..Default::default()
-        };
+        let mut factory = FactoryFrame::default();
+        factory.mechanics = vec![
+            metatorio_factorio_project::document::MechanicEntry {
+                id: MechanicId(1),
+                enabled: true,
+                mechanic: manual.clone().into(),
+            },
+            metatorio_factorio_project::document::MechanicEntry {
+                id: MechanicId(2),
+                enabled: false,
+                mechanic: disabled.clone().into(),
+            },
+        ]
+        .into();
         let mut candidates = vec![generated.clone(), disabled.clone()];
         let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
         let game = GameState::default();
@@ -1986,17 +1947,18 @@ mod tests {
             .filter_generated(&ctx, &mut candidates);
         let mut entries: Vec<_> = candidates
             .into_iter()
-            .map(|activity| crate::ProductionEntry {
+            .map(|activity| metatorio_factorio_project::ProductionEntry {
                 id: MechanicId(3),
                 mechanic: activity.into(),
                 enabled: true,
             })
             .collect();
         let missing = |rows: &[_]| {
-            crate::auto_plan::existing::additional_located(&ctx, &factory, rows).collect::<Vec<_>>()
+            metatorio_factorio_project::plan::existing::additional_located(&ctx, &factory, rows)
+                .collect::<Vec<_>>()
         };
         for addition in missing(&entries) {
-            entries.push(crate::ProductionEntry {
+            entries.push(metatorio_factorio_project::ProductionEntry {
                 id: MechanicId(4),
                 mechanic: addition,
                 enabled: true,
@@ -2020,17 +1982,19 @@ mod tests {
         })).unwrap();
         let mut factory = FactoryFrame::default();
         factory.environment.planet = Some("nauvis".into());
-        factory.mechanics.push(crate::document::MechanicEntry {
-            id: MechanicId(1),
-            enabled: true,
-            mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
-                recipe: IdWithQuality::new("space-only", "normal"),
-                machine: IdWithQuality::new("machine", "normal"),
-                module_config: Default::default(),
-                fuel: None,
-            })
-            .into(),
-        });
+        factory
+            .mechanics
+            .push(metatorio_factorio_project::document::MechanicEntry {
+                id: MechanicId(1),
+                enabled: true,
+                mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
+                    recipe: IdWithQuality::new("space-only", "normal"),
+                    machine: IdWithQuality::new("machine", "normal"),
+                    module_config: Default::default(),
+                    fuel: None,
+                })
+                .into(),
+            });
         let note = existing_recipe_surface_note(&store, &factory);
         assert!(note.contains("space-only") && note.contains("gravity"));
         factory.environment.planet = None;
@@ -2215,7 +2179,7 @@ mod tests {
     fn new_project(runtime: &mut Runtime) -> ProjectId {
         runtime
             .dispatch(AppMessage::Application(
-                crate::message::ApplicationAction::NewProject {
+                metatorio_factorio_project::message::ApplicationAction::NewProject {
                     name: "test project".to_string(),
                 },
             ))
@@ -2223,7 +2187,11 @@ mod tests {
         runtime.state.project_rows().last().unwrap().id()
     }
 
-    fn dispatch_setting(runtime: &mut Runtime, project: ProjectId, action: crate::SettingAction) {
+    fn dispatch_setting(
+        runtime: &mut Runtime,
+        project: ProjectId,
+        action: metatorio_factorio_project::SettingAction,
+    ) {
         runtime
             .dispatch(AppMessage::Settings {
                 project,
@@ -2243,7 +2211,7 @@ mod tests {
     /// 走同一管线、不改可达性；撤销回退文档、重做再应用，且 revision 前进。
     #[test]
     fn history_messages_dispatch_through_the_runtime() {
-        use crate::message::HistoryAction;
+        use metatorio_factorio_project::message::HistoryAction;
 
         let mut runtime = load_runtime();
         let project = new_project(&mut runtime);
@@ -2310,7 +2278,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::AddMilestone {
+            metatorio_factorio_project::SettingAction::AddMilestone {
                 node: Accessible::item("magic-item".to_string()),
                 unlocked: true,
             },
@@ -2335,7 +2303,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::AddMilestone {
+            metatorio_factorio_project::SettingAction::AddMilestone {
                 node: Accessible::item("iron-plate".to_string()),
                 unlocked: false,
             },
@@ -2354,7 +2322,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::RemoveMilestone {
+            metatorio_factorio_project::SettingAction::RemoveMilestone {
                 node: Accessible::item("iron-plate".to_string()),
             },
         );
@@ -2369,7 +2337,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::AddMilestone {
+            metatorio_factorio_project::SettingAction::AddMilestone {
                 node: Accessible::technology("tech-base".to_string()),
                 unlocked: false,
             },
@@ -2385,7 +2353,9 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::replace::<crate::settings::fields::AllAccessible>(true),
+            metatorio_factorio_project::SettingAction::replace::<
+                metatorio_factorio_project::settings::fields::AllAccessible,
+            >(true),
         );
         let result = runtime.project_accessibility(project).unwrap();
         assert!(result.is_item_accessible("magic-item"));
@@ -2402,7 +2372,7 @@ mod tests {
             dispatch_setting(
                 runtime,
                 project,
-                crate::SettingAction::AddMilestone {
+                metatorio_factorio_project::SettingAction::AddMilestone {
                     node: node.clone(),
                     unlocked: true,
                 },
@@ -2422,7 +2392,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::RemoveMilestone {
+            metatorio_factorio_project::SettingAction::RemoveMilestone {
                 node: first.clone(),
             },
         );
@@ -2446,7 +2416,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::AddMilestone {
+            metatorio_factorio_project::SettingAction::AddMilestone {
                 node: Accessible::item("magic-item".to_string()),
                 unlocked: true,
             },
@@ -2454,7 +2424,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::AddMilestone {
+            metatorio_factorio_project::SettingAction::AddMilestone {
                 node: Accessible::recipe("steel-plate".to_string()),
                 unlocked: false,
             },
@@ -2463,11 +2433,11 @@ mod tests {
         assert_eq!(
             owner.setting::<fields::Milestones>().unwrap().as_slice(),
             vec![
-                crate::document::Milestone {
+                metatorio_factorio_project::document::Milestone {
                     node: Accessible::item("magic-item".to_string()),
                     unlocked: true,
                 },
-                crate::document::Milestone {
+                metatorio_factorio_project::document::Milestone {
                     node: Accessible::recipe("steel-plate".to_string()),
                     unlocked: false,
                 },
@@ -2476,7 +2446,8 @@ mod tests {
         // 文档 roundtrip（serde 持久化）：Milestone 的 Accessible 外部标签格式。
         let document = runtime.state.read_snapshot().export_document();
         let encoded = serde_json::to_string(&document).unwrap();
-        let decoded: crate::document::AppDocument = serde_json::from_str(&encoded).unwrap();
+        let decoded: metatorio_factorio_project::document::AppDocument =
+            serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, document);
     }
 
@@ -2533,7 +2504,7 @@ mod tests {
                 .dispatch(AppMessage::Settings {
                     project,
                     target: None,
-                    action: crate::SettingAction::SetDefaultMilestones
+                    action: metatorio_factorio_project::SettingAction::SetDefaultMilestones
                 })
                 .unwrap()
                 .changed
@@ -2562,7 +2533,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::SetMilestoneUnlocked {
+            metatorio_factorio_project::SettingAction::SetMilestoneUnlocked {
                 node: Accessible::item("automation-science-pack".to_string()),
                 unlocked: false,
             },
@@ -2575,7 +2546,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::RemoveMilestone {
+            metatorio_factorio_project::SettingAction::RemoveMilestone {
                 node: Accessible::item("automation-science-pack".to_string()),
             },
         );
@@ -2628,7 +2599,7 @@ mod tests {
             .dispatch(AppMessage::Settings {
                 target: None,
                 project,
-                action: crate::SettingAction::SetDefaultMilestones,
+                action: metatorio_factorio_project::SettingAction::SetDefaultMilestones,
             })
             .unwrap();
 
@@ -2648,7 +2619,7 @@ mod tests {
             .dispatch(AppMessage::Settings {
                 target: None,
                 project,
-                action: crate::SettingAction::SetDefaultMilestones,
+                action: metatorio_factorio_project::SettingAction::SetDefaultMilestones,
             })
             .unwrap();
         assert!(!again.changed, "集合未变不应报 changed");
@@ -2661,7 +2632,7 @@ mod tests {
             bare.dispatch(AppMessage::Settings {
                 target: None,
                 project: bare_project,
-                action: crate::SettingAction::SetDefaultMilestones,
+                action: metatorio_factorio_project::SettingAction::SetDefaultMilestones,
             }),
             Err(RuntimeError::DataNotLoaded)
         ));
@@ -2671,7 +2642,7 @@ mod tests {
             bare.state().clone().dispatch(AppMessage::Settings {
                 target: None,
                 project: bare_project,
-                action: crate::SettingAction::SetDefaultMilestones,
+                action: metatorio_factorio_project::SettingAction::SetDefaultMilestones,
             }),
             Err(RuntimeError::InvalidOperation(_))
         ));
@@ -2737,7 +2708,7 @@ mod tests {
             dispatch_setting(
                 &mut runtime,
                 project,
-                crate::SettingAction::AddMilestone {
+                metatorio_factorio_project::SettingAction::AddMilestone {
                     node: Accessible::item(name.to_string()),
                     unlocked: true,
                 },
@@ -2752,7 +2723,9 @@ mod tests {
         let use_best = |quality: String| AppMessage::Settings {
             target: None,
             project,
-            action: crate::SettingAction::Planning(PlanningAction::UseBestModules { quality }),
+            action: metatorio_factorio_project::SettingAction::Planning(
+                PlanningAction::UseBestModules { quality },
+            ),
         };
 
         let result = runtime
@@ -2803,9 +2776,9 @@ mod tests {
             .dispatch(AppMessage::Settings {
                 target: None,
                 project,
-                action: crate::SettingAction::replace::<crate::settings::fields::MajorQuality>(
-                    "rare".to_string(),
-                ),
+                action: metatorio_factorio_project::SettingAction::replace::<
+                    metatorio_factorio_project::settings::fields::MajorQuality,
+                >("rare".to_string()),
             })
             .unwrap();
         assert_eq!(project_quality(&runtime), "rare");
@@ -2825,9 +2798,9 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::replace::<crate::settings::fields::QualityLimit>(Some(
-                "epic".to_string(),
-            )),
+            metatorio_factorio_project::SettingAction::replace::<
+                metatorio_factorio_project::settings::fields::QualityLimit,
+            >(Some("epic".to_string())),
         );
         runtime
             .dispatch(use_best(project_quality(&runtime)))
@@ -2857,9 +2830,11 @@ mod tests {
             bare.dispatch(AppMessage::Settings {
                 target: None,
                 project: bare_project,
-                action: crate::SettingAction::Planning(PlanningAction::UseBestModules {
-                    quality: "normal".to_string(),
-                }),
+                action: metatorio_factorio_project::SettingAction::Planning(
+                    PlanningAction::UseBestModules {
+                        quality: "normal".to_string(),
+                    }
+                ),
             }),
             Err(RuntimeError::DataNotLoaded)
         ));
@@ -2868,9 +2843,11 @@ mod tests {
             bare.state().clone().dispatch(AppMessage::Settings {
                 target: None,
                 project: bare_project,
-                action: crate::SettingAction::Planning(PlanningAction::UseBestModules {
-                    quality: "normal".to_string(),
-                }),
+                action: metatorio_factorio_project::SettingAction::Planning(
+                    PlanningAction::UseBestModules {
+                        quality: "normal".to_string(),
+                    }
+                ),
             }),
             Err(RuntimeError::InvalidOperation(_))
         ));
@@ -2908,7 +2885,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::AddMilestone {
+            metatorio_factorio_project::SettingAction::AddMilestone {
                 node: Accessible::item("speed-module-1".to_string()),
                 unlocked: true,
             },
@@ -2917,9 +2894,11 @@ mod tests {
         let use_best = |quality: &str| AppMessage::Settings {
             target: None,
             project,
-            action: crate::SettingAction::Planning(PlanningAction::UseBestModules {
-                quality: quality.to_string(),
-            }),
+            action: metatorio_factorio_project::SettingAction::Planning(
+                PlanningAction::UseBestModules {
+                    quality: quality.to_string(),
+                },
+            ),
         };
         let enumerated = |runtime: &Runtime| {
             let owner = runtime.state.read_project(project).unwrap();
@@ -2947,9 +2926,9 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::replace::<crate::settings::fields::QualityLimit>(Some(
-                "rare".to_string(),
-            )),
+            metatorio_factorio_project::SettingAction::replace::<
+                metatorio_factorio_project::settings::fields::QualityLimit,
+            >(Some("rare".to_string())),
         );
         runtime.dispatch(use_best("normal")).unwrap();
         assert_eq!(
@@ -2967,7 +2946,7 @@ mod tests {
         let mut runtime = load_runtime();
         runtime
             .dispatch(AppMessage::Application(
-                crate::message::ApplicationAction::NewProject {
+                metatorio_factorio_project::message::ApplicationAction::NewProject {
                     name: "test project".to_string(),
                 },
             ))
@@ -2976,7 +2955,7 @@ mod tests {
         runtime
             .dispatch(AppMessage::Project {
                 project: project_id,
-                action: crate::message::ProjectAction::AddFactory {
+                action: metatorio_factorio_project::message::ProjectAction::AddFactory {
                     name: "test factory".to_string(),
                 },
             })
@@ -2986,7 +2965,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project_id,
                 factory_id,
-                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe).at(None),
             ))
             .unwrap();
         let mechanic_id = factory_rows(&runtime, project_id, factory_id).row(0).id;
@@ -2994,7 +2973,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project_id,
                 factory_id,
-                crate::ScopeAction::Mechanic {
+                metatorio_factorio_project::ScopeAction::Mechanic {
                     mechanic: mechanic_id,
                     action: MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new(
                         "iron-gear-wheel",
@@ -3007,7 +2986,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project_id,
                 factory_id,
-                crate::ScopeAction::Mechanic {
+                metatorio_factorio_project::ScopeAction::Mechanic {
                     mechanic: mechanic_id,
                     action: MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
                         "assembling-machine-1",
@@ -3020,7 +2999,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project_id,
                 factory_id,
-                crate::ScopeAction::Target(TargetAction::add(
+                metatorio_factorio_project::ScopeAction::Target(TargetAction::add(
                     DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
@@ -3045,7 +3024,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project_id,
                 factory_id,
-                crate::ScopeAction::Solve(SolveAction::Recompute),
+                metatorio_factorio_project::ScopeAction::Solve(SolveAction::Recompute),
             ))
             .unwrap();
         assert!(update.commands.contains(&RuntimeCommand::Recompute {
@@ -3074,7 +3053,10 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::NewMechanic::new(crate::document::MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::NewMechanic::new(
+                    metatorio_factorio_project::document::MechanicKind::Recipe,
+                )
+                .at(None),
             ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -3082,7 +3064,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Mechanic {
+                metatorio_factorio_project::ScopeAction::Mechanic {
                     mechanic,
                     action: MechanicAction::Select(SelectionEdit::Recipe(
                         metatorio_core::IdWithQuality::new("iron-gear-wheel", "normal"),
@@ -3094,7 +3076,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Mechanic {
+                metatorio_factorio_project::ScopeAction::Mechanic {
                     mechanic,
                     action: MechanicAction::Select(SelectionEdit::Machine(
                         metatorio_core::IdWithQuality::new("assembling-machine-1", "normal"),
@@ -3106,7 +3088,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Target(TargetAction::add(
+                metatorio_factorio_project::ScopeAction::Target(TargetAction::add(
                     DualVar::item(metatorio_core::IdWithQuality::new(
                         "iron-gear-wheel",
                         "normal",
@@ -3121,7 +3103,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Solve(SolveAction::Recompute),
+                metatorio_factorio_project::ScopeAction::Solve(SolveAction::Recompute),
             ))
             .unwrap();
         let cmd = update
@@ -3154,7 +3136,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::AddMilestone {
+            metatorio_factorio_project::SettingAction::AddMilestone {
                 node: Accessible::entity("assembling-machine-1".to_string()),
                 unlocked: true,
             },
@@ -3173,7 +3155,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe).at(None),
             ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -3191,7 +3173,7 @@ mod tests {
                 .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    crate::ScopeAction::Mechanic { mechanic, action },
+                    metatorio_factorio_project::ScopeAction::Mechanic { mechanic, action },
                 ))
                 .unwrap();
         }
@@ -3200,7 +3182,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Target(TargetAction::add(
+                metatorio_factorio_project::ScopeAction::Target(TargetAction::add(
                     DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
@@ -3221,7 +3203,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Solve(SolveAction::AutoPlan),
+                metatorio_factorio_project::ScopeAction::Solve(SolveAction::AutoPlan),
             ))
             .unwrap();
         let command = update
@@ -3233,7 +3215,7 @@ mod tests {
         let error = runtime
             .run_command(&command)
             .expect_err("严格供给下缺失原料应让自动规划失败");
-        let diagnostic = crate::Diagnostic::from(error.clone());
+        let diagnostic = metatorio_factorio_project::Diagnostic::from(error.clone());
         assert_eq!(diagnostic.code, "auto-plan-not-solved");
         assert_eq!(diagnostic.reason, Some(FailureReason::Infeasible));
         assert!(
@@ -3270,7 +3252,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::AddMilestone {
+            metatorio_factorio_project::SettingAction::AddMilestone {
                 node: Accessible::entity("assembling-machine-1".to_string()),
                 unlocked: true,
             },
@@ -3294,7 +3276,9 @@ mod tests {
                 .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    crate::ScopeAction::ExternalInput(ExternalInputAction::add(flow, 1.0)),
+                    metatorio_factorio_project::ScopeAction::ExternalInput(
+                        ExternalInputAction::add(flow, 1.0),
+                    ),
                 ))
                 .unwrap();
         }
@@ -3302,7 +3286,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Target(TargetAction::add(
+                metatorio_factorio_project::ScopeAction::Target(TargetAction::add(
                     DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
@@ -3317,7 +3301,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Solve(SolveAction::AutoPlan),
+                metatorio_factorio_project::ScopeAction::Solve(SolveAction::AutoPlan),
             ))
             .unwrap();
         let command = update
@@ -3349,7 +3333,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::AddMilestone {
+            metatorio_factorio_project::SettingAction::AddMilestone {
                 node: Accessible::entity("assembling-machine-1".into()),
                 unlocked: true,
             },
@@ -3370,7 +3354,9 @@ mod tests {
                 .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    crate::ScopeAction::ExternalInput(ExternalInputAction::add(flow, 1.0)),
+                    metatorio_factorio_project::ScopeAction::ExternalInput(
+                        ExternalInputAction::add(flow, 1.0),
+                    ),
                 ))
                 .unwrap();
         }
@@ -3378,7 +3364,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Target(TargetAction::add(
+                metatorio_factorio_project::ScopeAction::Target(TargetAction::add(
                     DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
@@ -3451,7 +3437,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe).at(None),
             ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -3469,7 +3455,7 @@ mod tests {
                 .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    crate::ScopeAction::Mechanic { mechanic, action },
+                    metatorio_factorio_project::ScopeAction::Mechanic { mechanic, action },
                 ))
                 .unwrap();
         }
@@ -3477,7 +3463,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Target(TargetAction::add(
+                metatorio_factorio_project::ScopeAction::Target(TargetAction::add(
                     DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
@@ -3502,10 +3488,12 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Target(crate::message::TargetAction::SetAmount {
-                    target,
-                    amount: 42.0,
-                }),
+                metatorio_factorio_project::ScopeAction::Target(
+                    metatorio_factorio_project::message::TargetAction::SetAmount {
+                        target,
+                        amount: 42.0,
+                    },
+                ),
             ))
             .unwrap();
         let after = runtime.solve(project, factory).unwrap();
@@ -3598,7 +3586,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 other,
-                crate::ScopeAction::SetName {
+                metatorio_factorio_project::ScopeAction::SetName {
                     name: "renamed".to_string(),
                 },
             ))
@@ -3614,9 +3602,9 @@ mod tests {
             .dispatch(AppMessage::Settings {
                 target: None,
                 project,
-                action: crate::SettingAction::replace::<crate::settings::fields::AlternativeCount>(
-                    Some(9),
-                ),
+                action: metatorio_factorio_project::SettingAction::replace::<
+                    metatorio_factorio_project::settings::fields::AlternativeCount,
+                >(Some(9)),
             })
             .unwrap();
         assert!(!snapshot.current(&runtime), "规划偏好变化应使快照失效");
@@ -3627,7 +3615,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 planned,
-                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe).at(None),
             ))
             .unwrap();
         assert!(!snapshot.current(&runtime), "目标工厂变化应使快照失效");
@@ -3650,7 +3638,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                metatorio_factorio_project::NewMechanic::new(MechanicKind::Recipe).at(None),
             ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
@@ -3668,7 +3656,7 @@ mod tests {
                 .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    crate::ScopeAction::Mechanic { mechanic, action },
+                    metatorio_factorio_project::ScopeAction::Mechanic { mechanic, action },
                 ))
                 .unwrap();
         }
@@ -3676,7 +3664,7 @@ mod tests {
             .dispatch(AppMessage::edit(
                 project,
                 factory,
-                crate::ScopeAction::Target(TargetAction::add(
+                metatorio_factorio_project::ScopeAction::Target(TargetAction::add(
                     DualVar::item(IdWithQuality::new("iron-gear-wheel", "normal")),
                     1.0,
                 )),
@@ -3728,7 +3716,7 @@ mod tests {
 
         runtime
             .dispatch(AppMessage::Application(
-                crate::message::ApplicationAction::NewProject {
+                metatorio_factorio_project::message::ApplicationAction::NewProject {
                     name: "pinned".to_string(),
                 },
             ))
@@ -3758,7 +3746,7 @@ mod tests {
         runtime
             .dispatch(AppMessage::Project {
                 project: project_id,
-                action: crate::message::ProjectAction::SetContext {
+                action: metatorio_factorio_project::message::ProjectAction::SetContext {
                     context: Some("test-context".to_string()),
                 },
             })
@@ -3779,7 +3767,7 @@ mod tests {
         runtime
             .dispatch(AppMessage::Project {
                 project: project_id,
-                action: crate::message::ProjectAction::SetContext {
+                action: metatorio_factorio_project::message::ProjectAction::SetContext {
                     context: Some("nope".to_string()),
                 },
             })
@@ -3798,7 +3786,9 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::replace::<crate::settings::fields::AllAccessible>(true),
+            metatorio_factorio_project::SettingAction::replace::<
+                metatorio_factorio_project::settings::fields::AllAccessible,
+            >(true),
         );
 
         let view = runtime.project_productivity(project).unwrap();
@@ -3820,7 +3810,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::SetInfiniteTechLevel {
+            metatorio_factorio_project::SettingAction::SetInfiniteTechLevel {
                 level: InfiniteTechLevel {
                     tech: "mining-prod".to_string(),
                     level: 50,
@@ -3840,7 +3830,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::SetRecipeProductivity {
+            metatorio_factorio_project::SettingAction::SetRecipeProductivity {
                 productivity: RecipeProductivity {
                     recipe: "steel-plate".to_string(),
                     productivity: 0.5,
@@ -3860,7 +3850,9 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::replace::<crate::settings::fields::IgnoreProductivity>(true),
+            metatorio_factorio_project::SettingAction::replace::<
+                metatorio_factorio_project::settings::fields::IgnoreProductivity,
+            >(true),
         );
         let view = runtime.project_productivity(project).unwrap();
         assert!((view.auto_mining - 0.0).abs() < 1e-9, "忽略时自动采矿应 0");
@@ -3932,56 +3924,6 @@ mod tests {
         }
     }
 
-    /// 可达性缓存失效守卫：只有可能改变可达性的消息才清空 accessibilities。
-    #[test]
-    fn message_accessibility_guard_targets_only_relevant_actions() {
-        let project = ProjectId(1);
-        let proj = |action| AppMessage::Settings {
-            project,
-            target: None,
-            action,
-        };
-        // 相关 → true
-        assert!(message_affects_accessibility(&proj(
-            crate::SettingAction::replace::<crate::settings::fields::AllAccessible>(true)
-        )));
-        assert!(message_affects_accessibility(&proj(
-            crate::SettingAction::AddMilestone {
-                node: Accessible::item("x".to_string()),
-                unlocked: true,
-            }
-        )));
-        assert!(message_affects_accessibility(&proj(
-            crate::SettingAction::SetMilestoneUnlocked {
-                node: Accessible::item("x".to_string()),
-                unlocked: false,
-            }
-        )));
-        assert!(message_affects_accessibility(&proj(
-            crate::SettingAction::RemoveMilestone {
-                node: Accessible::item("x".to_string()),
-            }
-        )));
-        assert!(message_affects_accessibility(&AppMessage::Project {
-            project,
-            action: ProjectAction::SetContext {
-                context: Some("c".to_string())
-            }
-        }));
-        // 无关 → false
-        assert!(!message_affects_accessibility(&proj(
-            crate::SettingAction::replace::<crate::settings::fields::MiningProductivity>(1.0)
-        )));
-        assert!(!message_affects_accessibility(&proj(
-            crate::SettingAction::SetRecipeProductivity {
-                productivity: RecipeProductivity {
-                    recipe: "iron-plate".to_string(),
-                    productivity: 0.1,
-                },
-            }
-        )));
-    }
-
     fn external_dump(variable: &str) -> PrototypeStore {
         let path = std::env::var_os(variable)
             .unwrap_or_else(|| panic!("set {variable} to the Factorio data-raw dump"));
@@ -4021,7 +3963,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::SetDefaultMilestones,
+            metatorio_factorio_project::SettingAction::SetDefaultMilestones,
         );
         eprintln!("[py] set_default_milestones: {:?}", t.elapsed());
         let t = now();
@@ -4072,7 +4014,7 @@ mod tests {
         dispatch_setting(
             &mut runtime,
             project,
-            crate::SettingAction::replace::<fields::Milestones>(vec![]),
+            metatorio_factorio_project::SettingAction::replace::<fields::Milestones>(vec![]),
         );
         let natural = runtime.project_accessibility(project).unwrap();
         assert!(natural.addresses().eq(first.addresses()));
@@ -4200,3 +4142,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod project_tests;

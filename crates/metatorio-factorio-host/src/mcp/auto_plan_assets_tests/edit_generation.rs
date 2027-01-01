@@ -15,7 +15,7 @@ fn shipment(process: metatorio_core::ProcessKey, host: Location) -> metatorio_co
     });
     metatorio_core::PlanColumn::placed(activity, Some(host))
 }
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     AppDocument, AppMessage, ApplicationAction, HistoryAction, ScopeAction, SelectionEdit,
 };
 
@@ -25,7 +25,7 @@ fn params<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
 
 #[tokio::test]
 async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
-    use metatorio_runtime::{MechanicAction as Field, MechanicId};
+    use metatorio_factorio_project::{MechanicAction as Field, MechanicId};
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let state = mcp.host.as_ref();
@@ -51,7 +51,7 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
             {"discover_sites":true,"id":9,"mechanics":[{"id":id,"enabled":true,"mechanic":{
             "location":{"kind":"planet","name":"nauvis"},"activity":row("productivity-module",1)}}]}]
         }])).unwrap());
-        rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
+        rt.replace_workspace(metatorio_factorio_project::RuntimeState::new(doc).unwrap())
             .unwrap();
         assert_eq!(rt.state().read_scope(project, u).unwrap().row(0).id, id);
         (rt.state().read_snapshot(), rt.edit_guard(project).unwrap())
@@ -301,7 +301,7 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
 #[cfg(any(feature = "highs", feature = "microlp"))]
 #[tokio::test]
 async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_changes() {
-    use metatorio_runtime::RuntimeState;
+    use metatorio_factorio_project::RuntimeState;
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let state = mcp.host.as_ref();
@@ -360,7 +360,7 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         natural_sources(&mcp.host, request).await.unwrap(),
         full.sources
             .into_iter()
-            .map(metatorio_runtime::flow::Resource::from)
+            .map(metatorio_core::resource::Resource::from)
             .collect::<Vec<_>>()
     );
     let guard = state.runtime.lock().unwrap().edit_guard(project).unwrap();
@@ -678,7 +678,7 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
     assert_solved(&mcp, &ids, &done);
     let mut r = host.runtime.lock().unwrap();
     let complete = r.state().read_snapshot();
-    let want = |snapshot: &metatorio_runtime::state::read::ReadSnapshot| {
+    let want = |snapshot: &metatorio_factorio_project::state::read::ReadSnapshot| {
         let p = snapshot.project_rows().next().unwrap();
         assert_eq!(p.id().0, ids["project"]);
         assert_eq!(p.scopes().len(), 1);
@@ -874,7 +874,9 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
     .unwrap();
     let rt = mcp.host.runtime.lock().unwrap();
     let project = rt.state().read_project(ProjectId(1)).unwrap();
-    let universe = project.scope(metatorio_runtime::FactoryId(6)).unwrap();
+    let universe = project
+        .scope(metatorio_factorio_project::FactoryId(6))
+        .unwrap();
     assert!(universe.row(0).enabled);
     let factory = project.scope(FactoryId(2)).unwrap();
     assert!((0..factory.len()).all(|i| !factory.row(i).enabled));
@@ -903,7 +905,7 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
         .runtime
         .lock()
         .unwrap()
-        .replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
+        .replace_workspace(metatorio_factorio_project::RuntimeState::new(doc).unwrap())
         .unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     let plants = payload(

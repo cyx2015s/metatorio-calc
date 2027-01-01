@@ -3,9 +3,12 @@
 //! supports and return one. The host keeps ownership of the physical rows,
 //! objective, budgets, verification and publication guard.
 use super::*;
-use crate::{
-    FactoryId, FactorySnapshot,
-    analysis::{Budget, Candidate, PlanColumn, PlanEntry},
+use crate::FactorySnapshot;
+use metatorio_core::PlanColumn;
+use metatorio_factorio_project::{
+    FactoryId,
+    budget::Budget,
+    plan::{Candidate, PlanEntry},
 };
 use metatorio_games::{Capability, Games, Provider, Service};
 
@@ -20,13 +23,13 @@ impl FactorySnapshot {
             && frame.target_expressions.is_empty()
             && frame.budgets.is_empty()
         {
-            crate::supply::explicit_prices(&frame.external_inputs)?;
+            metatorio_factorio_project::supply::explicit_prices(&frame.external_inputs)?;
             return Err(RuntimeError::InvalidOperation(
                 "自动规划需要生产目标、目标表达式或预算",
             ));
         }
-        crate::validate::validate_budgets(&self.store, &frame.budgets)?;
-        crate::validate::frame_profile(&self.store, frame, false)?;
+        metatorio_factorio_project::validate::validate_budgets(&self.store, &frame.budgets)?;
+        metatorio_factorio_project::validate::frame_profile(&self.store, frame, false)?;
         self.check_replacement()
     }
 
@@ -37,7 +40,11 @@ impl FactorySnapshot {
         let home = self.frame().environment.default_location();
         self.frame().enabled_rows().try_for_each(|row| {
             if preserve || row.content.process.is_some() {
-                crate::validate::configured_components(&self.store, row.id, row.content)?;
+                metatorio_factorio_project::validate::configured_components(
+                    &self.store,
+                    row.id,
+                    row.content,
+                )?;
             }
             if row.content.process.is_some() {
                 // A valid provider key alone does not guarantee that the
@@ -149,7 +156,12 @@ impl CandidateModel<'_> {
         mut progress: impl FnMut(AutoPlanProgress),
         candidate: impl Fn(MechanicId) -> Result<&'a M, RuntimeError>,
         restore: impl Fn(MechanicId, &mut M),
-        failure: impl FnOnce(FailureReason, String, Vec<Resource>, Vec<Resource>) -> crate::Diagnostic,
+        failure: impl FnOnce(
+            FailureReason,
+            String,
+            Vec<Resource>,
+            Vec<Resource>,
+        ) -> metatorio_factorio_project::Diagnostic,
         certify: impl FnOnce(&mut Vec<M>, &[M], support::Expected) -> Result<usize, RuntimeError>,
     ) -> Result<(Vec<M>, AutoPlanReport), RuntimeError>
     where
@@ -395,7 +407,7 @@ impl Search<'_> {
 
     pub(super) fn filter(
         self,
-        rows: &mut Vec<crate::ProductionEntry>,
+        rows: &mut Vec<metatorio_factorio_project::ProductionEntry>,
         inputs: &crate::universe::UniverseInputs<'_>,
         notes: &mut Vec<String>,
     ) -> Result<(), RuntimeError> {
@@ -408,8 +420,10 @@ impl Search<'_> {
                 // Retained rows use exactly the same bound host as the
                 // candidates seen by the selector, including inherited sites.
                 let ctx = Context::new(store, inputs.base());
-                for mechanic in crate::auto_plan::existing::additional_located(&ctx, frame, rows) {
-                    rows.push(crate::ProductionEntry {
+                for mechanic in metatorio_factorio_project::plan::existing::additional_located(
+                    &ctx, frame, rows,
+                ) {
+                    rows.push(metatorio_factorio_project::ProductionEntry {
                         id: MechanicId(0),
                         enabled: true,
                         mechanic,

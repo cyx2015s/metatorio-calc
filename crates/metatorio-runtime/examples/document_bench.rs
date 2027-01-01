@@ -15,7 +15,13 @@ use metatorio_core::{
     GeneratorMechanic, IdWithQuality, LocalActivity, Location, ModuleConfig, PlanColumn,
     RecipeMechanic,
 };
-use metatorio_runtime::settings::{SettingField as _, fields};
+use metatorio_factorio_project::settings::{SettingField as _, fields};
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, DispatchResult, DocumentUpdate, FactoryDocument, FactoryId,
+    HistoryAction, MechanicAction, MechanicId, MechanicListAction, ProductionEntry, ProjectAction,
+    ProjectDocument, ProjectId, RuntimeError, RuntimeState, ScopeAction, SettingAction,
+    TemperatureEdit,
+};
 use metatorio_runtime::*;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -445,7 +451,7 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
 // A preview requests effective settings once per page. A diagnostic field
 // may be expensive to copy even when the numerical model is unchanged.
 fn inspection_pages(rows: usize, pages: usize) -> Result<Value, RuntimeError> {
-    use metatorio_runtime::settings::{
+    use metatorio_factorio_project::settings::{
         Definition, InspectionRegistry, SettingField, SettingImpact,
     };
     struct Notes;
@@ -468,7 +474,7 @@ fn inspection_pages(rows: usize, pages: usize) -> Result<Value, RuntimeError> {
                 project: P,
                 target: None,
                 field: Notes::KEY.name().to_owned(),
-                action: metatorio_runtime::message::InspectionAction::Set {
+                action: metatorio_factorio_project::message::InspectionAction::Set {
                     json: json!("w".repeat(len)).to_string(),
                 },
             })?;

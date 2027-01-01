@@ -7,7 +7,7 @@ use metatorio_core::{
 };
 use metatorio_factorio_catalog::processes::ProcessCatalog;
 use metatorio_factorio_host::app::{CatalogLabels, CatalogStamp};
-use metatorio_runtime::{SelectionEdit, editor::ProcessSite};
+use metatorio_factorio_project::{SelectionEdit, editor::ProcessSite};
 
 mod filters;
 use filters::Filters;
@@ -143,7 +143,7 @@ impl Modes {
             return false;
         }
         let modes = Processes::active(store);
-        let mut search = metatorio_runtime::editor::ProcessSearch::words(
+        let mut search = metatorio_factorio_project::editor::ProcessSearch::words(
             modes,
             labels.map(|l| l.names.as_ref()),
             &self.search,

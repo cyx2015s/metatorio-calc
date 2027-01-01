@@ -9,13 +9,19 @@ use metatorio_data::{
     profile::{context_id, materialize},
     store::PrototypeStore,
 };
-use metatorio_runtime::SelectionEdit;
-#[cfg(feature = "highs")]
-use metatorio_runtime::analysis::{
-    AnalysisQuery, Budget, Indicator, LinearIndicator, LinearTerm, Measure,
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppMessage, FactoryId, HistoryAction, LpSolver, MechanicAction, MechanicId, MechanicKind,
+    MechanicListAction, NewMechanic, ProjectId, RecipeProductivity, RuntimeError, RuntimeState,
+    ScopeAction, SettingAction, settings, validate,
 };
 use metatorio_runtime::*;
 use serde_json::json;
+#[cfg(feature = "highs")]
+use {
+    metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
+    metatorio_runtime::analysis::AnalysisQuery,
+};
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
@@ -367,13 +373,13 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     let ordinary = vec![cap(None)];
     let located = vec![cap(Some(Location::space()))];
     rejected(rt.dispatch(factory(ScopeAction::SetBudgets(
-        metatorio_runtime::BudgetEdit {
+        metatorio_factorio_project::BudgetEdit {
             budgets: ordinary.clone(),
             expected: None,
         },
     ))));
     rejected(rt.dispatch(universe(ScopeAction::SetBudgets(
-        metatorio_runtime::BudgetEdit {
+        metatorio_factorio_project::BudgetEdit {
             budgets: located.clone(),
             expected: None,
         },

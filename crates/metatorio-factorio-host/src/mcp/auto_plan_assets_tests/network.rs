@@ -2,13 +2,11 @@
 use super::*;
 use crate::extensions::Extensions;
 use ecs_app::App;
+use metatorio_factorio_project::{MechanicId, RuntimeState};
 use metatorio_games::{Games, Preference, Provider};
-use metatorio_runtime::{
-    MechanicId, RuntimeState,
-    factorio::network::{
-        FactoryClusterAnchor, FactoryClusterMember, FactoryClusterReport, FactoryClusterZone,
-        Network, Solution,
-    },
+use metatorio_runtime::factorio::network::{
+    FactoryClusterAnchor, FactoryClusterMember, FactoryClusterReport, FactoryClusterZone, Network,
+    Solution,
 };
 
 fn setup() -> FactoryTools {
@@ -58,7 +56,7 @@ fn setup() -> FactoryTools {
             "type":"recipe","recipe":IdWithQuality::from(recipe),"machine":IdWithQuality::from("mill")
         }}})
     };
-    let doc = metatorio_runtime::AppDocument::from_projects(serde_json::from_value(json!([{
+    let doc = metatorio_factorio_project::AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"context_id":"test","scopes":[{"id":2,"strict_source":true,
             "overrides":[{"field":"recipe_productivity","value":[{"recipe":"plate","productivity":1.0}]}],
             "mechanics":[row(3,"plate"),row(4,"gear"),row(5,"cable")],

@@ -6,8 +6,9 @@ use super::{
     with_runtime,
 };
 use crate::activities::{Model, loaders::Loaders};
+use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, ScopeAction, SolveAction};
 use metatorio_runtime::{
-    AppMessage, EditGuard, FactoryId, FactorySnapshot, ProjectId, ScopeAction, SolveAction,
+    EditGuard, FactorySnapshot,
     analysis::exchange::{self, Port, Report},
 };
 use serde::Serialize;

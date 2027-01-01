@@ -8,9 +8,8 @@ use crate::{
 use egui::{Color32, FontId, Response, Sense, Ui, Vec2, pos2, text::LayoutJob};
 use metatorio_core::{Processes, Resource, dimensions::Dimensions};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    AppMessage, EditGuard, ExternalInputAction, InputVersion, ScopeAction, TargetAction,
-};
+use metatorio_factorio_project::{AppMessage, ExternalInputAction, ScopeAction, TargetAction};
+use metatorio_runtime::{EditGuard, InputVersion};
 
 pub(super) struct Quantity {
     label: String,
@@ -355,8 +354,8 @@ pub(super) fn entry(
 }
 
 fn row_icon(row: Row<'_>) -> Option<metatorio_games::AssetKey> {
+    use metatorio_factorio_project::editor::{Reference, form};
     use metatorio_games::AssetKey;
-    use metatorio_runtime::editor::{Reference, form};
     let fields = row.content;
     let primary = form(fields.kind)?.selectors.first()?;
     if let Some(reference) = primary.reference(fields) {

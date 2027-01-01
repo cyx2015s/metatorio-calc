@@ -1,10 +1,11 @@
 use super::{DualVar, ResourceId, import, install, near, reopen, select_providers};
 use metatorio_factorio_catalog::processes::{Location, Resource};
-use metatorio_games::{Games, Preference};
-use metatorio_runtime::{
-    AppMessage, Diagnostic, FactoryId, ProjectId, Runtime, ScopedSolution, SettingAction,
-    SettingValue, SolveStatus, factorio::Project, settings::fields::AllAccessible,
+use metatorio_factorio_project::{
+    AppMessage, Diagnostic, FactoryId, ProjectId, SettingAction, SettingValue,
+    settings::fields::AllAccessible,
 };
+use metatorio_games::{Games, Preference};
+use metatorio_runtime::{Runtime, ScopedSolution, SolveStatus, factorio::Project};
 use metatorio_solver::FailureReason;
 use serde_json::{Value, json};
 use std::path::Path;

@@ -2,9 +2,9 @@
 //! A comparison of the two planners alone would miss a shared enumeration bug.
 
 use super::*;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::MechanicKind;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::MechanicKind;
 
 #[test]
 fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {

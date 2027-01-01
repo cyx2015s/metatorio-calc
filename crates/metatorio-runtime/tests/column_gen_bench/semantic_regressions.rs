@@ -4,12 +4,12 @@
 use super::*;
 use metatorio_core::Location;
 use metatorio_core::Resource;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::ScopeAction;
-use metatorio_runtime::TargetExpression;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_project::ScopeAction;
+use metatorio_factorio_project::TargetExpression;
 
 use metatorio_runtime::SolveStatus;
 use serde_json::{Value, json};
@@ -316,8 +316,8 @@ fn small_net_return_is_not_hidden_by_the_gross_catalyst_flow() {
 
 #[test]
 fn signed_expression_and_zero_member_match_in_both_scopes() {
-    use metatorio_runtime::document::{TargetExpression, TargetTerm};
-    use metatorio_runtime::id::TargetTermId;
+    use metatorio_factorio_project::document::{TargetExpression, TargetTerm};
+    use metatorio_factorio_project::id::TargetTermId;
     // The upgraded steady-state column consumes 0.25 normal and produces
     // 0.25 rare. Thus (-2 normal + rare) = 3 needs four machines.
     // A zero coefficient leaves the grid closed. Only an explicit free
@@ -681,7 +681,7 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
 
 #[test]
 fn correcting_an_unavailable_quality_restores_the_seven_slot_mix() {
-    use metatorio_runtime::{AppMessage, TargetAction};
+    use metatorio_factorio_project::{AppMessage, TargetAction};
 
     column_generation_session(|| {
         let (doc, store) = six_modules(7);
@@ -742,7 +742,7 @@ fn check_transport(
     source: Option<(Resource, f64)>,
     expected: f64,
 ) {
-    use metatorio_runtime::document::TargetTerm;
+    use metatorio_factorio_project::document::TargetTerm;
     column_generation_session(|| {
         let store = if with_local_recipe {
             sample_store(
@@ -877,8 +877,8 @@ fn signed_weight_capacity_target_prices_unmentioned_cargo() {
 #[test]
 fn preserving_disabled_mechanic_excludes_it_from_pricing() {
     use metatorio_core::{LocalActivity, RecipeMechanic};
-    use metatorio_runtime::document::ProductionEntry;
-    use metatorio_runtime::id::MechanicId;
+    use metatorio_factorio_project::document::ProductionEntry;
+    use metatorio_factorio_project::id::MechanicId;
 
     column_generation_session(|| {
         let mut data = sample_data(json!({"type":"void"}), json!({"speed":1}), json!([]));

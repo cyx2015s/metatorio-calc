@@ -78,7 +78,7 @@ pub(super) fn cache_snapshot_accessibility(
 pub(super) async fn read_project_accessibility<R: Send + 'static>(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    target: Option<metatorio_runtime::FactoryId>,
+    target: Option<metatorio_factorio_project::FactoryId>,
     compute: impl FnOnce(&metatorio_runtime::ProjectSnapshot) -> R + Send + 'static,
 ) -> Result<R, String> {
     ensure_context_for_project_offlock(host, project).await?;
@@ -201,7 +201,7 @@ pub fn prototype_detail(
 pub async fn machine_review(
     state: &FactorioEditor,
     project: ProjectId,
-    target: metatorio_runtime::FactoryId,
+    target: metatorio_factorio_project::FactoryId,
 ) -> Result<metatorio_runtime::MachineReview, String> {
     ensure_context_for_project_offlock(state, project).await?;
     let snapshot = with_runtime(state, |r| {
@@ -219,7 +219,7 @@ pub async fn machine_review(
 pub async fn effective_quality_limit(
     host: &Arc<FactorioEditor>,
     expected: metatorio_runtime::EditGuard,
-    target: Option<metatorio_runtime::FactoryId>,
+    target: Option<metatorio_factorio_project::FactoryId>,
 ) -> Result<Option<String>, String> {
     let project = expected.project;
     let check = |r: &Runtime| -> Result<(), String> {
@@ -247,7 +247,7 @@ pub async fn effective_quality_limit(
 pub async fn accessibility(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    target: Option<metatorio_runtime::FactoryId>,
+    target: Option<metatorio_factorio_project::FactoryId>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
     read_project_accessibility(host, project, target, |snapshot| {
         let access = snapshot.resolve_accessibility();
@@ -271,8 +271,8 @@ pub async fn accessibility(
 pub async fn milestones_ordered(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    target: Option<metatorio_runtime::FactoryId>,
-) -> Result<Vec<metatorio_runtime::Milestone>, String> {
+    target: Option<metatorio_factorio_project::FactoryId>,
+) -> Result<Vec<metatorio_factorio_project::Milestone>, String> {
     ensure_context_for_project_offlock(host, project).await?;
     let task = with_runtime(host, |runtime| {
         runtime
@@ -290,7 +290,7 @@ pub async fn milestones_ordered(
 pub async fn productivity(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    target: Option<metatorio_runtime::FactoryId>,
+    target: Option<metatorio_factorio_project::FactoryId>,
 ) -> Result<metatorio_runtime::ProductivityView, String> {
     read_project_accessibility(host, project, target, metatorio_runtime::productivity_view).await
 }

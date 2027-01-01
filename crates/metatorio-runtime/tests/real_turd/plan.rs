@@ -5,10 +5,11 @@
 use super::*;
 use metatorio_core::Accessible;
 use metatorio_data::store::PrototypeGroup;
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
-    MechanicKind, Milestone, ProjectDocument, ProjectId, Runtime, SolveStatus, TargetId,
+    MechanicKind, Milestone, ProjectDocument, ProjectId, TargetId,
 };
+use metatorio_runtime::{Runtime, SolveStatus};
 
 fn near(actual: f64, expected: f64) {
     assert!(

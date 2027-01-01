@@ -11,9 +11,10 @@ mod fixture;
 use metatorio_core::{Location, ProcessKey, Resource};
 use metatorio_factorio_catalog::{processes::ProcessFilter, prototype::EditorTarget};
 use metatorio_factorio_host::app::{self, FactorioEditor};
-use metatorio_runtime::{
-    AppMessage, EditGuard, FactoryId, MechanicId, NewMechanic, ProjectId, validate::MechanicPicker,
+use metatorio_factorio_project::{
+    AppMessage, FactoryId, MechanicId, NewMechanic, ProjectId, validate::MechanicPicker,
 };
+use metatorio_runtime::EditGuard;
 use serde::Deserialize;
 use std::io::{self, BufRead, Write};
 
@@ -129,7 +130,7 @@ fn reply(value: impl serde::Serialize) -> Result<(), Box<dyn std::error::Error>>
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Scenario {
-    projects: Vec<metatorio_runtime::document::ProjectDocument>,
+    projects: Vec<metatorio_factorio_project::document::ProjectDocument>,
     prototypes: serde_json::Value,
     #[serde(default)]
     contexts: std::collections::BTreeMap<String, serde_json::Value>,

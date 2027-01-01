@@ -2,7 +2,7 @@
 use super::*;
 use metatorio_core::IdWithQuality;
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::SelectionEdit;
+use metatorio_factorio_project::SelectionEdit;
 use serde_json::{Value, json};
 
 const P: ProjectId = ProjectId(1);
@@ -668,7 +668,7 @@ fn route_editor_changes_the_actual_host_and_preserves_the_selected_item_grade() 
             AppMessage::edit(
                 P,
                 FactoryId(3),
-                metatorio_runtime::ScopeAction::SetMechanicLocation {
+                metatorio_factorio_project::ScopeAction::SetMechanicLocation {
                     mechanic: M,
                     location: Some(Location::planet("vulcanus")),
                 },

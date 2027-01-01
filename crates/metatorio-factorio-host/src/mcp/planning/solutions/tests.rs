@@ -1,10 +1,12 @@
 //! Compare the complete payload and page metadata with the old sequence
 //! (serialize everything, drain the prefix, truncate the suffix).
 use super::*;
+use metatorio_core::Resource;
 use metatorio_core::{DualVar, Location};
+use metatorio_factorio_project::{FactoryId, MechanicId, ProjectId, budget::BudgetUsage};
 use metatorio_runtime::{
-    FactoryId, MechanicId, MechanicSolution, ProjectId, ResourceBalance,
-    analysis::{BudgetUsage, Resource, SupplyUsage},
+    MechanicSolution, ResourceBalance,
+    analysis::SupplyUsage,
     solve::{BoundaryFlow, BoundaryRole, ResourceTransfer},
 };
 use metatorio_solver::FailureReason;

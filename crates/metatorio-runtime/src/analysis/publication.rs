@@ -1,7 +1,7 @@
 //! Bind an applicable frontier to the run which computed it.
 //! Serialized reports and plugin observations never supply rows or limits.
 use super::*;
-use crate::{BudgetEdit, DispatchResult};
+use metatorio_factorio_project::{BudgetEdit, DispatchResult};
 
 /// 一次分析的不可变输入和结果。宿主保管本对象，只把报告副本交给外部。
 /// 折点的约束、候选及目标由本次运行决定。

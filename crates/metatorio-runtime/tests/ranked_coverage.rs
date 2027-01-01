@@ -20,6 +20,10 @@ use metatorio_core::{
     RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::{
+    AppMessage, Diagnostic, ExternalInputId, FactoryId, MechanicId, MechanicKind, ProductionEntry,
+    ProjectDocument, SettingAction, TargetId, settings,
+};
 use metatorio_runtime::*;
 use metatorio_solver::FailureReason;
 use order::{F, P, U};

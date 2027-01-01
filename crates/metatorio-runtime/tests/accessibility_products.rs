@@ -1,5 +1,6 @@
 use metatorio_core::Accessible;
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::{AppMessage, ApplicationAction, HistoryAction, SettingAction};
 use metatorio_runtime::*;
 use serde_json::json;
 

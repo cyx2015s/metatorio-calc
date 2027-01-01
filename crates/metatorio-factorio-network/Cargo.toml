@@ -18,6 +18,7 @@ metatorio-core = { path = "../metatorio-core" }
 metatorio-network = { path = "../metatorio-network" }
 
 [dev-dependencies]
+metatorio-factorio-project.workspace = true
 metatorio-factorio-catalog.workspace = true
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-solver = { path = "../metatorio-solver", default-features = false }

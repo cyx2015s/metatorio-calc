@@ -2,9 +2,9 @@ use super::*;
 use metatorio_core::{
     Flow, ItemFuelMechanic, Location, Temperature, expand::expand_one, mechanic::MechanicComponents,
 };
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, TemperatureEdit};
 use metatorio_games::{Games, Preference, Provider};
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::{AppMessage, FactoryId, ProjectId, TemperatureEdit};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -376,7 +376,7 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
             visit_for_flow(
                 store,
                 flow,
-                &mut |row: metatorio_runtime::suggestion::Suggestion| {
+                &mut |row: metatorio_factorio_project::editor::Suggestion| {
                     if row.name == "coal" {
                         emit.push(row);
                     }

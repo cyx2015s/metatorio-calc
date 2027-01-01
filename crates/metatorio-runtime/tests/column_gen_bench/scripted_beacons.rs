@@ -2,14 +2,12 @@ use super::*;
 use metatorio_core::Resource;
 use metatorio_core::{AccessibilityOptions, compute_accessibility};
 use metatorio_data::profile;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::{
-    MechanicKind, auto_plan::best_modules, settings::fields::EnumerateBeacons,
-    solve::factory_candidates,
-};
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_project::{MechanicKind, settings::fields::EnumerateBeacons};
+use metatorio_runtime::{auto_plan::best_modules, solve::factory_candidates};
 use serde_json::json;
 
 #[test]
@@ -305,7 +303,8 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
 #[test]
 fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
     use metatorio_core::Accessible;
-    use metatorio_runtime::{Milestone, SolveStatus, analysis::AnalysisResult};
+    use metatorio_factorio_project::Milestone;
+    use metatorio_runtime::{SolveStatus, analysis::AnalysisResult};
 
     column_generation_session(|| {
         let (p, f, u) = (ProjectId(1), FactoryId(2), FactoryId(3));

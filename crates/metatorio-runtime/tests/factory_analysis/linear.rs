@@ -223,7 +223,7 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
             rt.dispatch(AppMessage::edit(
                 PROJECT,
                 UNIVERSE,
-                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+                ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                     expected: None,
                     budgets: vec![bound(metric.clone(), 7.5)],
                 }),
@@ -275,7 +275,7 @@ fn located_terms_are_validated_and_used_in_universe_planning() {
         AppMessage::edit(
             PROJECT,
             UNIVERSE,
-            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                 expected: None,
                 budgets: vec![bound(d, 7.5)],
             }),
@@ -403,7 +403,7 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
             rt.dispatch(AppMessage::edit(
                 PROJECT,
                 FACTORY,
-                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+                ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                     expected: None,
                     budgets: vec![budget],
                 })
@@ -429,7 +429,7 @@ fn unknown_fields_versions_and_conflicting_definitions_cannot_change_history() {
         rt.dispatch(AppMessage::edit(
             PROJECT,
             FACTORY,
-            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                 expected: None,
                 budgets: vec![original, b],
             })
@@ -476,7 +476,7 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
     rt.dispatch(AppMessage::edit(
         PROJECT,
         UNIVERSE,
-        ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+        ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
             expected: None,
             budgets: vec![b.clone()],
         }),
@@ -492,7 +492,7 @@ fn offline_import_and_conflicting_editor_commits_are_atomic() {
         AppMessage::edit(
             PROJECT,
             FACTORY,
-            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit { expected, budgets }),
+            ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit { expected, budgets }),
         )
     };
     rt.dispatch(commit(Some(vec![]), vec![b.clone()])).unwrap();
@@ -554,7 +554,7 @@ fn unknown_filters_and_unrepresentable_coefficients_do_not_become_free() {
             rt.dispatch(AppMessage::edit(
                 PROJECT,
                 FACTORY,
-                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+                ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                     expected: None,
                     budgets: vec![bound(d, 0.)],
                 })
@@ -731,7 +731,7 @@ fn repaired_aliases_have_the_same_solver_and_price_owners_on_both_entry_paths() 
     rt.dispatch(AppMessage::edit(
         PROJECT,
         UNIVERSE,
-        ScopeAction::MechanicList(metatorio_runtime::MechanicListAction::SetEnabled {
+        ScopeAction::MechanicList(metatorio_factorio_project::MechanicListAction::SetEnabled {
             mechanic: MechanicId(0),
             enabled: false,
         }),

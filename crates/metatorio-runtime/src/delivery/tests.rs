@@ -1,9 +1,10 @@
 //! Physical replay checks the LP-to-game conversion independently of the
 //! publication guard. A bad decoded row can never be injected by a client.
 use super::*;
-use crate::{MechanicId, MechanicSolution, solve::FuelDraw};
+use crate::{MechanicSolution, solve::FuelDraw};
 use metatorio_core::{DualVar, LocalActivity, Location, PlanColumn, Resource};
 use metatorio_factorio_output::{BoundaryPort, ResourceTransfer, Settlement};
+use metatorio_factorio_project::MechanicId;
 
 fn row(id: u64) -> MechanicSolution {
     MechanicSolution {
@@ -88,7 +89,8 @@ fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_s
 
 #[test]
 fn an_idle_draft_is_not_a_source_and_a_load_cannot_change_sites() {
-    use crate::{AppMessage, FactoryId, MechanicKind, NewMechanic, ProjectId, Runtime};
+    use crate::Runtime;
+    use metatorio_factorio_project::{AppMessage, FactoryId, MechanicKind, NewMechanic, ProjectId};
     use serde_json::json;
     let mut rt = Runtime::new();
     rt.import_document_value(

@@ -1,12 +1,12 @@
 use metatorio_core::*;
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     FactoryId, MechanicKind, ProjectId,
     message::{AppMessage, SettingAction},
     settings::fields::{self, ReactorNeighbours},
-    solve::Runtime,
     state::read::ReadScope,
 };
+use metatorio_runtime::solve::Runtime;
 #[cfg(feature = "highs")]
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_all},
@@ -27,10 +27,15 @@ fn legacy_import_keeps_explicit_neighbours_and_inherits_when_missing() {
             {"reactor":["n",0],"neighbours":5}
         ]
     }]}]});
-    let migrated =
-        metatorio_runtime::migrate::migrate_old_project(&old, None, &["normal".into()], None)
-            .unwrap();
-    let doc: metatorio_runtime::document::AppDocument = serde_json::from_value(migrated).unwrap();
+    let migrated = metatorio_factorio_project::migrate::migrate_old_project(
+        &old,
+        None,
+        &["normal".into()],
+        None,
+    )
+    .unwrap();
+    let doc: metatorio_factorio_project::document::AppDocument =
+        serde_json::from_value(migrated).unwrap();
     let entries = &doc.projects[0].factories().next().unwrap().mechanics;
     for (entry, expected) in entries.iter().zip([None, Some(0), Some(5)]) {
         let reactor = entry.mechanic.components();
@@ -69,7 +74,7 @@ fn add_site_table(rt: &mut Runtime, project: ProjectId) -> FactoryId {
     let target = rt
         .dispatch(AppMessage::Project {
             project,
-            action: metatorio_runtime::ProjectAction::AddFactory {
+            action: metatorio_factorio_project::ProjectAction::AddFactory {
                 name: "Fusion".into(),
             },
         })
@@ -80,7 +85,7 @@ fn add_site_table(rt: &mut Runtime, project: ProjectId) -> FactoryId {
     rt.dispatch(AppMessage::edit(
         project,
         target,
-        metatorio_runtime::ScopeAction::SetDiscoverSites(true),
+        metatorio_factorio_project::ScopeAction::SetDiscoverSites(true),
     ))
     .unwrap();
     target
@@ -162,7 +167,8 @@ fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
         5
     );
     let wire = serde_json::to_string(&rt.state().read_snapshot().export_document()).unwrap();
-    let restored: metatorio_runtime::document::AppDocument = serde_json::from_str(&wire).unwrap();
+    let restored: metatorio_factorio_project::document::AppDocument =
+        serde_json::from_str(&wire).unwrap();
     assert_eq!(restored.projects[0].settings.reactor_neighbours["n"], 1);
     send(
         &mut rt,
@@ -245,7 +251,8 @@ fn fusion_order(
     scope: FactoryId,
     location: Option<Location>,
 ) {
-    use metatorio_runtime::{ExternalInputAction, ScopeAction, TargetAction, analysis::Resource};
+    use metatorio_core::Resource;
+    use metatorio_factorio_project::{ExternalInputAction, ScopeAction, TargetAction};
     let mut edit = |action| {
         rt.dispatch(AppMessage::edit(project, scope, action))
             .unwrap()

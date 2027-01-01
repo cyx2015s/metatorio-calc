@@ -1,11 +1,12 @@
 //! Optional first-use analysis of a *realized* Factorio point. No recipe
 //! lookups and no candidate enumeration. A transfer is an activity too.
+use metatorio_core::Resource;
 use metatorio_core::{AIndexMap, dual_var::role as port};
 use metatorio_factorio_output::{FlowChannel, Port, Settlement, SolvedActivity, flow::FlowView};
+use metatorio_factorio_project::MechanicId;
 use metatorio_games::{Capability, Empty, Operation, Provider, ReportView, Selected, Service};
 use metatorio_runtime::{
-    MechanicId, SolveStatus,
-    analysis::Resource,
+    SolveStatus,
     factorio::{Project, labels},
 };
 use serde::Serialize;

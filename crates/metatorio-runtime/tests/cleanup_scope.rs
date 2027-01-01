@@ -8,7 +8,8 @@
 ))]
 
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{CleanupAction, FactoryId, MechanicId, ProjectId, Runtime};
+use metatorio_factorio_project::{CleanupAction, FactoryId, MechanicId, ProjectId};
+use metatorio_runtime::Runtime;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);

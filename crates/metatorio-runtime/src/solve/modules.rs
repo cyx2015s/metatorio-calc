@@ -2,7 +2,7 @@
 //! Capture immutable inputs before a worker starts. Only the final assignment
 //! may hold the editor lock, and only while its dependencies still match.
 use super::*;
-use crate::{Diagnostic, FactoryId, SettingAction};
+use metatorio_factorio_project::{Diagnostic, FactoryId, SettingAction};
 
 pub struct BestModulesTask {
     inputs: SettingsTask,
@@ -34,7 +34,10 @@ impl Runtime {
         Some(
             self.capture_best_modules(*project, *target, quality.clone())
                 .and_then(|task| {
-                    crate::validate::validate_message(task.inputs.store(), message)?;
+                    metatorio_factorio_project::validate::validate_message(
+                        task.inputs.store(),
+                        message,
+                    )?;
                     Ok(task)
                 }),
         )
@@ -98,7 +101,7 @@ impl PreparedBestModules {
         let store = &self.inputs.store;
         runtime
             .state
-            .assign_prepared::<crate::settings::fields::EnumerateModules>(
+            .assign_prepared::<metatorio_factorio_project::settings::fields::EnumerateModules>(
                 project,
                 self.target,
                 self.modules.clone(),

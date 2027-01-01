@@ -8,6 +8,9 @@ mod order;
 mod planner;
 
 use metatorio_core::{Accessible, DualVar};
+use metatorio_factorio_project::{
+    AppMessage, ExternalInputId, LpSolver, Milestone, SettingAction, TargetId,
+};
 use metatorio_runtime::*;
 use order::{F, P, U};
 use planner::PlanMode;

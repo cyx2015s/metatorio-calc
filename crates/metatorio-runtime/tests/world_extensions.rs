@@ -1,9 +1,14 @@
 //! A third party needs no serde, IPC type, registration list or built-in
 //! message variant to participate in the session's transaction history.
-use metatorio_runtime::{
-    state::{Entity, EntityMap, SessionComponent},
-    *,
+use metatorio_factorio_project::state::{Entity, EntityMap, SessionComponent};
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ApplicationAction, CleanupAction, DispatchResult, ExpressionTerm,
+    ExternalInputAction, FactoryEnvironment, FactoryId, FactorySettings, HistoryAction, MechanicId,
+    MechanicKind, MechanicListAction, NewMechanic, ProjectAction, ProjectId, RuntimeError,
+    RuntimeState, ScopeAction, SettingAction, SolveAction, TargetAction, TargetExpressionAction,
+    TargetExpressionId, TargetId, TargetTermId, TimeScale, state,
 };
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -268,7 +273,7 @@ fn a_successful_batch_with_no_net_change_keeps_the_branch_and_the_original_frame
     assert!(s.redo().unwrap().changed);
     assert!(
         !s.world()
-            .get::<metatorio_runtime::state::Enabled>(m)
+            .get::<metatorio_factorio_project::state::Enabled>(m)
             .unwrap()
             .0
     );

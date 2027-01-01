@@ -1,6 +1,6 @@
 use crate::HostState;
 use metatorio_factorio_host::app;
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     id::{MechanicId, ProjectId},
     message::AppMessage,
     state::DispatchResult,
@@ -11,7 +11,7 @@ use metatorio_runtime::{
 pub(crate) async fn natural_sources(
     host: HostState<'_>,
     request: app::PreviewRequest,
-) -> Result<Vec<metatorio_runtime::flow::Resource>, String> {
+) -> Result<Vec<metatorio_core::resource::Resource>, String> {
     app::natural_sources(&host, request).await
 }
 
@@ -30,7 +30,7 @@ pub(crate) async fn mechanic_preview_batch(
 pub(crate) async fn preview_template(
     host: HostState<'_>,
     request: app::PreviewRequest,
-    template: metatorio_runtime::NewMechanic,
+    template: metatorio_factorio_project::NewMechanic,
     location: Option<metatorio_core::Location>,
 ) -> Result<app::ProductionPreview, String> {
     app::preview_template(&host, request, template, location).await
@@ -51,9 +51,12 @@ pub(crate) async fn process_preview(
 #[specta::specta]
 pub(crate) async fn preview_local_edit(
     host: HostState<'_>,
-    message: metatorio_runtime::AppMessage,
+    message: metatorio_factorio_project::AppMessage,
     expected: metatorio_runtime::EditGuard,
-) -> Result<metatorio_runtime::state::read::LocalEditPreview, metatorio_runtime::Diagnostic> {
+) -> Result<
+    metatorio_factorio_project::state::read::LocalEditPreview,
+    metatorio_factorio_project::Diagnostic,
+> {
     app::preview_local_edit(&host, message, expected).await
 }
 
@@ -63,8 +66,8 @@ pub(crate) async fn mechanic_options(
     host: HostState<'_>,
     request: app::PreviewRequest,
     mechanic: app::PickerTarget,
-    field: metatorio_runtime::validate::MechanicPicker,
-) -> Result<Option<metatorio_runtime::validate::MechanicOptions>, String> {
+    field: metatorio_factorio_project::validate::MechanicPicker,
+) -> Result<Option<metatorio_factorio_project::validate::MechanicOptions>, String> {
     app::mechanic_options(&host, request, mechanic, field).await
 }
 
@@ -75,7 +78,7 @@ pub(crate) async fn dispatch(
     message: AppMessage,
     expected: Option<app::DispatchGuard>,
     run_id: Option<String>,
-) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
     app::dispatch_desktop(&host, expected, message, run_id.as_deref()).await
 }
 
@@ -93,7 +96,7 @@ pub(crate) async fn sync_document(
 pub(crate) async fn effective_quality_limit(
     host: HostState<'_>,
     expected: metatorio_runtime::EditGuard,
-    target: Option<metatorio_runtime::FactoryId>,
+    target: Option<metatorio_factorio_project::FactoryId>,
 ) -> Result<Option<String>, String> {
     app::effective_quality_limit(&host, expected, target).await
 }
@@ -103,7 +106,7 @@ pub(crate) async fn effective_quality_limit(
 pub(crate) async fn machine_review(
     host: HostState<'_>,
     project: ProjectId,
-    target: metatorio_runtime::FactoryId,
+    target: metatorio_factorio_project::FactoryId,
 ) -> Result<metatorio_runtime::MachineReview, String> {
     app::machine_review(&host, project, target).await
 }
@@ -113,7 +116,7 @@ pub(crate) async fn machine_review(
 pub(crate) async fn accessibility(
     host: HostState<'_>,
     project: ProjectId,
-    target: Option<metatorio_runtime::FactoryId>,
+    target: Option<metatorio_factorio_project::FactoryId>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
     app::accessibility(&host, project, target).await
 }
@@ -123,8 +126,8 @@ pub(crate) async fn accessibility(
 pub(crate) async fn milestones_ordered(
     host: HostState<'_>,
     project: ProjectId,
-    target: Option<metatorio_runtime::FactoryId>,
-) -> Result<Vec<metatorio_runtime::Milestone>, String> {
+    target: Option<metatorio_factorio_project::FactoryId>,
+) -> Result<Vec<metatorio_factorio_project::Milestone>, String> {
     app::milestones_ordered(&host, project, target).await
 }
 
@@ -133,7 +136,7 @@ pub(crate) async fn milestones_ordered(
 pub(crate) async fn productivity(
     host: HostState<'_>,
     project: ProjectId,
-    target: Option<metatorio_runtime::FactoryId>,
+    target: Option<metatorio_factorio_project::FactoryId>,
 ) -> Result<metatorio_runtime::ProductivityView, String> {
     app::productivity(&host, project, target).await
 }

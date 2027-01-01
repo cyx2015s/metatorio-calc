@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_runtime::message::{ApplicationAction, HistoryAction, ProjectAction};
+use metatorio_factorio_project::message::{ApplicationAction, HistoryAction, ProjectAction};
 use serde_json::json;
 
 fn open(dir: &Path) -> Arc<FactorioEditor> {

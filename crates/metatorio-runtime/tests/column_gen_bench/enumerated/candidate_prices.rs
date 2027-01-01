@@ -1,9 +1,9 @@
 //! Price the complete candidate LP once. Compare directly with the original
 //! eager report, not with quotes made at the customer's installed factory.
 use super::*;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_core::PlanColumn;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::ProductionEntry;
 use metatorio_runtime::{
     FactorySnapshot,
     analysis::{PriceReport, RecipeStatus},

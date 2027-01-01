@@ -5,6 +5,7 @@ use crate::{
     solution::{ResultView, number},
 };
 use egui::{Align, Button, Color32, Context, Layout, RichText, ScrollArea, TextEdit, Ui};
+use metatorio_factorio_project::{AppMessage, Diagnostic, HistoryFocus, MechanicId, ProjectId};
 use metatorio_runtime::{solve::WorkspaceId, *};
 use std::ops::Range;
 

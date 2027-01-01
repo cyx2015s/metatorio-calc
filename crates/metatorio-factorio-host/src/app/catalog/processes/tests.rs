@@ -3,11 +3,12 @@ use metatorio_core::{LaunchChoice, Location, Resource, Temperature};
 use metatorio_factorio_catalog::processes::{
     Declaration, Facet, Manifest, Place, Process, compiled_provider,
 };
-use metatorio_games::{Games, Provider};
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     MechanicAction as Edit, MechanicKind as Kind, NewMechanic, SelectionEdit as Select,
-    TemperatureEdit, suggestion::Recommendations,
+    TemperatureEdit,
 };
+use metatorio_games::{Games, Provider};
+use metatorio_runtime::suggestion::Recommendations;
 use serde_json::json;
 
 fn modes(name: &str) -> Vec<Declaration> {

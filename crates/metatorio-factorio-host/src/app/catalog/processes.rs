@@ -6,7 +6,7 @@ use metatorio_core::{
 };
 use metatorio_factorio_catalog::processes::ProcessFilter;
 use metatorio_factorio_catalog::processes::{CatalogValue, ProcessCatalog};
-use metatorio_runtime::editor::ProcessSearch;
+use metatorio_factorio_project::editor::ProcessSearch;
 
 mod suggestions;
 pub use suggestions::*;

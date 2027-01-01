@@ -6,8 +6,8 @@ use super::*;
 pub(crate) async fn prepare_edit_context(
     state: &FactorioEditor,
     message: &AppMessage,
-) -> Result<(), metatorio_runtime::Diagnostic> {
-    use metatorio_runtime::ProjectAction;
+) -> Result<(), metatorio_factorio_project::Diagnostic> {
+    use metatorio_factorio_project::ProjectAction;
     if let AppMessage::Project {
         action: ProjectAction::SetContext { context },
         ..
@@ -17,7 +17,7 @@ pub(crate) async fn prepare_edit_context(
             ensure_context_loaded_offlock(state, id)
                 .await
                 .map_err(|reason| {
-                    metatorio_runtime::Diagnostic::new("context-unavailable", reason)
+                    metatorio_factorio_project::Diagnostic::new("context-unavailable", reason)
                 })?;
         }
     } else if !matches!(message, AppMessage::Application(_))
@@ -40,7 +40,7 @@ impl PendingEdit {
     pub(crate) async fn finish(
         self,
         state: &FactorioEditor,
-    ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+    ) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
         let task = match self {
             Self::Complete(result) => return Ok(result),
             Self::BestModules(task) => task,
@@ -60,14 +60,14 @@ pub(crate) fn commit_edit(
     runtime: &mut Runtime,
     expected: Option<&metatorio_runtime::EditGuard>,
     message: AppMessage,
-) -> Result<PendingEdit, metatorio_runtime::Diagnostic> {
+) -> Result<PendingEdit, metatorio_factorio_project::Diagnostic> {
     if let AppMessage::Project {
-        action: metatorio_runtime::ProjectAction::SetContext { context: Some(id) },
+        action: metatorio_factorio_project::ProjectAction::SetContext { context: Some(id) },
         ..
     } = &message
         && runtime.context_store_by_id(id).is_none()
     {
-        return Err(metatorio_runtime::RuntimeError::ContextNotFound(id.clone()).into());
+        return Err(metatorio_factorio_project::RuntimeError::ContextNotFound(id.clone()).into());
     }
     if let Some(task) = runtime.best_modules_task(&message) {
         if let Some(guard) = expected {
@@ -85,7 +85,7 @@ pub(crate) fn commit_edit(
 pub async fn dispatch(
     host: &Arc<FactorioEditor>,
     message: AppMessage,
-) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
     dispatch_at(host, None, message).await
 }
 
@@ -115,13 +115,16 @@ pub(crate) fn commit_dispatch(
     runtime: &mut Runtime,
     expected: Option<DispatchGuard>,
     message: AppMessage,
-) -> Result<(PendingEdit, Option<metatorio_runtime::EditGuard>), metatorio_runtime::Diagnostic> {
+) -> Result<
+    (PendingEdit, Option<metatorio_runtime::EditGuard>),
+    metatorio_factorio_project::Diagnostic,
+> {
     let edit = match expected {
         None => None,
         Some(DispatchGuard::Project(guard)) => Some(guard),
         Some(DispatchGuard::History(base)) => {
             if !matches!(message, AppMessage::History { .. }) {
-                return Err(metatorio_runtime::Diagnostic::new(
+                return Err(metatorio_factorio_project::Diagnostic::new(
                     "stale-edit",
                     "工作区历史版本仅用于撤销或重做",
                 ));
@@ -138,11 +141,11 @@ pub async fn dispatch_desktop(
     expected: Option<DispatchGuard>,
     message: AppMessage,
     run_id: Option<&str>,
-) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
     if matches!(message, AppMessage::History { .. })
         != matches!(expected, Some(DispatchGuard::History(_)))
     {
-        return Err(metatorio_runtime::Diagnostic::new(
+        return Err(metatorio_factorio_project::Diagnostic::new(
             "stale-edit",
             "请仅在撤销或重做时提供当前工作区的历史版本",
         ));
@@ -159,7 +162,7 @@ pub async fn dispatch_desktop(
             }
         )
     {
-        return Err(metatorio_runtime::Diagnostic::new(
+        return Err(metatorio_factorio_project::Diagnostic::new(
             "stale-edit",
             "请从已同步的项目提交编辑",
         ));
@@ -174,7 +177,7 @@ pub async fn dispatch_desktop(
                 ..
             }
         ) {
-            return Err(metatorio_runtime::Diagnostic::new(
+            return Err(metatorio_factorio_project::Diagnostic::new(
                 "invalid-request",
                 "仅自动规划接受取消任务标识",
             ));
@@ -197,7 +200,7 @@ pub async fn dispatch_edit(
     host: &Arc<FactorioEditor>,
     expected: Option<metatorio_runtime::EditGuard>,
     message: AppMessage,
-) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
     dispatch_guarded(host, expected.map(DispatchGuard::Project), message, None).await
 }
 
@@ -206,7 +209,7 @@ pub(super) async fn dispatch_guarded(
     expected: Option<DispatchGuard>,
     message: AppMessage,
     planning: Option<&CancellationToken>,
-) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
     let Some(expected) = expected else {
         return dispatch(host, message).await;
     };
@@ -229,13 +232,13 @@ pub async fn dispatch_at(
     host: &Arc<FactorioEditor>,
     expected: Option<metatorio_runtime::InputVersion>,
     message: AppMessage,
-) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
     prepare_edit_context(host, &message).await?;
     let outcome = {
         let state = host;
         let mut runtime = state.runtime.lock()?;
         if expected.is_some_and(|version| runtime.input_version() != version) {
-            return Err(metatorio_runtime::Diagnostic::new(
+            return Err(metatorio_factorio_project::Diagnostic::new(
                 "stale-document",
                 "编辑期间工程或游戏数据已更改，请核对最新内容后重试",
             ));
@@ -251,7 +254,7 @@ pub(super) async fn finish_dispatch(
     mut outcome: DispatchResult,
     expected: Option<&metatorio_runtime::EditGuard>,
     planning: Option<&CancellationToken>,
-) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+) -> Result<DispatchResult, metatorio_factorio_project::Diagnostic> {
     let CommandOutcome {
         effect,
         errors,

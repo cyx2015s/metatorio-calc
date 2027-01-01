@@ -1,7 +1,8 @@
 //! Opt-in fixture bridge: load a saved project inside test code, expand/solve it
 //! with real prototypes, then let the browser test render that exact topology.
 use metatorio_data::dump;
-use metatorio_runtime::{AppMessage, LpSolver, Runtime, SettingAction, settings::fields};
+use metatorio_factorio_project::{AppMessage, LpSolver, SettingAction, settings::fields};
+use metatorio_runtime::Runtime;
 use serde_json::json;
 
 #[path = "../../../tests/support/factorio.rs"]
@@ -49,7 +50,7 @@ fn prepare(override_for_soplex: bool) {
     if override_for_soplex {
         for project in runtime.state().read_snapshot().project_rows() {
             let mut costs = *project
-                .setting::<metatorio_runtime::settings::fields::OrbitalTransportCosts>()
+                .setting::<metatorio_factorio_project::settings::fields::OrbitalTransportCosts>()
                 .unwrap();
             costs.orbital_drop_spoil_penalty = 216000.0;
             for action in [

@@ -20,8 +20,14 @@ mod rocket;
 
 use metatorio_core::DualVar;
 use metatorio_core::dual_var::role as port;
+use metatorio_core::resource::Resource;
 use metatorio_factorio_output::FlowChannel;
-use metatorio_runtime::{flow::Resource, solve::BoundaryRole, *};
+use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_project::{
+    FlowTarget, LpSolver, RuntimeError, TargetExpression, TargetExpressionId, TargetId, TargetTerm,
+    TargetTermId,
+};
+use metatorio_runtime::{solve::BoundaryRole, *};
 use metatorio_solver::FailureReason;
 use rocket::*;
 use serde_json::{Value, json};
@@ -318,7 +324,7 @@ fn delayed_silo_loadouts_and_freight_agree_with_full_physics_and_replay() {
 #[test]
 fn a_manifest_can_be_required_by_two_quotas_without_any_item_order() {
     use metatorio_core::{Location, process::orbital_export};
-    use metatorio_runtime::{analysis::*, solve::PlanMethod};
+    use metatorio_runtime::solve::PlanMethod;
     use planner::PlanMode;
 
     let quota = |name: &str, measure, value| Budget {

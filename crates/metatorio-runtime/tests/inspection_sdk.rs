@@ -1,12 +1,10 @@
 //! An independent host needs only the runtime inspection API and ecs-app.
 //! These reports do not require a solver, game installation or catalog.
 use ecs_app::{App, order::Node};
-use metatorio_runtime::{
-    FactoryId,
-    analysis::{
-        AnalysisReport, AnalysisResult, FrontierReport, PlanPoint,
-        inspection::{Findings, Inspector, Inspectors, NamedInspector, PointViewV1},
-    },
+use metatorio_factorio_project::FactoryId;
+use metatorio_runtime::analysis::{
+    AnalysisReport, AnalysisResult, FrontierReport, PlanPoint,
+    inspection::{Findings, Inspector, Inspectors, NamedInspector, PointViewV1},
 };
 use metatorio_tasks::CancellationToken;
 

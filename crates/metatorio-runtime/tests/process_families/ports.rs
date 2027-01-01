@@ -2,7 +2,7 @@
 //! before it crosses belongs to the inlet circuit, including recovered heat.
 use super::*;
 use metatorio_core::Accessible;
-use metatorio_runtime::analysis::{Budget, Indicator};
+use metatorio_factorio_project::budget::{Budget, Indicator};
 use processes::{Declaration, DimensionValue, Dimensions, Inventory, Manifest, ResourceId};
 
 const RELEASED: f64 = (500. - 165.) * 200.;

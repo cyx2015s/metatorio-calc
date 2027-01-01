@@ -118,15 +118,15 @@ impl Default for Source<'_> {
 
 pub(crate) fn selected(
     snapshot: &crate::ProjectSnapshot,
-) -> Result<Providers<'_>, crate::RuntimeError> {
+) -> Result<Providers<'_>, metatorio_factorio_project::RuntimeError> {
     let games = &snapshot.games;
     let generator = games
         .select::<Candidates>(None)
-        .map_err(crate::RuntimeError::InvalidValue)?
+        .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?
         .provider;
     let variants = games
         .contributors::<Variants>()
-        .map_err(crate::RuntimeError::InvalidValue)?
+        .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?
         .into_iter()
         .map(|s| (s.id(), s.provider))
         .collect();

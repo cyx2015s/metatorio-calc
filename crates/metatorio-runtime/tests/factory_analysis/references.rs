@@ -144,7 +144,7 @@ fn a_known_unused_quality_is_zero_but_a_typo_never_is() {
             rt.dispatch(AppMessage::edit(
                 PROJECT,
                 FACTORY,
-                ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+                ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                     expected: None,
                     budgets: vec![invalid],
                 }),

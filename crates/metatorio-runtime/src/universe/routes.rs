@@ -2,7 +2,6 @@
 //! Only full enumeration or an admitted quote constructs an activity.
 //! Negative evidence is specific to a program, both sites and one parcel.
 use crate::{
-    document::OrbitalTransportCosts,
     solve::rockets::{Debit, Lifts},
     universe::UniverseInputs,
 };
@@ -14,6 +13,7 @@ use metatorio_core::{
     process::ItemRoute,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_factorio_project::document::OrbitalTransportCosts;
 use metatorio_solver::{AIndexMap, AIndexSet};
 use std::collections::HashSet;
 use std::sync::Arc;

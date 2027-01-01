@@ -3,7 +3,13 @@ use metatorio_core::{Accessibility, BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_core::{AccessibilityOptions, Accessible, Context, GameState, LocalActivity};
 use metatorio_data::store::PrototypeStore;
 #[cfg(feature = "highs")]
-use metatorio_runtime::SelectionEdit;
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ApplicationAction, AutoBeaconPlan, ExternalInputId,
+    FactoryContextAction, FactoryId, HistoryAction, LpSolver, MechanicAction, MechanicId,
+    MechanicKind, Milestone, PlanningAction, ProjectAction, ProjectDocument, ProjectId,
+    ProjectSettings, ScopeAction, SettingAction, TargetAction, TargetId, editor, settings,
+};
 
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_all},
@@ -702,7 +708,7 @@ fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetic
 
     for location in [Location::space(), Location::planet("airless")] {
         let item = IdWithQuality::new("gear", "normal");
-        use metatorio_runtime::state::read::ReadRow;
+        use metatorio_factorio_project::state::read::ReadRow;
         let device = LocalActivity::tile_dispose(TileDisposeMechanic {
             tile: "empty-space".into(),
             item: item.clone(),

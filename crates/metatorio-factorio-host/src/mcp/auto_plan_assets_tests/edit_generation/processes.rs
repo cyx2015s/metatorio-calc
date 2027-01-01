@@ -77,7 +77,7 @@ fn workshop() -> FactoryTools {
         rt.set_active_context(Some("shop".into()));
         let draft = json!({"type":"process","machine":IdWithQuality::default(),
             "process":metatorio_core::ProcessKey::default()});
-        let doc = metatorio_runtime::AppDocument::from_projects(
+        let doc = metatorio_factorio_project::AppDocument::from_projects(
             serde_json::from_value(json!([{"id":1,"context_id":"shop",
                 "scopes":[{"id":2,"mechanics":[{"id":3,"enabled":false,"mechanic":{"activity":draft}}]},
                 {"discover_sites":true,"id":6,"mechanics":[{"id":7,"enabled":false,
@@ -133,7 +133,7 @@ async fn template_discovery_is_paged_static_and_exclusive() {
             .get("forms")
             .is_none()
     );
-    let forms = metatorio_runtime::editor::forms();
+    let forms = metatorio_factorio_project::editor::forms();
     for i in 0..=forms.len() {
         let part = payload(
             read(json!({"forms":true,"offset":i,"limit":1}))
@@ -354,7 +354,7 @@ async fn discover_and_select_whole_operating_points_without_recommendations() {
         assert!(set("late").await.is_err());
     }
     let rt = mcp.host.runtime.lock().unwrap();
-    for scope in [FactoryId(2), metatorio_runtime::FactoryId(6)] {
+    for scope in [FactoryId(2), metatorio_factorio_project::FactoryId(6)] {
         let row = rt
             .state()
             .read_scope(ProjectId(1), scope)

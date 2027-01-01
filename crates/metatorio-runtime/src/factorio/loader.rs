@@ -2,9 +2,9 @@
 //! host passes before ordering them, and bind the settings before importing
 //! the first project. A loader never accepts a caller-supplied context ID.
 use super::{Project, Selection};
-use crate::{ProjectImport, settings::InspectionRegistry};
 use ecs_app::Slots;
 use metatorio_factorio_catalog::CatalogPasses;
+use metatorio_factorio_project::{ProjectImport, settings::InspectionRegistry};
 use metatorio_games::Games;
 
 pub struct ProjectLoader {

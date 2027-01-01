@@ -28,10 +28,17 @@ use metatorio_core::{
 };
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_factorio_catalog::processes::{self, Mechanism};
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, BudgetEdit, Diagnostic, ExternalInput, ExternalInputAction,
+    ExternalInputId, FactoryDocument, FactorySettings, FlowTarget, MechanicAction, MechanicEntry,
+    MechanicId, MechanicKind, MechanicListAction, Milestone, ModuleAction, NewMechanic,
+    ProjectDocument, ProjectId, ProjectImport, ProjectSettings, ScopeAction, SettingAction,
+    TargetAction, TargetId, editor, validate, write_document_file,
+};
 use metatorio_games::{Games, Preference, Provider, Source};
-use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    FactoryId,
     analysis::{AnalysisQuery, AnalysisResult},
     factorio,
     solve::PlanMethod,
@@ -292,7 +299,10 @@ fn check_prices(rt: &Runtime) {
         let [power] = prices.budgets.as_slice() else {
             panic!("{prices:?}")
         };
-        assert_eq!(power.budget.metric, analysis::Indicator::Power);
+        assert_eq!(
+            power.budget.metric,
+            metatorio_factorio_project::budget::Indicator::Power
+        );
         close(power.usage.value, 4.5);
         close(power.max_price.unwrap(), -4. / 3.);
     }
@@ -377,8 +387,8 @@ fn candidate_frontier_cannot_replace_enabled_retired_processes() {
     let mut rt = mount(saved.clone(), installed(Sorter::default(), 4), raw());
     let adopt = |rt: &mut Runtime, scope| {
         let query = AnalysisQuery::Frontier {
-            x: analysis::Indicator::Cost,
-            y: analysis::Indicator::Power,
+            x: metatorio_factorio_project::budget::Indicator::Cost,
+            y: metatorio_factorio_project::budget::Indicator::Power,
             budgets: rt.state().read_scope(P, scope).unwrap().budgets().to_vec(),
             budget: 16,
             tolerance: 1e-7,

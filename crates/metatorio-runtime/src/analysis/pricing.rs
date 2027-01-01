@@ -4,20 +4,19 @@
 
 mod fuel;
 
-use super::metrics::{Budget, BudgetRows, Columns};
+use super::metrics::{BudgetRows, Columns};
 use super::{AnalysisReport, AnalysisResult, BudgetUsage, RuntimeError};
 use super::{Candidate, metrics::Evaluator};
 use crate::ExpandedVarId;
-use crate::flow::{FlowView, Resource};
-use crate::solve::check_solve_cancelled;
+use crate::auto_plan::{RecipeIndex, RecipeValues};
 use crate::solve::combustion::{MW, Routing};
-use crate::{
-    MechanicId,
-    auto_plan::{RecipeIndex, RecipeValues},
-};
 use metatorio_core::dual_var::role as port;
 use metatorio_core::expand::launch::batch_capacity;
+use metatorio_core::resource::{FlowView, Resource};
 use metatorio_core::{IdWithQuality, Location, ModuleConfig};
+use metatorio_factorio_project::MechanicId;
+use metatorio_factorio_project::budget::Budget;
+use metatorio_factorio_project::check_solve_cancelled;
 use metatorio_production::analysis::{Model, Sensitivity};
 use metatorio_solver::CompensatedSum;
 use serde::Serialize;
@@ -736,9 +735,9 @@ impl<'a> QuoteValues<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flow::FlowView;
     use metatorio_core::DualVar;
     use metatorio_core::expand::launch::batch_port;
+    use metatorio_core::resource::FlowView;
 
     #[test]
     fn batch_quotes_keep_one_physical_value_and_the_selected_fuel() {
@@ -781,7 +780,7 @@ mod tests {
             budgets: vec![],
             current: None,
         };
-        let origin = crate::analysis::PlanEntry::candidate(&recipe);
+        let origin = metatorio_factorio_project::plan::PlanEntry::candidate(&recipe);
         let row = values
             .price(
                 MechanicId(1),

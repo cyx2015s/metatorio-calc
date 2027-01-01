@@ -3,9 +3,12 @@
 
 use super::{Runtime, RuntimeError, SolveStatus, check_solve_cancelled, support};
 use crate::{
-    DispatchResult, FactorySnapshot, MechanicId,
-    message::{CleanupAction, RuntimeCommand},
+    FactorySnapshot,
     universe::{solve_universe_inner, solve_universe_probe},
+};
+use metatorio_factorio_project::{
+    DispatchResult, MechanicId,
+    message::{CleanupAction, RuntimeCommand},
 };
 use std::collections::{HashMap, HashSet};
 

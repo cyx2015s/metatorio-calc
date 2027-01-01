@@ -2,10 +2,11 @@
 //! before any row, identifier, strict-source flag or undo edge is published.
 #![cfg(feature = "highs")]
 
+use metatorio_core::PlanColumn;
 use metatorio_core::{BeaconConfig, BoilerMechanic, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::analysis::PlanColumn;
-use metatorio_runtime::{AppDocument, FactoryId, MechanicId, ProductionEntry, ProjectId, Runtime};
+use metatorio_factorio_project::{AppDocument, FactoryId, MechanicId, ProductionEntry, ProjectId};
+use metatorio_runtime::Runtime;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);

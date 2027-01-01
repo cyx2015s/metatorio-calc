@@ -5,11 +5,11 @@ mod candidates;
 pub(crate) use candidates::RecipeValues;
 
 use super::families::{Family, Slots, Walk};
-use crate::{MechanicId, RuntimeError, solve::check_solve_cancelled};
 use metatorio_core::{
     BeaconConfig, Context, Fuel, IdWithQuality, LocalActivity, Location, ModuleConfig,
     RecipeMechanic,
 };
+use metatorio_factorio_project::{MechanicId, RuntimeError, check_solve_cancelled};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,

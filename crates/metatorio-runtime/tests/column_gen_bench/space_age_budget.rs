@@ -1,12 +1,13 @@
 //! Two independent binding limits in the full Space Age catalog.
 use super::PlanMode;
 use metatorio_core::Resource;
-use metatorio_runtime::FactoryId;
+use metatorio_factorio_project::FactoryId;
 use std::time::Instant;
 
 use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{AppDocument, LpSolver, ProjectId, Runtime, SolveResult, SolveStatus};
+use metatorio_factorio_project::{AppDocument, LpSolver, ProjectId};
+use metatorio_runtime::{Runtime, SolveResult, SolveStatus};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -326,7 +327,7 @@ fn compare_plans() {
     low.projects[0].factories_mut().last().unwrap().budgets[2].max = Some(60.34);
     let mut rt = installed(&store, low);
     let rev = rt.state().revision();
-    let error = metatorio_runtime::Diagnostic::from(rt.auto_plan(P, U).unwrap_err());
+    let error = metatorio_factorio_project::Diagnostic::from(rt.auto_plan(P, U).unwrap_err());
     assert_eq!(
         error.reason,
         Some(metatorio_solver::FailureReason::Infeasible),

@@ -88,7 +88,8 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
 #[test]
 #[ignore = "loads the repository's vanilla dump and enumerates every accessible planet"]
 fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
-    use metatorio_runtime::analysis::{Budget, Indicator, Resource};
+    use metatorio_core::Resource;
+    use metatorio_factorio_project::budget::{Budget, Indicator};
     let mut p = energy_project(
         fluid("steam", 165),
         &[(DualVar::fluid_heat("steam".into()), 30_000.)],

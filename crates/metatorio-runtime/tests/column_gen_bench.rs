@@ -42,14 +42,14 @@ use metatorio_core::dual_var::role as port;
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::document::{
+use metatorio_factorio_project::document::{
     AppDocument, AutoBeaconPlan, PlanningPreferences, ProjectDocument, ProjectSettings,
 };
-use metatorio_runtime::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
+use metatorio_factorio_project::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
 use metatorio_runtime::solve::{Runtime, SolveStatus};
 use metatorio_solver::LpSolver;
 
-use metatorio_runtime::state::read::ReadScope;
+use metatorio_factorio_project::state::read::ReadScope;
 
 fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
     rt.state().read_scope(ProjectId(1), FactoryId(2)).unwrap()
@@ -58,7 +58,8 @@ fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
 /// A failed search must leave the document and its undo/redo history intact.
 fn assert_infeasible_plan(rt: &mut Runtime, project: ProjectId, target: FactoryId) {
     let before = rt.state().checkpoint();
-    let error = metatorio_runtime::Diagnostic::from(rt.auto_plan(project, target).unwrap_err());
+    let error =
+        metatorio_factorio_project::Diagnostic::from(rt.auto_plan(project, target).unwrap_err());
     assert_eq!(
         error.reason,
         Some(metatorio_solver::FailureReason::Infeasible),
@@ -283,8 +284,8 @@ fn make_universe_project(
     beacons: Vec<AutoBeaconPlan>,
 ) -> AppDocument {
     use metatorio_core::{Location, Resource};
-    use metatorio_runtime::document::{FactoryDocument, FlowTarget};
-    use metatorio_runtime::id::FactoryId;
+    use metatorio_factorio_project::document::{FactoryDocument, FlowTarget};
+    use metatorio_factorio_project::id::FactoryId;
 
     let project_id = ProjectId(1);
     let universe_id = FactoryId(10);
@@ -318,7 +319,7 @@ fn make_universe_project(
         Location::planet("aquilo"),
         Location::space(),
     ] {
-        external_inputs.push(metatorio_runtime::document::ExternalInput {
+        external_inputs.push(metatorio_factorio_project::document::ExternalInput {
             id: ExternalInputId(next_ext),
             flow: Resource::new(loc, DualVar::electricity()),
             penalty: 1e-6,
@@ -552,16 +553,16 @@ fn stress_universe_file() {
             .state()
             .read_scope(id, target)
             .unwrap()
-            .setting::<metatorio_runtime::settings::fields::Solver>()
+            .setting::<metatorio_factorio_project::settings::fields::Solver>()
             .unwrap();
         if effective != LpSolver::Highs {
             // This benchmark explicitly selects HiGHS on its private copy,
             // including a pre-existing universe-local backend.
-            rt.dispatch(metatorio_runtime::AppMessage::Settings {
+            rt.dispatch(metatorio_factorio_project::AppMessage::Settings {
                 project: id,
                 target: Some(target),
-                action: metatorio_runtime::SettingAction::replace::<
-                    metatorio_runtime::settings::fields::Solver,
+                action: metatorio_factorio_project::SettingAction::replace::<
+                    metatorio_factorio_project::settings::fields::Solver,
                 >(LpSolver::Highs),
             })
             .unwrap();

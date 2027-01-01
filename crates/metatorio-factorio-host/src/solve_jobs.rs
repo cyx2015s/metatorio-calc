@@ -1,7 +1,8 @@
 //! Factorio snapshots are captured under the runtime lock. Only a numeric
 //! result may cross document revisions, and only on the same installation.
+use metatorio_factorio_project::{Diagnostic, FactoryId, ProjectId, RuntimeError};
 use metatorio_runtime::{
-    Diagnostic, FactoryId, FactorySnapshot, ProjectId, RuntimeError,
+    FactorySnapshot,
     solve::{FactoryTask, StoreIdentity, WorkspaceId},
 };
 use metatorio_workspace::jobs::{Jobs, Snapshot};
@@ -107,8 +108,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex as StdMutex};
 
+    use metatorio_factorio_project::message::{
+        AppMessage, ApplicationAction, ProjectAction, ScopeAction,
+    };
     use metatorio_runtime::Runtime;
-    use metatorio_runtime::message::{AppMessage, ApplicationAction, ProjectAction, ScopeAction};
 
     /// 造一个带项目/工厂的最小 runtime（内置示例 dump）。
     fn demo_runtime() -> (StdMutex<Runtime>, ProjectId, FactoryId) {
@@ -237,7 +240,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_and_cache_hits_share_effective_settings_without_copying_payloads() {
-        use metatorio_runtime::settings::{
+        use metatorio_factorio_project::settings::{
             Definition, InspectionRegistry, SettingField, SettingImpact,
         };
         use std::thread::{ThreadId, current};
@@ -263,7 +266,7 @@ mod tests {
 
         let mut registry = InspectionRegistry::default();
         registry.register::<Probe>().unwrap();
-        let doc = metatorio_runtime::AppDocument::from_projects(
+        let doc = metatorio_factorio_project::AppDocument::from_projects(
             serde_json::from_value(serde_json::json!([{
                 "id":1,"context_id":"demo","scopes":[{"id":2}]
             }]))
@@ -317,7 +320,9 @@ mod tests {
         // A different file in the same host. Do not derive its contents or
         // revision from the workspace it replaces.
         let replace = move |runtime: &StdMutex<Runtime>, strict| {
-            use metatorio_runtime::{AppDocument, FactoryDocument, ProjectDocument, RuntimeState};
+            use metatorio_factorio_project::{
+                AppDocument, FactoryDocument, ProjectDocument, RuntimeState,
+            };
             let next = RuntimeState::new(AppDocument {
                 projects: vec![ProjectDocument {
                     id: project,
@@ -366,7 +371,7 @@ mod tests {
     #[tokio::test]
     async fn reorder_mid_solve_and_duplicate_add_reuse_prices_while_repricing_invalidates() {
         use metatorio_core::DualVar;
-        use metatorio_runtime::{ExternalInputAction as Change, ExternalPrice};
+        use metatorio_factorio_project::{ExternalInputAction as Change, ExternalPrice};
         let (runtime, project, factory) = demo_runtime();
         let runtime = Arc::new(runtime);
         let jobs = SolveJobs::<usize>::default();
@@ -479,7 +484,7 @@ mod tests {
         let before = r.state().checkpoint();
         assert!(
             snapshot
-                .publish(&mut r, &[] as &[metatorio_runtime::analysis::PlanColumn])
+                .publish(&mut r, &[] as &[metatorio_core::PlanColumn])
                 .is_err()
         );
         assert_eq!(before, r.state().checkpoint());

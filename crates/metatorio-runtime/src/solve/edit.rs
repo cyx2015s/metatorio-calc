@@ -1,7 +1,7 @@
 //! Optimistic edits using a session, published revision and game generation.
 //! These are concurrency checks, not authentication or permissions.
 use super::{Runtime, WorkspaceId};
-use crate::{AppMessage, Diagnostic, DispatchResult, ProjectId};
+use metatorio_factorio_project::{AppMessage, Diagnostic, DispatchResult, ProjectId};
 use schemars::JsonSchema;
 use std::{
     hash::{BuildHasher, RandomState},
@@ -75,7 +75,10 @@ impl Runtime {
     }
 
     /// All guards refer to committed versions in this runtime.
-    pub fn edit_guard(&self, project: ProjectId) -> Result<EditGuard, crate::RuntimeError> {
+    pub fn edit_guard(
+        &self,
+        project: ProjectId,
+    ) -> Result<EditGuard, metatorio_factorio_project::RuntimeError> {
         let binding = self.state.project_context(project)?;
         Ok(EditGuard {
             session: self.workspace_id().wire_session(),

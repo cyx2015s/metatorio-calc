@@ -1,5 +1,5 @@
 //! Commands are edits, not partial save documents. A reset is always explicit.
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     AppMessage, FactoryContextAction, ModuleAction, ProjectAction, ScopeAction, SettingAction,
     settings::fields,
 };
@@ -176,7 +176,7 @@ fn budget_edits_and_guards_require_the_same_named_bounds_as_analysis() {
 
 #[test]
 fn misspelled_record_fields_cannot_reset_known_values() {
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         ExternalInputAction, PlanningAction, TargetAction, TargetExpressionAction,
     };
 
@@ -229,7 +229,7 @@ fn legacy_field_defaults_stay_available_on_named_edits() {
     assert_eq!(costs.rocket_export_per_kg, 3.);
     assert_eq!(costs.orbital_drop_per_stack, 64.);
     let add = json!({"add":{"resource":{"location":null,"flow":"Electricity"},"amount":6}});
-    assert!(serde_json::from_value::<metatorio_runtime::TargetAction>(add).is_ok());
+    assert!(serde_json::from_value::<metatorio_factorio_project::TargetAction>(add).is_ok());
     let positional = json!({"set-value":{"field":"orbital_transport_costs","value":[3,4,5,6]}});
     assert!(serde_json::from_value::<SettingAction>(positional).is_err());
     let duplicate = r#"{"set-value":{"field":"orbital_transport_costs","value":{"rocket_export_per_kg":3,"rocket_export_per_kg":4}}}"#;
@@ -374,10 +374,10 @@ fn legacy_universe_file_defaults_to_space() {
         "target_expressions":[{"terms":[{"flow":{"flow":"Heat"}}]}],
         "external_inputs":[{"id":1,"flow":{"flow":"Electricity"},"penalty":1}]
     });
-    let doc: metatorio_runtime::AppDocument =
+    let doc: metatorio_factorio_project::AppDocument =
         serde_json::from_value(json!({"projects":[{"universes":[legacy.clone()]}]})).unwrap();
     let doc = &doc.projects[0].scopes[0];
-    let new: metatorio_runtime::FactoryDocument = serde_json::from_value(legacy).unwrap();
+    let new: metatorio_factorio_project::FactoryDocument = serde_json::from_value(legacy).unwrap();
     assert!(doc.discover_sites && !new.discover_sites);
     assert!(new.targets[0].flow.location.is_none());
     for coord in [
@@ -417,7 +417,8 @@ fn misspelled_flow_qualifiers_cannot_change_a_table_edit() {
 #[test]
 fn debug_flag_survives_legacy_files_without_a_live_edit_command() {
     let saved = json!({"settings":{"debug":true}});
-    let factory: metatorio_runtime::FactoryDocument = serde_json::from_value(saved).unwrap();
+    let factory: metatorio_factorio_project::FactoryDocument =
+        serde_json::from_value(saved).unwrap();
     assert_eq!(
         serde_json::to_value(factory).unwrap()["settings"]["debug"],
         true

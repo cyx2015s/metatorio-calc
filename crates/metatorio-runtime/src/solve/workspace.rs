@@ -3,7 +3,7 @@
 use super::{
     AppDocument, AppMessage, DispatchResult, ProjectId, Runtime, RuntimeError, RuntimeState,
 };
-use crate::{
+use metatorio_factorio_project::{
     message::HistoryAction,
     settings::InspectionRegistry,
     state::{ComponentEdit, DisplayAnnotation, Entity, RowAnnotation, read::ReadSnapshot},
@@ -14,7 +14,8 @@ impl Runtime {
     /// state does not know which catalog supplies implicit quality levels.
     ///
     /// ```
-    /// use metatorio_runtime::{Runtime, RuntimeState};
+    /// use metatorio_runtime::Runtime;
+    /// use metatorio_factorio_project::RuntimeState;
     /// let r = Runtime::new();
     /// let _: &RuntimeState = r.state();
     /// ```

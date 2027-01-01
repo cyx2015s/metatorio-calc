@@ -1,9 +1,9 @@
 //! Bind a complete solve to its own World before sharing it with providers.
 //! Settlement can also be checked offline. Binding live entities cannot.
 use crate::{
-    FactorySnapshot, ScopedSolution, SolveResult, SolveStatus, flow::FlowView,
-    solve::combustion::burner_inlet,
+    FactorySnapshot, ScopedSolution, SolveResult, SolveStatus, solve::combustion::burner_inlet,
 };
+use metatorio_core::resource::FlowView;
 use metatorio_core::{
     Context,
     dual_var::role as port,
@@ -95,7 +95,7 @@ impl FactorySnapshot {
         check_draws(&activities)?;
 
         let (store, _, bound, access) = inputs.parts();
-        let settlement = bound.receipts(result, store, access)?;
+        let settlement = crate::boundary::receipts(&bound, result, store, access)?;
         replay::check(&activities, &settlement)?;
         Ok(Solution {
             factory: frame.id,

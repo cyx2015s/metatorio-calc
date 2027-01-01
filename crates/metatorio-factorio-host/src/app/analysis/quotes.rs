@@ -1,10 +1,8 @@
 //! Windowed queries share one price basis and candidate ordering.
 use super::*;
-use metatorio_runtime::ProjectId;
-use metatorio_runtime::{
-    FactoryId,
-    analysis::{AnalysisQuery, RecipeQuotes},
-};
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::ProjectId;
+use metatorio_runtime::analysis::{AnalysisQuery, RecipeQuotes};
 
 /// Controls the first IPC response, never which configurations are indexed.
 pub(super) const INITIAL_ROWS: usize = 4096;
@@ -31,8 +29,8 @@ impl WireBudget {
     fn admit(
         &mut self,
         rows: &[metatorio_runtime::analysis::RecipePrice],
-    ) -> Result<(), metatorio_runtime::RuntimeError> {
-        serde_json::to_writer(self, rows).map_err(|_| metatorio_runtime::RuntimeError::InvalidOperation(
+    ) -> Result<(), metatorio_factorio_project::RuntimeError> {
+        serde_json::to_writer(self, rows).map_err(|_| metatorio_factorio_project::RuntimeError::InvalidOperation(
             "一次读取的配方明细超过 64 MiB，请分窗读取或按配方 ID 收窄范围。已加载的报价仍可用。"
         ))
     }

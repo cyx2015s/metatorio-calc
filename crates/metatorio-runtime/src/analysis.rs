@@ -9,10 +9,9 @@ mod pricing;
 mod publication;
 pub use publication::AnalysisRun;
 mod quotes;
-use crate::flow::FlowView;
-pub use crate::flow::Resource;
-pub use linear::{LinearIndicator, LinearTerm, Measure};
-pub use metrics::{Budget, Indicator};
+use metatorio_core::resource::FlowView;
+pub use metatorio_core::resource::Resource;
+use metatorio_factorio_project::budget::{Budget, BudgetUsage, Indicator};
 pub(crate) use metrics::{solve_candidate_budgets, solve_document_budgets};
 pub use pricing::{
     BudgetPrice, PriceCoefficient, PriceReport, RecipePrice, RecipeStatus, ShadowPrice,
@@ -21,18 +20,18 @@ pub use pricing::{
 pub use quotes::{QuoteWindow, RecipeQuotes};
 
 use crate::ExpandedVarId;
-use crate::solve::{FactorySnapshot, check_solve_cancelled};
-use crate::{MechanicId, ProjectId, Runtime, RuntimeError};
-mod selection;
+use crate::Runtime;
+use crate::solve::FactorySnapshot;
+use metatorio_factorio_project::check_solve_cancelled;
+use metatorio_factorio_project::plan::{Candidate, PlanColumn, PlanEntry, PlanUsage};
+use metatorio_factorio_project::{ProjectId, RuntimeError};
 use metatorio_production::analysis::{FrontierOptions, Model};
 use metatorio_solver::{LpSolution, lp_model::ResolutionError};
 use metrics::{Columns, MeasuredGrades};
 use schemars::JsonSchema;
-pub use selection::{Candidate, PlanColumn, PlanEntry};
 use serde::{Deserialize, Serialize};
 
-use crate::FactoryId;
-pub(crate) use selection::present_rows;
+use metatorio_factorio_project::FactoryId;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -46,7 +45,7 @@ pub enum AnalysisQuery {
     Frontier {
         x: Indicator,
         y: Indicator,
-        #[serde(deserialize_with = "metrics::requested_budgets")]
+        #[serde(deserialize_with = "metatorio_factorio_project::budget::requested_budgets")]
         #[cfg_attr(feature = "specta", specta(type = Vec<Budget>))]
         budgets: Vec<Budget>,
         budget: usize,
@@ -69,7 +68,7 @@ impl AnalysisRequest {
     /// Decode a standalone request without silently rounding tiny nonzero
     /// bounds to zero or dropping unrecognized constraints.
     pub fn parse(json: &str) -> Result<Self, RuntimeError> {
-        crate::solve::strict_input(json)
+        metatorio_factorio_project::strict_input(json)
     }
 }
 
@@ -140,30 +139,6 @@ pub struct InspectionFact {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BudgetUsage {
-    pub value: f64,
-    pub excess: f64,
-    pub charge: f64,
-    pub tight: bool,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct PlanUsage {
-    pub id: MechanicId,
-    #[cfg_attr(feature = "specta", specta(type = crate::editor::PlanSelection))]
-    #[serde(serialize_with = "selection::present")]
-    pub column: PlanColumn,
-    /// Which parts of the original selection were actually in use. Keep the
-    /// unmodified choice available for adoption and later editing.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reception: Option<metatorio_core::modules::ModuleReception>,
-    /// An idle configuration may preserve a conversion needed by the plan.
-    pub amount: f64,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 /// One active external column in native balance units per second (watts
 /// for energy). Cost is the signed total, including zero for free sources.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -206,7 +181,7 @@ impl AnalysisSearch<'_> {
 impl FactorySnapshot {
     /// A read-only provider sees effective values from the same frozen scope
     /// as the candidate plan, never the mutable host or the project default alone.
-    pub fn inspection_settings(&self) -> &crate::LocalSettings {
+    pub fn inspection_settings(&self) -> &metatorio_factorio_project::LocalSettings {
         &self.inputs().0.selected.extensions
     }
 
@@ -216,7 +191,10 @@ impl FactorySnapshot {
         self.inspections_match(&runtime.state().read_snapshot())
     }
 
-    pub(crate) fn inspections_match(&self, view: &crate::state::read::ReadSnapshot) -> bool {
+    pub(crate) fn inspections_match(
+        &self,
+        view: &metatorio_factorio_project::state::read::ReadSnapshot,
+    ) -> bool {
         let (input, scope) = self.inputs();
         view.inspections_match(input.project, scope, self.inspection_settings())
     }
@@ -318,9 +296,9 @@ impl FactorySnapshot {
             .flatten()
             .chain(limits.iter().map(|b| &b.metric));
         if axes.is_some() {
-            linear::validate_definitions(metrics.clone())?;
+            metatorio_factorio_project::budget::validate_definitions(metrics.clone())?;
         }
-        crate::validate::indicators(store, metrics.clone())?;
+        metatorio_factorio_project::validate::indicators(store, metrics.clone())?;
         let mut search = AnalysisSearch {
             store,
             candidates,
@@ -351,7 +329,7 @@ impl FactorySnapshot {
                 current
             };
             check_solve_cancelled()?;
-            let build = |doc: &crate::FactoryFrame| {
+            let build = |doc: &metatorio_factorio_project::FactoryFrame| {
                 crate::universe::build_universe_problem(
                     &inputs,
                     doc,
@@ -510,7 +488,7 @@ fn analyze(
                     binding: model
                         .binding(sol)
                         .filter(|k| !k.flow().internal())
-                        .map(crate::flow::FlowView::resource)
+                        .map(metatorio_core::resource::FlowView::resource)
                         .collect(),
                     inspections: Vec::new(),
                 });

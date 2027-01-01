@@ -18,9 +18,9 @@ use super::families::{
     effects::{self, CACHE_BYTES},
 };
 use super::fluids::LocalInputs;
-use crate::id::MechanicId;
 use metatorio_core::mechanic::{ModuleEffectKey, module_effect};
 use metatorio_core::{Context, IdWithQuality, LocalActivity, Location, ModuleConfig};
+use metatorio_factorio_project::id::MechanicId;
 use metatorio_tasks as control;
 use std::{borrow::Cow, ops::Range, sync::Arc};
 
@@ -102,7 +102,7 @@ impl Enumeration {
     pub(crate) fn into_prices(
         self,
         values: super::RecipeValues,
-    ) -> Result<super::RecipeIndex, crate::RuntimeError> {
+    ) -> Result<super::RecipeIndex, metatorio_factorio_project::RuntimeError> {
         let Self::ForSolve(packed) = self else {
             unreachable!()
         };
@@ -295,21 +295,23 @@ impl Enumeration {
         &mut self,
         mut next: u64,
         mut emit: impl FnMut(MechanicId, Option<&Location>, LocalActivity),
-    ) -> Result<(), crate::RuntimeError> {
+    ) -> Result<(), metatorio_factorio_project::RuntimeError> {
         let Self::ForSolve(packed) = self else {
             return Ok(());
         };
         if let Some(reason) = packed.failure.take() {
-            return Err(crate::RuntimeError::InvalidValue(reason));
+            return Err(metatorio_factorio_project::RuntimeError::InvalidValue(
+                reason,
+            ));
         }
         if let Some(index) = &mut packed.prices {
             index.finish_direct(next as usize)?;
         }
         for (location, template, witnesses) in packed.pending.drain(..) {
             let n = witnesses.ordinals.len();
-            let entry_bytes = size_of::<crate::ProductionEntry>();
+            let entry_bytes = size_of::<metatorio_factorio_project::ProductionEntry>();
             if (next as usize).saturating_add(n) > isize::MAX as usize / entry_bytes {
-                return Err(crate::RuntimeError::InvalidValue(
+                return Err(metatorio_factorio_project::RuntimeError::InvalidValue(
                     "候选列表超出本机可寻址范围，无法完整展开。请减少参与枚举的插件种类。"
                         .to_owned(),
                 ));
@@ -317,7 +319,7 @@ impl Enumeration {
             packed.ranges.push((next, witnesses));
             for _ in 0..n {
                 if next % 256 == 0 {
-                    crate::solve::check_solve_cancelled()?;
+                    metatorio_factorio_project::check_solve_cancelled()?;
                 }
                 emit(MechanicId(next), location.as_ref(), template.clone());
                 next += 1;
@@ -354,7 +356,7 @@ impl Enumeration {
         }
     }
 
-    pub fn restore_located(&self, id: MechanicId, row: &mut crate::analysis::PlanColumn) {
+    pub fn restore_located(&self, id: MechanicId, row: &mut metatorio_core::PlanColumn) {
         self.restore(id, &mut row.activity);
     }
 

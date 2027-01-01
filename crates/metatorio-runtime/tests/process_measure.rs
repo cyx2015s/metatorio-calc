@@ -4,6 +4,13 @@
 
 #[path = "support/planner.rs"]
 mod planner;
+use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_project::plan::PlanColumn;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, BudgetEdit, ExternalInput, ExternalInputId, FactoryDocument,
+    FactoryId, FactorySettings, FlowTarget, LpSolver, MechanicId, PlanningPreferences,
+    ProductionEntry, ProjectDocument, ProjectId, ProjectSettings, ScopeAction, TargetId,
+};
 use planner::PlanMode;
 
 use metatorio_core::{

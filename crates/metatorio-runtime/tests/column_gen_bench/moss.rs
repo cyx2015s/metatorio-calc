@@ -7,12 +7,12 @@ use super::*;
 use metatorio_core::Resource;
 use metatorio_core::{Accessible, LocalActivity};
 use metatorio_data::store::PrototypeGroup;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::analysis::{Budget, Indicator};
-use metatorio_runtime::{MechanicKind, Milestone};
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_project::budget::{Budget, Indicator};
+use metatorio_factorio_project::{MechanicKind, Milestone};
 use serde_json::json;
 
 const FARMS: [&str; 4] = [
@@ -161,8 +161,10 @@ fn moss_shortlist_and_full_fills_survive_the_machine_budget() {
 
 #[test]
 fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
+    use metatorio_factorio_project::{
+        AppMessage, PlanningAction, RuntimeError, SettingAction, settings,
+    };
     use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
-    use metatorio_runtime::{AppMessage, PlanningAction, RuntimeError, SettingAction, settings};
 
     column_generation_session(|| {
         let store = moss_store();
@@ -358,7 +360,7 @@ fn selected_py_moss_farms_keep_their_full_rate() {
 #[test]
 #[ignore = "requires METATORIO_TURD_DUMPS including the current path2.json"]
 fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
-    use metatorio_runtime::{document::ProductionEntry, id::MechanicId};
+    use metatorio_factorio_project::{document::ProductionEntry, id::MechanicId};
     column_generation_session(|| {
         let store = kmauts_store();
         for disabled in [false, true] {

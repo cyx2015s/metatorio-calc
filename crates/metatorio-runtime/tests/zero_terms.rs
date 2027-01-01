@@ -3,6 +3,7 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::{FactoryId, ProjectId};
 use metatorio_runtime::*;
 use metatorio_solver::FailureReason;
 use serde_json::json;

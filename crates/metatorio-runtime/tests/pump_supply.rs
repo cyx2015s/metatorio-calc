@@ -8,15 +8,17 @@ mod order;
 mod planner;
 #[path = "pump_supply/sparse.rs"]
 mod sparse;
-use metatorio_runtime::SelectionEdit;
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ExternalInputAction, ExternalInputId, FactoryContextAction, FactoryId,
+    FlowTarget, LpSolver, MechanicAction, MechanicId, ProjectDocument, ScopeAction, TargetId,
+};
 use planner::PlanMode;
 
 use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    analysis::{Budget, Indicator},
-    *,
-};
+use metatorio_factorio_project::budget::{Budget, Indicator};
+use metatorio_runtime::*;
 use order::{F, P, U};
 use serde_json::{Value, json};
 

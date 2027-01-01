@@ -6,11 +6,15 @@ use super::{
     Algorithm, BalanceModel, Failure, HighsColumnGenMaster, PriceRound, PricingGroup,
     pricing::price_using,
 };
-use crate::analysis::{Budget, Candidate, Indicator, metrics::Evaluator};
-use crate::document::OrbitalTransportCosts;
+use crate::analysis::metrics::Evaluator;
 use crate::universe::routes::{LinkId, RouteIndex};
 use metatorio_core::Resource;
 use metatorio_core::{Context, DualVar, Location, dimensions::Dimensions};
+use metatorio_factorio_project::document::OrbitalTransportCosts;
+use metatorio_factorio_project::{
+    budget::{Budget, Indicator},
+    plan::Candidate,
+};
 use metatorio_production::IndexKey;
 use metatorio_production::column_gen::SideRow;
 use metatorio_solver::study::{metric_penalty, metric_scale};

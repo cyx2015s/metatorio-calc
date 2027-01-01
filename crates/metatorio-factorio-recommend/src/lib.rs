@@ -11,11 +11,14 @@ use metatorio_data::{
     store::{PrototypeGroup, PrototypeStore},
     types::{Ingredient, Product},
 };
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::{
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
     MechanicAction as Field, MechanicKind as Kind, NewMechanic,
+    editor::{Suggestion, Suggestions},
+};
+use metatorio_runtime::{
     solve::catalog_game,
-    suggestion::{Recommendations, Suggestion, Suggestions, install_service},
+    suggestion::{Recommendations, install_service},
 };
 
 mod ports;

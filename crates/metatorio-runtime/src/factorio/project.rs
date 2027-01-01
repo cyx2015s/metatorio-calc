@@ -2,10 +2,13 @@
 //! before import repairs IDs. The World, installed game data and chosen
 //! provider set remain together for the lifetime of a session.
 
-use crate::RuntimeError;
-use crate::state::{ChildOf, DisplayAnnotation, Entity, RowAnnotation, read::ReadSnapshot};
-use crate::{Diagnostic, FactoryId, MechanicId, ProjectId, ProjectImport, Runtime};
+use crate::Runtime;
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::RuntimeError;
+use metatorio_factorio_project::state::{
+    ChildOf, DisplayAnnotation, Entity, RowAnnotation, read::ReadSnapshot,
+};
+use metatorio_factorio_project::{Diagnostic, FactoryId, MechanicId, ProjectId, ProjectImport};
 use metatorio_games::{Document, Empty, Games, Source, Writable};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -98,7 +101,7 @@ pub struct ScopeDraft<'a> {
 
 impl ScopeDraft<'_> {
     /// Reads include all successful commands so far, including assigned IDs.
-    pub fn read(&self) -> crate::state::read::ReadScope<'_> {
+    pub fn read(&self) -> metatorio_factorio_project::state::read::ReadScope<'_> {
         self.runtime
             .state()
             .read_scope(self.project, self.scope)
@@ -141,8 +144,8 @@ impl ScopeDraft<'_> {
     /// command fails the whole proposal is invalid, including prior changes.
     pub fn dispatch(
         &mut self,
-        message: crate::AppMessage,
-    ) -> Result<crate::state::CreatedIds, RuntimeError> {
+        message: metatorio_factorio_project::AppMessage,
+    ) -> Result<metatorio_factorio_project::state::CreatedIds, RuntimeError> {
         self.step(|draft| {
             if !message.edits_scope(draft.project, draft.scope) {
                 return Err(RuntimeError::InvalidOperation(
@@ -361,13 +364,11 @@ impl metatorio_games::Editable for Project {
 }
 impl Writable for Project {
     fn save(&self) -> Result<String, String> {
-        // The editor owns a selection, but the file may contain other
-        // projects and even references to different, offline catalogs.
-        let document = self.runtime.state().read_snapshot().export_document();
-        for project in &document.projects {
-            project.validate_persisted().map_err(|e| e.to_string())?;
-        }
-        serde_json::to_string_pretty(&document).map_err(|e| e.to_string())
+        self.runtime
+            .state()
+            .read_snapshot()
+            .encode_document()
+            .map_err(|e| e.to_string())
     }
 
     fn selection(&self) -> Selection {

@@ -2,6 +2,11 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality, Location, dual_var::HeatTemperature};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::{
+    AppMessage, Diagnostic, ExpressionTerm, ExternalInputAction, ExternalInputId, ExternalPrice,
+    FactoryId, NewTarget, ProjectId, RuntimeState, ScopeAction, TargetAction,
+    TargetExpressionAction, TargetExpressionId, TargetId, TargetTermId,
+};
 use metatorio_runtime::*;
 use serde_json::json;
 
@@ -35,7 +40,7 @@ fn game() -> PrototypeStore {
 
 #[test]
 fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
-    fn check<T: serde::Serialize + Into<analysis::Resource>>(
+    fn check<T: serde::Serialize + Into<metatorio_core::Resource>>(
         scope: FactoryId,
         locate: impl Fn(DualVar) -> T,
     ) {
@@ -50,7 +55,7 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
         owner["external_inputs"] = json!([{"id":7,"flow":unknown,"penalty":1}]);
         let mut state = RuntimeState::new(serde_json::from_value(doc).unwrap()).unwrap();
 
-        let unknown: analysis::Resource = unknown.into();
+        let unknown: metatorio_core::Resource = unknown.into();
         let target = |resource| {
             Target(TargetAction::SetFlow {
                 target: TargetId(4),
@@ -71,7 +76,8 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
                 resource,
             })
         };
-        let valid: analysis::Resource = locate(DualVar::custom("mod:uninstalled".into())).into();
+        let valid: metatorio_core::Resource =
+            locate(DualVar::custom("mod:uninstalled".into())).into();
         state.dispatch(edit(target(valid.clone()))).unwrap();
         state.undo().unwrap();
         let before = state.read_snapshot();
@@ -140,7 +146,7 @@ fn placeholder_in_old_rows_does_not_authorize_new_writes_or_prevent_repairs() {
     check(U, space);
 }
 
-fn goals<T: Into<analysis::Resource>>(first: T, last: T) -> ScopeAction {
+fn goals<T: Into<metatorio_core::Resource>>(first: T, last: T) -> ScopeAction {
     ScopeAction::Target(TargetAction::AddMany {
         targets: vec![
             NewTarget {
@@ -191,7 +197,7 @@ fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
                 assert_eq!(error.code, "invalid-flow");
                 assert_eq!(
                     error.flows,
-                    [analysis::Resource {
+                    [metatorio_core::Resource {
                         dimensions: Default::default(),
                         location,
                         flow: bad.clone()

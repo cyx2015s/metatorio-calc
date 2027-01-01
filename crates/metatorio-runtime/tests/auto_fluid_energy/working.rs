@@ -2,9 +2,9 @@
 //! usable operating point, independent of the currently selected grade.
 use super::*;
 use metatorio_data::store::PrototypeGroup;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_project::validate::{MechanicOptions, MechanicPicker};
 use std::collections::BTreeSet;
 
 fn catalog() -> Value {
@@ -37,11 +37,11 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
     let mut activity = kind.default_activity().unwrap();
     *activity.components_mut().machine.unwrap() = machine.into();
     let expected: BTreeSet<_> = usable.iter().map(|v| v.to_string()).collect();
-    let choices = MechanicPicker::Prototype(metatorio_runtime::PrototypeRole::Fluid)
+    let choices = MechanicPicker::Prototype(metatorio_factorio_project::PrototypeRole::Fluid)
         .options(&store, activity.components())
         .unwrap();
     let Some(MechanicOptions::Prototype {
-        role: metatorio_runtime::PrototypeRole::Fluid,
+        role: metatorio_factorio_project::PrototypeRole::Fluid,
         names,
         ..
     }) = choices

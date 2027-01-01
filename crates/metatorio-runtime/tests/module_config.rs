@@ -1,12 +1,18 @@
 //! A whole module paste is one transaction, including all beacon rows.
 use metatorio_core::{BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::{
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, AutoBeaconPlan, FactoryId, HistoryAction, MechanicAction, MechanicId,
+    MechanicKind, PlanningAction, ProjectId, RuntimeCommand, ScopeAction, SettingAction,
+    beacon_strategy,
+};
+use metatorio_factorio_project::{BeaconLayoutStrategy, ModuleAction, validate};
+use metatorio_factorio_project::{
     settings::fields::{EnumerateBeacons, QualityLimit},
     state::{mechanism::InstalledModules, read::ReadSnapshot},
-    *,
 };
+use metatorio_runtime::*;
 use serde_json::json;
 
 #[path = "../../../tests/support/dump_bytes.rs"]

@@ -22,12 +22,15 @@ use metatorio_factorio_catalog::prototype::{
     effective_recipe_categories, effective_resource_category, fluid_fuel_info, fluid_tags,
     item_fuel_info, item_tags,
 };
+use metatorio_factorio_project::{
+    FactoryId, ProjectId,
+    message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
+    state::DispatchResult,
+};
 use metatorio_runtime::factorio::browse::{Browser, Prototype};
 use metatorio_runtime::{
-    FactoryId, ProjectId, ScopedSolution,
-    message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
+    ScopedSolution,
     solve::{Runtime, WorkspaceId},
-    state::DispatchResult,
 };
 use metatorio_tasks::CancellationToken;
 use metatorio_workspace::DocumentHost;
@@ -78,8 +81,8 @@ pub use dispatch::*;
 mod sync;
 pub use sync::*;
 
+pub use metatorio_factorio_project::editor::Suggestion;
 pub use metatorio_runtime::factorio::browse::PrototypeDetail;
-pub use metatorio_runtime::suggestion::Suggestion;
 
 mod flow;
 #[cfg(test)]
@@ -105,7 +108,7 @@ pub(crate) fn with_runtime<T>(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectFileOpen {
-    pub notices: Vec<metatorio_runtime::Diagnostic>,
+    pub notices: Vec<metatorio_factorio_project::Diagnostic>,
     pub path: String,
     pub projects: Vec<ProjectId>,
     pub reused: bool,

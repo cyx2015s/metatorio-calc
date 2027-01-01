@@ -1,16 +1,21 @@
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
 mod planner;
+use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, BudgetEdit, Diagnostic, ExpressionTerm, ExternalInputAction,
+    ExternalInputId, FactoryId, HistoryAction, LpSolver, MechanicId, MechanicListAction,
+    ProjectDocument, ProjectImport, ProjectSettings, RuntimeCommand, RuntimeError, RuntimeState,
+    ScopeAction, SettingAction, TargetAction, TargetExpressionAction, TargetExpressionId, TargetId,
+    document, settings,
+};
 #[cfg(feature = "highs")]
 use planner::PlanMode;
 
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    analysis::*,
-    state::read::{ReadScope, ReadSnapshot},
-    *,
-};
+use metatorio_factorio_project::state::read::{ReadScope, ReadSnapshot};
+use metatorio_runtime::{analysis::*, *};
 use serde_json::json;
 
 #[path = "factory_analysis/linear.rs"]
@@ -190,7 +195,7 @@ fn save(runtime: &mut Runtime, budgets: Vec<Budget>) {
         .dispatch(AppMessage::edit(
             PROJECT,
             FACTORY,
-            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                 expected: None,
                 budgets,
             }),
@@ -448,7 +453,7 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
         AppMessage::edit(
             PROJECT,
             scope,
-            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                 expected: None,
                 budgets,
             }),

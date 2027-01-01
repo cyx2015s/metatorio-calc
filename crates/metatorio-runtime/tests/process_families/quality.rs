@@ -2,7 +2,7 @@
 //! frozen gross ports mention "rare": no machine, target or net LP row does.
 use super::*;
 use metatorio_core::Accessible;
-use metatorio_runtime::settings::fields::QualityLimit;
+use metatorio_factorio_project::settings::fields::QualityLimit;
 
 fn scenario(unlocked: bool) -> (Runtime, ProcessKey) {
     let (games, data) = rare_die();

@@ -3,15 +3,16 @@
 //! plan. A disabled leg blocks regeneration of that exact direction, planet,
 //! item and quality. An explicitly enabled duplicate still participates.
 use super::*;
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{
     Location,
     process::{orbital_drop, orbital_export},
 };
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::analysis::PlanColumn;
-use metatorio_runtime::{MechanicId, SolveStatus};
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::MechanicId;
+use metatorio_factorio_project::ProductionEntry;
+use metatorio_runtime::SolveStatus;
 use serde_json::json;
 
 fn cargo_catalog() -> serde_json::Value {
@@ -72,7 +73,7 @@ fn project(from: &str, to: &str, enabled: &[PlanColumn]) -> AppDocument {
 
 #[test]
 fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
-    use metatorio_runtime::{AppMessage, MechanicListAction, ScopeAction};
+    use metatorio_factorio_project::{AppMessage, MechanicListAction, ScopeAction};
     use metatorio_solver::FailureReason;
 
     column_generation_session(|| {

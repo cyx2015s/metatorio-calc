@@ -1,21 +1,21 @@
 #[path = "support/route.rs"]
 mod route;
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{
     DualVar, IdWithQuality, Location, ProcessKey,
     process::{orbital_drop, orbital_export},
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::ProductionEntry;
 #[cfg(feature = "highs")]
-use metatorio_runtime::settings::fields;
-use metatorio_runtime::{
-    AppMessage, MechanicAction, MechanicId, MechanicKind, NewMechanic, ProjectId, Runtime,
-    SelectionEdit, SolveStatus, document::AppDocument, state::read::ReadScope,
-    universe::expand_located_mechanic,
+use metatorio_factorio_project::settings::fields;
+use metatorio_factorio_project::{
+    AppMessage, MechanicAction, MechanicId, MechanicKind, NewMechanic, ProjectId, SelectionEdit,
+    document::AppDocument, state::read::ReadScope,
 };
+use metatorio_runtime::{Runtime, SolveStatus, universe::expand_located_mechanic};
 use serde_json::json;
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
@@ -37,7 +37,9 @@ fn store() -> PrototypeStore {
 fn runtime() -> Runtime {
     with_universe(|_| {})
 }
-fn with_universe(configure: impl FnOnce(&mut metatorio_runtime::FactoryDocument)) -> Runtime {
+fn with_universe(
+    configure: impl FnOnce(&mut metatorio_factorio_project::FactoryDocument),
+) -> Runtime {
     let mut doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true,"quality_limit":"rare"},"planning":{"preserve_existing_mechanics":false},"universes":[{"id":3,"strict_source":true,"targets":[{"id":4,"flow":{"location":{"kind":"planet","name":"b"},"flow":{"Item":{"id":"ore","quality":"rare"}}},"amount":100}],"external_inputs":[{"id":5,"flow":{"location":{"kind":"planet","name":"a"},"flow":{"Item":{"id":"ore","quality":"rare"}}},"penalty":0},{"id":6,"flow":{"location":{"kind":"planet","name":"a"},"flow":"RocketWeightCapacity"},"penalty":0}]}]}]})).unwrap();
     configure(doc.projects[0].factories_mut().last().unwrap());
     let mut r = Runtime::from_document(doc).unwrap();
@@ -299,8 +301,8 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
     r.dispatch(AppMessage::edit(
         ProjectId(1),
         FactoryId(3),
-        metatorio_runtime::ScopeAction::MechanicList(
-            metatorio_runtime::MechanicListAction::SetEnabled {
+        metatorio_factorio_project::ScopeAction::MechanicList(
+            metatorio_factorio_project::MechanicListAction::SetEnabled {
                 mechanic: *drop_id,
                 enabled: false,
             },
@@ -335,7 +337,7 @@ fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
 fn transport_commands_are_editable_clonable_and_undoable() {
     let mut r = runtime();
     let before = r.state().read_snapshot().export_document();
-    use metatorio_runtime::{MechanicListAction, ScopeAction};
+    use metatorio_factorio_project::{MechanicListAction, ScopeAction};
     let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(3), action);
     let delivery = route_template(orbital_drop())
         .with(MechanicAction::Select(SelectionEdit::Item("ore".into())))
@@ -365,7 +367,7 @@ fn transport_commands_are_editable_clonable_and_undoable() {
     }
     assert_eq!(r.state().read_snapshot().export_document(), before);
     assert!(
-        serde_json::from_value::<metatorio_runtime::FactoryDocument>(
+        serde_json::from_value::<metatorio_factorio_project::FactoryDocument>(
             json!({"mechanics":[{"mechanic":{"type":"transfer"}}]})
         )
         .is_err()
@@ -395,7 +397,7 @@ fn default_prices_match_50kg_and_50_item_stack_examples() {
 #[cfg(feature = "highs")]
 #[test]
 fn project_price_overrides_roundtrip_and_reach_joint_planning() {
-    use metatorio_runtime::{SettingAction, document::OrbitalTransportCosts};
+    use metatorio_factorio_project::{SettingAction, document::OrbitalTransportCosts};
     let default: OrbitalTransportCosts = serde_json::from_value(json!({})).unwrap();
     assert_eq!(default, OrbitalTransportCosts::default());
     assert_eq!(default.rocket_export_per_kg, 262_144.0);
@@ -426,7 +428,7 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
     assert!(reply.changed);
     assert!(reply.commands.iter().any(|c| matches!(
         c,
-        metatorio_runtime::RuntimeCommand::Recompute { target: _, .. }
+        metatorio_factorio_project::RuntimeCommand::Recompute { target: _, .. }
     )));
     assert_eq!(
         r.state()
@@ -526,7 +528,7 @@ fn positive_export_price_avoids_surplus_without_strict_space_balance() {
 #[test]
 fn inventory_and_drop_share_effective_lifetime_but_exports_are_unaffected() {
     use metatorio_core::{Context, GameState, LocalActivity, SpoilMechanic, expand::expand};
-    use metatorio_runtime::document::OrbitalTransportCosts;
+    use metatorio_factorio_project::document::OrbitalTransportCosts;
     use metatorio_runtime::universe::expand_located_mechanic_with_costs;
     let store = PrototypeStore::load(&json!({
         "planet":{"a":{}},
@@ -628,7 +630,7 @@ fn spoil_penalty_reaches_joint_planning_and_written_mechanic_cost() {
 #[test]
 fn separate_warehouses_only_connect_through_chosen_station_and_survive_replay() {
     use metatorio_core::OrbitalLink;
-    use metatorio_runtime::{HistoryAction, ScopeAction, SettingAction};
+    use metatorio_factorio_project::{HistoryAction, ScopeAction, SettingAction};
     let (p, u) = (ProjectId(1), FactoryId(3));
     let a = Location::planet("a").named("outpost");
     let b = Location::planet("a").named("factory");
@@ -660,7 +662,7 @@ fn separate_warehouses_only_connect_through_chosen_station_and_survive_replay() 
             .unwrap();
         assert!(matches!(
             r.auto_plan(p,u),
-            Err(metatorio_runtime::RuntimeError::Diagnostic(report))
+            Err(metatorio_factorio_project::RuntimeError::Diagnostic(report))
                 if report.reason==Some(metatorio_solver::FailureReason::Infeasible)
         ));
         assert!(universe(&r).is_empty());

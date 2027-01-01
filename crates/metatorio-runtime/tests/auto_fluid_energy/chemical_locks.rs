@@ -1,15 +1,13 @@
 //! A chemical fuel keeps its energy across temperatures. This does not
 //! identify its balance row with every other grade when cooling or metering.
 use super::*;
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{GeneratorMechanic, RecipeMechanic};
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::analysis::PlanColumn;
-use metatorio_runtime::{
-    analysis::{AnalysisResult, Budget, Indicator, LinearIndicator, LinearTerm, Measure},
-    solve::PlanMethod,
-};
+use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_runtime::{analysis::AnalysisResult, solve::PlanMethod};
 
 const LOCK: f64 = 35.75;
 

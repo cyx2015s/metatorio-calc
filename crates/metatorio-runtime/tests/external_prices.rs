@@ -1,5 +1,10 @@
 //! Price uniqueness is a document invariant, including for non-GUI writers.
 use metatorio_core::Resource;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, Diagnostic, ExternalInput, ExternalInputAction, ExternalInputId,
+    ExternalPrice, FactoryId, FlowTarget, ProjectImport, RuntimeCommand, RuntimeState, ScopeAction,
+    TargetId, state,
+};
 #[path = "support/edit_project.rs"]
 mod edit_project;
 use edit_project::{F, P};
@@ -31,7 +36,7 @@ fn add(flow: DualVar, penalty: f64) -> AppMessage {
     ordinary(ExternalInputAction::add(flow, penalty))
 }
 
-fn price(flow: impl Into<metatorio_runtime::analysis::Resource>, penalty: f64) -> ExternalPrice {
+fn price(flow: impl Into<metatorio_core::Resource>, penalty: f64) -> ExternalPrice {
     ExternalPrice {
         resource: flow.into(),
         penalty,

@@ -1,14 +1,14 @@
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::ScopeAction;
+use metatorio_factorio_project::ScopeAction;
 #[cfg(feature = "highs")]
-use metatorio_runtime::{SettingAction, settings::fields};
-use metatorio_runtime::{
+use metatorio_factorio_project::{SettingAction, settings::fields};
+use metatorio_factorio_project::{
     document::AppDocument,
     id::{FactoryId, ProjectId},
     message::{AppMessage, RuntimeCommand},
-    solve::Runtime,
     state::read::ReadScope,
 };
+use metatorio_runtime::solve::Runtime;
 use serde_json::{Value, json};
 
 fn universe_rows(runtime: &Runtime) -> ReadScope<'_> {
@@ -182,7 +182,7 @@ fn invalid_location_parity() {
         json!({"id":2}),
         json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}}]}),
     );
-    use metatorio_runtime::{FactoryContextAction, MechanicId};
+    use metatorio_factorio_project::{FactoryContextAction, MechanicId};
     let project = ProjectId(1);
     let bad_planet = "not-a-planet";
     let a = AppMessage::edit(
@@ -221,8 +221,8 @@ fn rare_transfer_candidate_parity() {
     r.dispatch(AppMessage::edit(
         ProjectId(1),
         FactoryId(3),
-        ScopeAction::MechanicList(metatorio_runtime::MechanicListAction::Remove {
-            mechanic: metatorio_runtime::MechanicId(20),
+        ScopeAction::MechanicList(metatorio_factorio_project::MechanicListAction::Remove {
+            mechanic: metatorio_factorio_project::MechanicId(20),
         }),
     ))
     .unwrap();
@@ -248,7 +248,7 @@ fn rare_transfer_candidate_parity() {
         assert!((row.amount - 1.).abs() < 1e-9);
         *cost
     };
-    let manual = cost(&before.status, metatorio_runtime::MechanicId(20));
+    let manual = cost(&before.status, metatorio_factorio_project::MechanicId(20));
     assert!(manual > 0.);
     for result in [&after.status, &replay.status] {
         assert!((cost(result, shipment.id) - manual).abs() < 1e-8);
@@ -305,7 +305,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
     let plan = runtime
         .factory_snapshot(ProjectId(1), FactoryId(3))
         .unwrap()
-        .prepare_cleanup(metatorio_runtime::message::CleanupAction::RemoveUnused)
+        .prepare_cleanup(metatorio_factorio_project::message::CleanupAction::RemoveUnused)
         .unwrap();
     let (result, witnesses) = plan.apply(&mut runtime).unwrap();
     assert!(result.changed);
@@ -317,7 +317,10 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
     assert_eq!(runtime.state().revision(), revision + 1);
     let rows = universe_rows(&runtime);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows.row_id(0), Some(metatorio_runtime::MechanicId(20)));
+    assert_eq!(
+        rows.row_id(0),
+        Some(metatorio_factorio_project::MechanicId(20))
+    );
     runtime
         .dispatch(
             serde_json::from_value(
@@ -344,7 +347,7 @@ fn cancelled_universe_planning_never_mutates_document() {
     let result = cancellation.scope(|| snapshot.plan(|_| panic!("cancelled work must not start")));
     assert!(matches!(
         result,
-        Err(metatorio_runtime::RuntimeError::SolveCancelled)
+        Err(metatorio_factorio_project::RuntimeError::SolveCancelled)
     ));
     assert!(runtime.state().history_status().workspace.undo.is_none());
 }
@@ -357,10 +360,10 @@ fn headless_cleanup_executes_the_universe_command() {
     );
     let before = runtime.state().read_snapshot();
     let effect = runtime
-        .run_command(&metatorio_runtime::RuntimeCommand::Cleanup {
+        .run_command(&metatorio_factorio_project::RuntimeCommand::Cleanup {
             project: ProjectId(1),
             target: FactoryId(3),
-            action: metatorio_runtime::message::CleanupAction::RemoveUnused,
+            action: metatorio_factorio_project::message::CleanupAction::RemoveUnused,
         })
         .unwrap();
     let metatorio_runtime::solve::CommandEffect::Solve(solved) = effect else {
@@ -414,7 +417,7 @@ fn unsupported_backend_is_not_relabelled_as_infeasible() {
     doc.projects[0].settings.solver = metatorio_solver::LpSolver::Clarabel;
     let mut runtime = open(doc);
     let error = runtime.auto_plan(ProjectId(1), FactoryId(3)).unwrap_err();
-    let metatorio_runtime::RuntimeError::Diagnostic(diagnostic) = error else {
+    let metatorio_factorio_project::RuntimeError::Diagnostic(diagnostic) = error else {
         panic!("expected structured diagnostic")
     };
     assert!(diagnostic.message.contains("unavailable") || diagnostic.message.contains("不支持"));

@@ -1,19 +1,20 @@
 //! Exercise the complete LP outside the delayed pricing path. Keep an
 //! independent physical comparison small enough to run without a Py dump.
 use super::*;
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::FlowTarget;
 #[path = "enumerated/candidate_prices.rs"]
 mod candidate_prices;
 use metatorio_core::{LocalActivity, Location, RecipeMechanic};
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     MechanicId, MechanicKind, ProductionEntry,
-    analysis::{AnalysisQuery, AnalysisResult, Budget, Indicator},
+    budget::{Budget, Indicator},
 };
+use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
 use serde_json::json;
 
 /// Exercise the assembled LP with exact effect compression. An upper
@@ -551,7 +552,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         let error = book
             .try_page(0, usize::MAX, None, |block| {
                 inspected += block.len();
-                Err(metatorio_runtime::RuntimeError::InvalidOperation(
+                Err(metatorio_factorio_project::RuntimeError::InvalidOperation(
                     "response too large",
                 ))
             })

@@ -2,10 +2,10 @@
 //! no launch capacity for sale, and two physically different rocket grades.
 use super::{import, install, near, reopen, script, select_providers};
 use metatorio_factorio_catalog::processes::{DualVar, Location, Resource};
+use metatorio_factorio_project::{FactoryId, ProjectId};
 use metatorio_games::Preference;
 use metatorio_runtime::{
-    FactoryId, ProjectId, Runtime, ScopedSolution, SolveStatus, factorio::Project,
-    solve::PlanMethod,
+    Runtime, ScopedSolution, SolveStatus, factorio::Project, solve::PlanMethod,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -196,7 +196,7 @@ fn a_powered_loader_charges_per_piece_and_draws_coolant_per_machine() {
 
 #[test]
 fn only_the_fixed_byproduct_can_be_unlocked_by_transporting_an_available_item() {
-    use metatorio_runtime::{AppMessage, SettingAction};
+    use metatorio_factorio_project::{AppMessage, SettingAction};
 
     let dir = tempfile::tempdir().unwrap();
     let source = r#"

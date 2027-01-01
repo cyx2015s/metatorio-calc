@@ -3,10 +3,10 @@ use crate::app::DEMO_DUMP;
 
 use metatorio_core::{DualVar, IdWithQuality, Location, Resource};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    AppDocument, AppMessage, FactoryId, HistoryAction, MechanicAction, Runtime, ScopeAction,
-    TemperatureEdit,
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, FactoryId, HistoryAction, MechanicAction, ScopeAction, TemperatureEdit,
 };
+use metatorio_runtime::Runtime;
 use serde_json::{Value, json};
 
 mod environment;
@@ -262,10 +262,12 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     // cold site requires a separate heating flow even though the nominal
     // operating point is identical. The return loop survives both views.
     let before = host.runtime.lock().unwrap().state().checkpoint();
-    let planned = metatorio_runtime::NewMechanic::new(metatorio_runtime::MechanicKind::Process)
-        .with(metatorio_runtime::MechanicAction::Select(
-            metatorio_runtime::SelectionEdit::Process(key("cycle")),
-        ));
+    let planned = metatorio_factorio_project::NewMechanic::new(
+        metatorio_factorio_project::MechanicKind::Process,
+    )
+    .with(metatorio_factorio_project::MechanicAction::Select(
+        metatorio_factorio_project::SelectionEdit::Process(key("cycle")),
+    ));
     let rated = preview_template(&host, factory.clone(), planned.clone(), None)
         .await
         .unwrap();
@@ -286,14 +288,16 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
             .is_err()
     );
     let peer = Location::orbit("cold").named("dock");
-    let drop = metatorio_runtime::NewMechanic::new(metatorio_runtime::MechanicKind::Process)
-        .with(MechanicAction::Select(
-            metatorio_runtime::SelectionEdit::Process(route),
-        ))
-        .with(MechanicAction::Select(
-            metatorio_runtime::SelectionEdit::Item("plate".into()),
-        ))
-        .with(MechanicAction::SetPeer(peer.clone()));
+    let drop = metatorio_factorio_project::NewMechanic::new(
+        metatorio_factorio_project::MechanicKind::Process,
+    )
+    .with(MechanicAction::Select(
+        metatorio_factorio_project::SelectionEdit::Process(route),
+    ))
+    .with(MechanicAction::Select(
+        metatorio_factorio_project::SelectionEdit::Item("plate".into()),
+    ))
+    .with(MechanicAction::SetPeer(peer.clone()));
     let delivery = preview_template(&host, factory.clone(), drop, Some(Location::planet("cold")))
         .await
         .unwrap();

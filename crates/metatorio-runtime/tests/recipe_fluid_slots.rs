@@ -10,6 +10,10 @@ mod planner;
 use metatorio_core::{
     Context, DualVar, GameState, LocalActivity, RecipeMechanic, expand::expand_components,
 };
+use metatorio_factorio_project::{
+    AppMessage, ExternalInputId, LpSolver, MechanicAction, MechanicId, RuntimeError, ScopeAction,
+    SelectionEdit, TargetId,
+};
 use metatorio_runtime::{solve::factory_candidates, *};
 use order::{F, P, U};
 use planner::PlanMode;

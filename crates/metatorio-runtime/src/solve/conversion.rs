@@ -5,9 +5,9 @@ use super::{
     ExpandedVarId, MechanicId, MechanicSolution, ResourceBalance, RuntimeError, SolveDiagnostics,
     SolveResult, SolveStatus,
 };
-use crate::flow::FlowView;
 use metatorio_core::dimensions::{Balances, Domain as BoundDomain};
 use metatorio_core::dual_var::role as port;
+use metatorio_core::resource::FlowView;
 use metatorio_core::{DualVar, FlowId, Location, Resource, Temperature};
 use metatorio_data::{
     FluidComponent,
@@ -220,7 +220,10 @@ impl Origins {
         &self,
         solution: ProductionSolution<Resource, ExpandedVarId>,
         boundary: crate::boundary::Boundary<'_>,
-        address: (crate::ProjectId, crate::FactoryId),
+        address: (
+            metatorio_factorio_project::ProjectId,
+            metatorio_factorio_project::FactoryId,
+        ),
         solver: metatorio_solver::LpSolver,
         mut receipts: super::combustion::Receipts,
     ) -> SolveResult {
@@ -309,7 +312,7 @@ impl Origins {
     ) -> SolveDiagnostics {
         let mut diagnostics = SolveDiagnostics::from_solver(report);
         let trades = |rows: Vec<metatorio_production::Trade<Resource>>,
-                      resource: fn(&Resource) -> crate::analysis::Resource| {
+                      resource: fn(&Resource) -> metatorio_core::Resource| {
             rows.into_iter()
                 .map(|trade| crate::analysis::SupplyUsage {
                     resource: resource(&trade.resource),

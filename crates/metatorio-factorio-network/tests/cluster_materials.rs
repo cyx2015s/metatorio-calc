@@ -6,10 +6,13 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_network::{FactoryGraph, extract_factory_graph, partition};
 use metatorio_factorio_output::Settlement;
+use metatorio_factorio_project::{
+    AppDocument, FactoryDocument, FactoryId, MechanicId, ProductionEntry, ProjectDocument,
+    ProjectId,
+};
 use metatorio_network::{FlowEdge, Graph, Node, Role, SplitCostConfig, fafp_ns_partition};
 use metatorio_runtime::{
-    AppDocument, FactoryDocument, FactoryId, FactorySnapshot, MechanicId, ProductionEntry,
-    ProjectDocument, ProjectId, Runtime, ScopedSolution, SolveResult, SolveStatus,
+    FactorySnapshot, Runtime, ScopedSolution, SolveResult, SolveStatus,
     factorio::network::{FactoryClusterAnchor, FactoryClusterMember, Network},
 };
 use serde_json::{Value, json};
@@ -195,7 +198,7 @@ fn purchased_rare_wire_cannot_supply_the_normal_order() {
 
 #[test]
 fn identical_presses_do_not_pool_shipments_across_two_sites_on_one_planet() {
-    use metatorio_runtime::{AppMessage, MechanicListAction, ScopeAction, TargetAction};
+    use metatorio_factorio_project::{AppMessage, MechanicListAction, ScopeAction, TargetAction};
     let planet = Location::planet("nauvis");
     let dock = planet.clone().named("dock");
     let here = Resource::new(planet.clone(), wire().flow);
@@ -543,7 +546,7 @@ fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
     // when there would otherwise be no port at all to route.
     let mut stale = rt.state().read_snapshot().export_document();
     stale.projects[0].scopes[0].external_inputs.clear();
-    rt.replace_workspace(metatorio_runtime::RuntimeState::new(stale).unwrap())
+    rt.replace_workspace(metatorio_factorio_project::RuntimeState::new(stale).unwrap())
         .unwrap();
     assert!(snapshot(&rt).settlement(&result).is_err());
     result.report.supplies.clear();
@@ -823,7 +826,7 @@ fn a_provider_cannot_round_a_positive_share_down_to_zero() {
 
 #[test]
 fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
-    use metatorio_runtime::{AppMessage, RecipeProductivity, SettingAction};
+    use metatorio_factorio_project::{AppMessage, RecipeProductivity, SettingAction};
     let mut press = recipe(json!([]), one_wire());
     press["allow_productivity"] = json!(true);
     press["maximum_productivity"] = json!(3.);
@@ -878,7 +881,7 @@ fn an_unconfigured_row_cannot_supply_a_network_member() {
         enabled: true,
         ..Default::default()
     });
-    rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
+    rt.replace_workspace(metatorio_factorio_project::RuntimeState::new(doc).unwrap())
         .unwrap();
     let capture = snapshot(&rt);
     let solved = capture.solve().unwrap();
@@ -922,7 +925,7 @@ fn disabled_alias_cannot_relabel_the_active_graph_node() {
             .recipe
             .is_some_and(|recipe| recipe.id == "cheap");
     }
-    rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
+    rt.replace_workspace(metatorio_factorio_project::RuntimeState::new(doc).unwrap())
         .unwrap();
     let g = graph(&snapshot(&rt));
     assert!(
@@ -944,11 +947,12 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
         process::{Declaration, offshore},
     };
     use metatorio_factorio_catalog::processes;
-    use metatorio_games::{Games, Provider};
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         AppMessage, ApplicationAction, MechanicAction, MechanicKind, NewMechanic, ScopeAction,
-        SelectionEdit, TargetAction, factorio,
+        SelectionEdit, TargetAction,
     };
+    use metatorio_games::{Games, Provider};
+    use metatorio_runtime::factorio;
 
     let raw = json!({
         "quality":{"normal":{"level":0}},

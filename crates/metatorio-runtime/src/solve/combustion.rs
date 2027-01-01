@@ -10,8 +10,8 @@
 //! One row per (site, categories, ash, emissions vector), not per machine ×
 //! item × quality. Each real activity retains its cost, identity and energy.
 use super::{ExpandedVarId, FuelDraw, MechanicId, ResourceBalance, RuntimeError};
-use crate::flow::{FlowView, Resource};
 use metatorio_core::dual_var::role as port;
+use metatorio_core::resource::{FlowView, Resource};
 use metatorio_core::{DualVar, LocalActivity};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer};
@@ -618,11 +618,11 @@ impl Routing {
 // index once, before selecting either seed or delayed burner configurations.
 #[cfg(feature = "highs")]
 pub(crate) fn emission_sites<'a>(
-    budgets: &'a [crate::analysis::Budget],
-    targets: &'a [crate::FlowTarget<Resource>],
-    expressions: &'a [crate::TargetExpression<Resource>],
+    budgets: &'a [metatorio_factorio_project::budget::Budget],
+    targets: &'a [metatorio_factorio_project::FlowTarget<Resource>],
+    expressions: &'a [metatorio_factorio_project::TargetExpression<Resource>],
 ) -> impl Fn(Option<&metatorio_core::Location>) -> bool + 'a {
-    use crate::analysis::{Indicator, Measure};
+    use metatorio_factorio_project::budget::{Indicator, Measure};
     let mut sites = targets
         .iter()
         .map(|t| &t.flow)

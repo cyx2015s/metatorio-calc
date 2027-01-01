@@ -1,6 +1,6 @@
 use crate::HostState;
 use metatorio_factorio_host::app;
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     id::{FactoryId, ProjectId},
     state::DispatchResult,
 };
@@ -9,8 +9,8 @@ use metatorio_runtime::{
 #[specta::specta]
 pub(crate) fn parse_linear_indicator(
     json: String,
-) -> Result<metatorio_runtime::analysis::LinearIndicator, String> {
-    metatorio_runtime::analysis::LinearIndicator::parse(&json).map_err(|e| e.to_string())
+) -> Result<metatorio_factorio_project::budget::LinearIndicator, String> {
+    metatorio_factorio_project::budget::LinearIndicator::parse(&json).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -26,8 +26,8 @@ pub(crate) fn parse_exchange_ports(
 pub(crate) async fn analyze_exchange(
     host: HostState<'_>,
     run_id: String,
-    project: metatorio_runtime::ProjectId,
-    factory: metatorio_runtime::FactoryId,
+    project: metatorio_factorio_project::ProjectId,
+    factory: metatorio_factorio_project::FactoryId,
     input: app::exchange::Input,
     expected: metatorio_runtime::EditGuard,
 ) -> Result<app::exchange::Output, String> {
@@ -63,7 +63,7 @@ pub(crate) async fn apply_frontier(
     run_id: String,
     frontier_ticket: String,
     index: usize,
-    expected: Option<Vec<metatorio_runtime::analysis::Budget>>,
+    expected: Option<Vec<metatorio_factorio_project::budget::Budget>>,
 ) -> Result<DispatchResult, String> {
     app::apply_frontier(&host, &run_id, &frontier_ticket, index, expected).await
 }
@@ -73,7 +73,7 @@ pub(crate) async fn apply_frontier(
 pub(crate) async fn solve_scope(
     host: HostState<'_>,
     project: ProjectId,
-    target: metatorio_runtime::FactoryId,
+    target: metatorio_factorio_project::FactoryId,
 ) -> Result<metatorio_factorio_host::events::SolutionEvent, String> {
     app::solve_offlock(&host, project, target).await
 }

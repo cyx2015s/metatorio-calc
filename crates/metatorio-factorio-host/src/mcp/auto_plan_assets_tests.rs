@@ -1,14 +1,14 @@
 //! Real-context tests of the actual MCP handlers, including asynchronous writeback.
 //! No GUI, running game, network listener or user application directory is needed.
 use super::*;
-use metatorio_runtime::FactoryId;
-#[cfg(feature = "highs")]
-use metatorio_runtime::{SolveStatus, settings::fields};
+use metatorio_factorio_project::FactoryId;
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 use std::time::Duration;
 #[cfg(feature = "highs")]
 use std::time::Instant;
+#[cfg(feature = "highs")]
+use {metatorio_factorio_project::settings::fields, metatorio_runtime::SolveStatus};
 
 // Keep protocol and standalone validation tests on every backend.
 // Calls through auto_plan, including rejected requests, require HiGHS in tests.
@@ -196,7 +196,7 @@ async fn finish(mcp: &FactoryTools, ids: &Value) -> Value {
 }
 
 // Full wire-document comparisons must cover untouched tables too.
-fn export_for_comparison(state: &FactorioEditor) -> metatorio_runtime::AppDocument {
+fn export_for_comparison(state: &FactorioEditor) -> metatorio_factorio_project::AppDocument {
     let frame = state.runtime.lock().unwrap().state().read_snapshot();
     frame.export_document()
 }
@@ -538,7 +538,7 @@ async fn dispatch_new_project_returns_its_empty_factory_and_replays_ids() {
 
 #[tokio::test]
 async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
-    use metatorio_runtime::{AppDocument, HistoryAction, RuntimeState};
+    use metatorio_factorio_project::{AppDocument, HistoryAction, RuntimeState};
 
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
@@ -645,7 +645,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     .unwrap();
     assert_eq!(
         undo.history.focus.unwrap().target,
-        Some(metatorio_runtime::FactoryId(2).into())
+        Some(metatorio_factorio_project::FactoryId(2).into())
     );
     let restored = crate::app::sync_document(&mcp.host, Some(delta.revision))
         .await
@@ -675,7 +675,9 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
 
 #[tokio::test]
 async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
-    use metatorio_runtime::{AppDocument, HistoryAction, RuntimeState, analysis::LinearIndicator};
+    use metatorio_factorio_project::{
+        AppDocument, HistoryAction, RuntimeState, budget::LinearIndicator,
+    };
 
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);

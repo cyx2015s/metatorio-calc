@@ -4,13 +4,13 @@
 use super::*;
 #[cfg(feature = "highs")]
 use metatorio_core::Accessible;
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::ProductionEntry;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_project::ProductionEntry;
 use metatorio_runtime::SolveStatus;
-use metatorio_runtime::analysis::PlanColumn;
 use metatorio_solver::LpSolver;
 
 fn setup(
@@ -138,7 +138,7 @@ fn resource_metric(linear: bool) -> Indicator {
 #[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
 #[test]
 fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
-    use metatorio_runtime::message::CleanupAction;
+    use metatorio_factorio_project::message::CleanupAction;
     for (temperature, destination) in [(165, [120, 200]), (500, [165, 165])] {
         let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |p| {
             let f = p.factories_mut().next().unwrap();
@@ -205,7 +205,8 @@ fn vertex_solvers() -> impl Iterator<Item = LpSolver> {
 #[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
 #[test]
 fn cleanup_removes_all_idle_grade_rows_while_replaying_the_interval_order() {
-    use metatorio_runtime::{message::CleanupAction, solve::CommandEffect};
+    use metatorio_factorio_project::message::CleanupAction;
+    use metatorio_runtime::solve::CommandEffect;
 
     let action = CleanupAction::RemoveUnused;
     let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |p| {
@@ -270,7 +271,7 @@ fn cleanup_removes_all_idle_grade_rows_while_replaying_the_interval_order() {
 
 #[test]
 fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
-    use metatorio_runtime::message::CleanupAction;
+    use metatorio_factorio_project::message::CleanupAction;
     let mut rt = setup(LpSolver::default(), false, false, |p| {
         p.factories_mut()
             .next()

@@ -3,12 +3,11 @@
 //! cheapest one in the other case. Its regular outputs have zero price.
 
 use super::*;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::analysis::{
-    Budget, Indicator, LinearIndicator, LinearTerm, Measure, Resource,
-};
+use metatorio_core::Resource;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use serde_json::json;
 
 fn id(name: &str) -> IdWithQuality {
@@ -146,8 +145,8 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
 
 #[test]
 fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
+    use metatorio_factorio_project::{MechanicId, MechanicKind, ProductionEntry};
     use metatorio_runtime::solve::AutoPlanStage;
-    use metatorio_runtime::{MechanicId, MechanicKind, ProductionEntry};
 
     let (store, mut doc) = side_project(1., Some(1.5));
     doc.projects[0].settings.solver = ProjectSettings::default().solver;
@@ -292,7 +291,7 @@ fn two_sided_soft_requirement_prices_delayed_work_in_physical_units() {
 
 #[test]
 fn impossible_budget_leaves_no_partial_plan_or_history() {
-    use metatorio_runtime::{AppMessage, BudgetEdit, ScopeAction};
+    use metatorio_factorio_project::{AppMessage, BudgetEdit, ScopeAction};
 
     column_generation_session(|| {
         let (store, doc) = side_project(1., Some(0.75));
@@ -379,13 +378,13 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
 #[test]
 fn low_level_universe_pricing_cannot_drop_independent_rows() {
     let (store, doc) = side_project(1., None);
-    let id = metatorio_runtime::FactoryId(3);
+    let id = metatorio_factorio_project::FactoryId(3);
     // With no purchase ports only the main machine can run. Two units
     // of work cost two, unless there is nowhere to put the gears.
     let solve = |min, max, strict_sink| {
         let mut doc = doc.clone();
         doc.projects[0].scopes.push(
-            metatorio_runtime::FactoryDocument {
+            metatorio_factorio_project::FactoryDocument {
                 discover_sites: true,
                 id,
                 strict_sink,
@@ -412,7 +411,8 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
     let (running, cost, _) = solve(Some(2.), None, false).unwrap();
     assert!(!running.is_empty());
     assert!((cost - 2.).abs() < 1e-8, "{cost}");
-    let failure = metatorio_runtime::Diagnostic::from(solve(Some(2.), None, true).unwrap_err());
+    let failure =
+        metatorio_factorio_project::Diagnostic::from(solve(Some(2.), None, true).unwrap_err());
     assert_eq!(
         failure.reason,
         Some(metatorio_solver::FailureReason::Infeasible),

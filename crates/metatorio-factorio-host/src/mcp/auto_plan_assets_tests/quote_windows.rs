@@ -1,10 +1,8 @@
 //! Pagination uses the same live guards for MCP and desktop clients.
 use super::*;
 use crate::app;
-use metatorio_runtime::{
-    AppDocument, RuntimeState,
-    analysis::{AnalysisQuery, AnalysisRequest, AnalysisResult},
-};
+use metatorio_factorio_project::{AppDocument, RuntimeState};
+use metatorio_runtime::analysis::{AnalysisQuery, AnalysisRequest, AnalysisResult};
 
 fn catalog() -> PrototypeStore {
     press(7, 8)

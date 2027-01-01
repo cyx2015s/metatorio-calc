@@ -1,6 +1,7 @@
 //! Real SE regression with archived prices and a pinned set of invalid
 //! configurations. Input files never become save destinations.
 use metatorio_data::dump;
+use metatorio_factorio_project::{AppMessage, HistoryAction, MechanicId, ProjectImport};
 use metatorio_runtime::*;
 use std::{fs, path::PathBuf, time::Instant};
 

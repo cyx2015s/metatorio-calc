@@ -1,8 +1,11 @@
 //! Third-party file metadata uses only the public World and project APIs.
-use metatorio_runtime::{
-    state::{DisplayAnnotation, Entity, RowAnnotation, RowAnnotations},
-    *,
+use metatorio_factorio_project::state::{DisplayAnnotation, Entity, RowAnnotation, RowAnnotations};
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, CleanupAction, DocumentUpdate, FactoryId, HistoryFocus, MechanicId,
+    MechanicListAction, ProjectAction, ProjectId, ProjectImport, RuntimeCommand, RuntimeState,
+    ScopeAction, write_document_file,
 };
+use metatorio_runtime::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -719,7 +722,8 @@ fn a_workspace_replacement_never_authorizes_an_old_ticket_at_the_same_revision()
 #[cfg(any(feature = "microlp", feature = "highs"))]
 #[test]
 fn a_new_annotation_invalidates_pending_cleanup_and_frontier_apply_but_not_the_solve() {
-    use metatorio_runtime::analysis::{AnalysisQuery, Indicator};
+    use metatorio_factorio_project::budget::Indicator;
+    use metatorio_runtime::analysis::AnalysisQuery;
     let power = json!({"location":{"kind":"space"},"flow":"Electricity"});
     let doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,
         "factories":[{"id":2,"strict_source":true,
@@ -792,7 +796,7 @@ fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() 
         .unwrap();
     for plan in stale {
         assert!(
-            plan.publish(&mut rt, &[] as &[analysis::PlanColumn])
+            plan.publish(&mut rt, &[] as &[metatorio_core::PlanColumn])
                 .is_err()
         );
     }

@@ -2,13 +2,17 @@
 //! describe the original material ports of the failing problem.
 #![cfg(feature = "highs")]
 
+use metatorio_core::PlanColumn;
+use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::analysis::PlanColumn;
-use metatorio_runtime::{
-    analysis::{Budget, Indicator, Resource},
-    *,
+use metatorio_factorio_project::budget::{Budget, Indicator};
+use metatorio_factorio_project::{
+    AppDocument, Diagnostic, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
+    FlowTarget, LpSolver, MechanicId, ProductionEntry, ProjectDocument, ProjectId, ProjectSettings,
+    TargetId,
 };
+use metatorio_runtime::*;
 use metatorio_solver::FailureReason;
 use serde_json::json;
 

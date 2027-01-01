@@ -1,6 +1,6 @@
 use super::*;
 use metatorio_core::{BeaconConfig, DualVar, LocalActivity, ModuleConfig, expand::expand};
-use metatorio_runtime::SelectionEdit;
+use metatorio_factorio_project::SelectionEdit;
 
 fn module() -> IdWithQuality {
     IdWithQuality::from("gain")
@@ -315,7 +315,7 @@ fn a_known_item_is_not_always_a_module_or_a_known_machine_a_beacon() {
         r.dispatch(AppMessage::edit(
             P,
             U,
-            ScopeAction::MechanicList(metatorio_runtime::MechanicListAction::SetEnabled {
+            ScopeAction::MechanicList(metatorio_factorio_project::MechanicListAction::SetEnabled {
                 mechanic: MechanicId(5),
                 enabled: false,
             }),
@@ -406,10 +406,10 @@ fn world_picker_uses_the_committed_recipient_and_real_quality_capacity() {
             }))
         );
         for other in [
-            Pick::Prototype(metatorio_runtime::PrototypeRole::Resource),
+            Pick::Prototype(metatorio_factorio_project::PrototypeRole::Resource),
             Pick::BeaconModule { beacon: 1 },
             Pick::Fuel,
-            Pick::Prototype(metatorio_runtime::PrototypeRole::Fluid),
+            Pick::Prototype(metatorio_factorio_project::PrototypeRole::Fluid),
         ] {
             assert!(other.options(store, row).is_err(), "{other:?}");
         }
@@ -434,11 +434,11 @@ fn world_picker_uses_the_committed_recipient_and_real_quality_capacity() {
         ..Default::default()
     });
     assert_eq!(
-        Pick::Prototype(metatorio_runtime::PrototypeRole::Resource)
+        Pick::Prototype(metatorio_factorio_project::PrototypeRole::Resource)
             .options(store, drill.components())
             .unwrap(),
         Some(Choices::Prototype {
-            role: metatorio_runtime::PrototypeRole::Resource,
+            role: metatorio_factorio_project::PrototypeRole::Resource,
             inherited_name: None,
             names: vec!["ore".into()]
         })
@@ -459,7 +459,7 @@ fn world_picker_keeps_a_boilers_working_fluid_separate_from_its_fuel() {
         (
             "b",
             Some(Choices::Prototype {
-                role: metatorio_runtime::PrototypeRole::Fluid,
+                role: metatorio_factorio_project::PrototypeRole::Fluid,
                 inherited_name: Some("water".into()),
                 names: vec!["water".into()],
             }),
@@ -472,7 +472,7 @@ fn world_picker_keeps_a_boilers_working_fluid_separate_from_its_fuel() {
             ..Default::default()
         });
         assert_eq!(
-            Pick::Prototype(metatorio_runtime::PrototypeRole::Fluid)
+            Pick::Prototype(metatorio_factorio_project::PrototypeRole::Fluid)
                 .options(&store, boiler.components())
                 .unwrap(),
             water

@@ -3,15 +3,16 @@
 //! signed physical units per second, independent of internal LP scaling.
 
 use crate::{
-    FactoryFrame, SolveResult, SolveStatus,
-    flow::{FlowView, Resource},
+    SolveResult, SolveStatus,
     solve::{
         ResourceBalance, SolveDiagnostics, conversion, inputs::append_expressions,
         unconstrained_flow,
     },
 };
 use metatorio_core::Accessibility;
+use metatorio_core::resource::{FlowView, Resource};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::FactoryFrame;
 use metatorio_production::Delivery;
 use metatorio_solver::{AIndexMap, CompensatedSum};
 
@@ -84,17 +85,9 @@ fn crossing(
     }
 }
 
-impl FactoryFrame {
-    /// Direct equations form the prefix in first-occurrence order. The
-    /// remaining RHS entries are expression constants and private routing
-    /// equations, neither of which sets a per-resource target.
-    pub(crate) fn boundary(&self, rhs: impl Iterator<Item = f64>) -> Boundary<'_> {
-        Boundary::of(&self.requirements, self.strict_sink, rhs)
-    }
-}
 impl<'a> Boundary<'a> {
     pub(crate) fn of(
-        order: &'a crate::solve::Requirements,
+        order: &'a metatorio_factorio_project::frame::Requirements,
         strict_sink: bool,
         mut rhs: impl Iterator<Item = f64>,
     ) -> Self {
@@ -171,183 +164,178 @@ impl<'a> Boundary<'a> {
     }
 }
 
-impl FactoryFrame {
-    /// Match the public receipts to the bound frame. Settlement is only
-    /// complete after physical replay supplies the scale of cancelling flows.
-    pub(crate) fn receipts(
-        &self,
-        result: &SolveResult,
-        store: &PrototypeStore,
-        accessibility: &Accessibility,
-    ) -> Result<Settlement, String> {
-        if result.scope != self.id {
-            return Err("求解结果来自另一座工厂。".into());
-        }
-        let SolveStatus::Solved { flows, .. } = &result.status else {
-            return Err("工厂未求解成功。".into());
-        };
-        let prices = self
-            .source_prices(
-                store,
-                accessibility,
-                self.budgets.iter().map(|b| &b.metric),
-                &[],
-            )
-            .map_err(|e| e.to_string())?;
-        self.settle_flows(flows, &result.report, store, &prices)
+/// Match the public receipts to the bound frame. Settlement is only
+/// complete after physical replay supplies the scale of cancelling flows.
+pub(crate) fn receipts(
+    frame: &FactoryFrame,
+    result: &SolveResult,
+    store: &PrototypeStore,
+    accessibility: &Accessibility,
+) -> Result<Settlement, String> {
+    if result.scope != frame.id {
+        return Err("求解结果来自另一座工厂。".into());
     }
+    let SolveStatus::Solved { flows, .. } = &result.status else {
+        return Err("工厂未求解成功。".into());
+    };
+    let prices = frame
+        .source_prices(
+            store,
+            accessibility,
+            frame.budgets.iter().map(|b| &b.metric),
+            &[],
+        )
+        .map_err(|e| e.to_string())?;
+    settle_flows(frame, flows, &result.report, store, &prices)
 }
 
-impl FactoryFrame {
-    fn settle_flows(
-        &self,
-        flows: &[ResourceBalance],
-        report: &SolveDiagnostics,
-        store: &PrototypeStore,
-        prices: &metatorio_solver::Sparse<Resource>,
-    ) -> Result<Settlement, String> {
-        let mut expressions = Vec::new();
-        append_expressions(&mut expressions, &self.target_expressions)
-            .map_err(|e| e.to_string())?;
-        let mut ports = AIndexMap::<Resource, BoundaryPort>::default();
-        // Direct orders own a port even at zero RHS. Expression support
-        // comes from the actual compiled coefficients in document order.
-        for (key, amount) in self.direct_targets() {
-            ports.entry(key).or_default().goal = Some(amount);
-        }
-        for key in expressions.iter().flat_map(|e| e.coefficients.keys()) {
-            ports.entry(key.clone()).or_default();
-        }
-        let goal_count = ports.len();
-        for b in flows {
-            if !b.amount.is_finite()
-                || ports
-                    .entry(b.resource.clone())
-                    .or_default()
-                    .solved
-                    .replace(b.amount)
-                    .is_some()
-            {
-                return Err(format!("求解流量重复或无效 {:?}", b.resource));
-            }
-        }
-        for (rows, purchase) in [(&report.supplies, true), (&report.disposals, false)] {
-            for t in rows {
-                let mut key = t.resource.clone();
-                // Reports expose the price key. A generic heat purchase
-                // belongs to HeatSupply until its transfer is applied.
-                if purchase {
-                    if let std::borrow::Cow::Owned(inlet) = key.purchase_port() {
-                        key = inlet;
-                    }
-                    let Some(price) = prices.get(&key) else {
-                        return Err(format!("外购 {key:?} 在当前工厂没有对应的供给来源。"));
-                    };
-                    // The report multiplies the unscaled quantity by this
-                    // same price. Do not apply an LP feasibility tolerance.
-                    if t.amount * price != t.cost {
-                        return Err(format!("外购 {key:?} 的费用与工厂价格不符。"));
-                    }
-                }
-                let exchange = &mut ports.entry(key).or_default().exchange;
-                let slot = if purchase {
-                    &mut exchange.purchase
-                } else {
-                    &mut exchange.disposal
-                };
-                if !t.amount.is_finite() || t.amount <= 0. || !t.cost.is_finite() || *slot != 0. {
-                    return Err(format!("工厂解含无效或重复的 {:?} 交易", t.resource));
-                }
-                *slot = t.amount;
-            }
-        }
-        // A pure transaction may have supplied the only port for a receipt.
-        let mut boundary = AIndexMap::default();
-        for receipt in &report.boundary {
-            let key = &receipt.resource;
-            let Some(index) = ports.get_index_of(key) else {
-                return Err(format!(
-                    "工厂解的边界流量 {key:?} 没有对应的生产或交易记录。"
-                ));
-            };
-            if boundary.insert(index, receipt).is_some() {
-                return Err(format!("工厂解含重复的边界流量 {key:?}"));
-            }
-        }
-        let transfers = conversion::bind_transfers(store, flows, &report.transfers, |key| {
-            ports.get(key).is_some_and(|port| port.solved.is_some())
-        })?;
-        for (index, (key, port)) in ports.iter_mut().enumerate() {
-            let direct = port.goal;
-            let e = &mut port.exchange;
-            let physical = port.solved.unwrap_or_default();
-            let actual = net(physical, e.purchase, e.disposal);
-            if !actual.is_finite() || direct.is_some_and(|x| !x.is_finite()) {
-                return Err(format!("{key:?} 净物流量或目标无效"));
-            }
-            let receipt = boundary.get(&index);
-            let order = index < goal_count;
-            let open = receipt.is_some_and(|p| p.role == BoundaryRole::OpenInput);
-            let allow_surplus = !order && surplus_allowed(key, self.strict_sink);
-            // Only the solver saw all declarations, including idle producers.
-            // Check an open inlet's eligibility without inferring it from a deficit.
-            if open
-                && (self.strict_source
-                    || prices.contains_key(key)
-                    || key.flow().internal()
-                    || unconstrained_flow(key.flow())
-                    || port.solved.is_none()
-                    || actual > 0.)
-            {
-                return Err(format!("工厂解含无效的开放输入 {key:?}"));
-            }
-            if receipt.map(|p| (p.role, p.amount)) != crossing(actual, order, open, allow_surplus)
-                || receipt.and_then(|p| p.direct_target) != direct
-            {
-                return Err(format!("工厂 {key:?} 的边界记录与目标或净流量不符。"));
-            }
-            // Every member of an equation is an order port. Repeated
-            // membership does not create additional outlets.
-            if order {
-                port.goal = Some(direct.unwrap_or(actual));
-            }
-            if direct.is_none() && (order || unconstrained_flow(key.flow())) {
-                continue;
-            }
-            if open {
-                e.open_input = -actual;
-            }
-            let delivery = Delivery {
-                target: direct.unwrap_or(0.),
-                allow_surplus,
-            };
-            let receipt = delivery
-                .settle(actual + e.open_input)
-                .map_err(|e| e.to_string())?;
-            e.surplus = receipt.surplus;
-        }
-        for (row, spec) in self.target_expressions.iter().zip(expressions) {
-            let mut sum = CompensatedSum::default();
-            let mut scale = spec.constant.abs();
-            for (key, coefficient) in spec.coefficients {
-                let value = ports[&key].goal.expect("compiled expression member");
-                let term = value * coefficient;
-                sum.add(term);
-                scale += term.abs();
-            }
-            let actual = sum.value();
-            if !scale.is_finite()
-                || !actual.is_finite()
-                || (actual - spec.constant).abs() > 2e-7 * scale
-            {
-                return Err(format!(
-                    "目标表达式 #{} 的净产出加外购减处置得到 {actual}，期望 {}。",
-                    row.id.0, spec.constant
-                ));
-            }
-        }
-        Ok(Settlement::new(ports, transfers))
+fn settle_flows(
+    frame: &FactoryFrame,
+    flows: &[ResourceBalance],
+    report: &SolveDiagnostics,
+    store: &PrototypeStore,
+    prices: &metatorio_solver::Sparse<Resource>,
+) -> Result<Settlement, String> {
+    let mut expressions = Vec::new();
+    append_expressions(&mut expressions, &frame.target_expressions).map_err(|e| e.to_string())?;
+    let mut ports = AIndexMap::<Resource, BoundaryPort>::default();
+    // Direct orders own a port even at zero RHS. Expression support
+    // comes from the actual compiled coefficients in document order.
+    for (key, amount) in crate::solve::inputs::targets(&frame.targets) {
+        ports.entry(key).or_default().goal = Some(amount);
     }
+    for key in expressions.iter().flat_map(|e| e.coefficients.keys()) {
+        ports.entry(key.clone()).or_default();
+    }
+    let goal_count = ports.len();
+    for b in flows {
+        if !b.amount.is_finite()
+            || ports
+                .entry(b.resource.clone())
+                .or_default()
+                .solved
+                .replace(b.amount)
+                .is_some()
+        {
+            return Err(format!("求解流量重复或无效 {:?}", b.resource));
+        }
+    }
+    for (rows, purchase) in [(&report.supplies, true), (&report.disposals, false)] {
+        for t in rows {
+            let mut key = t.resource.clone();
+            // Reports expose the price key. A generic heat purchase
+            // belongs to HeatSupply until its transfer is applied.
+            if purchase {
+                if let std::borrow::Cow::Owned(inlet) = key.purchase_port() {
+                    key = inlet;
+                }
+                let Some(price) = prices.get(&key) else {
+                    return Err(format!("外购 {key:?} 在当前工厂没有对应的供给来源。"));
+                };
+                // The report multiplies the unscaled quantity by this
+                // same price. Do not apply an LP feasibility tolerance.
+                if t.amount * price != t.cost {
+                    return Err(format!("外购 {key:?} 的费用与工厂价格不符。"));
+                }
+            }
+            let exchange = &mut ports.entry(key).or_default().exchange;
+            let slot = if purchase {
+                &mut exchange.purchase
+            } else {
+                &mut exchange.disposal
+            };
+            if !t.amount.is_finite() || t.amount <= 0. || !t.cost.is_finite() || *slot != 0. {
+                return Err(format!("工厂解含无效或重复的 {:?} 交易", t.resource));
+            }
+            *slot = t.amount;
+        }
+    }
+    // A pure transaction may have supplied the only port for a receipt.
+    let mut boundary = AIndexMap::default();
+    for receipt in &report.boundary {
+        let key = &receipt.resource;
+        let Some(index) = ports.get_index_of(key) else {
+            return Err(format!(
+                "工厂解的边界流量 {key:?} 没有对应的生产或交易记录。"
+            ));
+        };
+        if boundary.insert(index, receipt).is_some() {
+            return Err(format!("工厂解含重复的边界流量 {key:?}"));
+        }
+    }
+    let transfers = conversion::bind_transfers(store, flows, &report.transfers, |key| {
+        ports.get(key).is_some_and(|port| port.solved.is_some())
+    })?;
+    for (index, (key, port)) in ports.iter_mut().enumerate() {
+        let direct = port.goal;
+        let e = &mut port.exchange;
+        let physical = port.solved.unwrap_or_default();
+        let actual = net(physical, e.purchase, e.disposal);
+        if !actual.is_finite() || direct.is_some_and(|x| !x.is_finite()) {
+            return Err(format!("{key:?} 净物流量或目标无效"));
+        }
+        let receipt = boundary.get(&index);
+        let order = index < goal_count;
+        let open = receipt.is_some_and(|p| p.role == BoundaryRole::OpenInput);
+        let allow_surplus = !order && surplus_allowed(key, frame.strict_sink);
+        // Only the solver saw all declarations, including idle producers.
+        // Check an open inlet's eligibility without inferring it from a deficit.
+        if open
+            && (frame.strict_source
+                || prices.contains_key(key)
+                || key.flow().internal()
+                || unconstrained_flow(key.flow())
+                || port.solved.is_none()
+                || actual > 0.)
+        {
+            return Err(format!("工厂解含无效的开放输入 {key:?}"));
+        }
+        if receipt.map(|p| (p.role, p.amount)) != crossing(actual, order, open, allow_surplus)
+            || receipt.and_then(|p| p.direct_target) != direct
+        {
+            return Err(format!("工厂 {key:?} 的边界记录与目标或净流量不符。"));
+        }
+        // Every member of an equation is an order port. Repeated
+        // membership does not create additional outlets.
+        if order {
+            port.goal = Some(direct.unwrap_or(actual));
+        }
+        if direct.is_none() && (order || unconstrained_flow(key.flow())) {
+            continue;
+        }
+        if open {
+            e.open_input = -actual;
+        }
+        let delivery = Delivery {
+            target: direct.unwrap_or(0.),
+            allow_surplus,
+        };
+        let receipt = delivery
+            .settle(actual + e.open_input)
+            .map_err(|e| e.to_string())?;
+        e.surplus = receipt.surplus;
+    }
+    for (row, spec) in frame.target_expressions.iter().zip(expressions) {
+        let mut sum = CompensatedSum::default();
+        let mut scale = spec.constant.abs();
+        for (key, coefficient) in spec.coefficients {
+            let value = ports[&key].goal.expect("compiled expression member");
+            let term = value * coefficient;
+            sum.add(term);
+            scale += term.abs();
+        }
+        let actual = sum.value();
+        if !scale.is_finite()
+            || !actual.is_finite()
+            || (actual - spec.constant).abs() > 2e-7 * scale
+        {
+            return Err(format!(
+                "目标表达式 #{} 的净产出加外购减处置得到 {actual}，期望 {}。",
+                row.id.0, spec.constant
+            ));
+        }
+    }
+    Ok(Settlement::new(ports, transfers))
 }
 
 /// Check in physical units, after measuring throughput at this exact address.
@@ -382,8 +370,9 @@ pub(crate) fn check_balance(key: &Resource, port: &BoundaryPort, gross: f64) -> 
 #[cfg(all(test, feature = "highs"))]
 #[test]
 fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
-    use crate::{FactoryId, ProjectId, Runtime};
+    use crate::Runtime;
     use metatorio_core::{DualVar, IdWithQuality};
+    use metatorio_factorio_project::{FactoryId, ProjectId};
     use serde_json::json;
 
     let item = |name: &str| DualVar::item(name.into());

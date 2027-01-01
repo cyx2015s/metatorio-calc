@@ -2,7 +2,12 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{settings::fields, *};
+use metatorio_factorio_project::settings::fields;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, FactoryId, NewTarget, ProjectId, RuntimeCommand, RuntimeError,
+    ScopeAction, TargetAction, TargetId,
+};
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -30,7 +35,7 @@ fn setup() -> Runtime {
     r
 }
 
-fn exercise<T: Clone + Into<analysis::Resource>>(
+fn exercise<T: Clone + Into<metatorio_core::Resource>>(
     scope: FactoryId,
     first: T,
     rare: T,

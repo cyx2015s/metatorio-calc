@@ -2,11 +2,10 @@
 //! measurement can distinguish 15→200 from 15→115→200 in this fixture.
 use super::*;
 use metatorio_core::BoilerMechanic;
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::analysis::PlanColumn;
-use metatorio_runtime::analysis::{
-    AnalysisQuery, AnalysisResult, Budget, Indicator, LinearIndicator, LinearTerm, Measure,
-};
+use metatorio_core::PlanColumn;
+use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
 
 fn fixture() -> Value {
     let mut d = data();

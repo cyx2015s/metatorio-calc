@@ -1,6 +1,6 @@
 use super::*;
 use metatorio_factorio_catalog::processes::ProcessFilter;
-use metatorio_runtime::settings::{Setting, SettingField, fields};
+use metatorio_factorio_project::settings::{Setting, SettingField, fields};
 use serde_json::json;
 
 fn scopes() -> [Scope; 2] {
@@ -32,7 +32,7 @@ fn submit(ui: &mut Frame, r: &mut Runtime) -> AppMessage {
 }
 
 fn quality_runtime(project: serde_json::Value) -> Runtime {
-    let doc = metatorio_runtime::AppDocument::from_projects(vec![
+    let doc = metatorio_factorio_project::AppDocument::from_projects(vec![
         serde_json::from_value(project).unwrap(),
     ]);
     let mut runtime = Runtime::from_document(doc).unwrap();
@@ -184,7 +184,10 @@ fn process_settings(saved: serde_json::Value) -> Runtime {
         "scopes":[{"id":2},{"id":21}]
     }))
     .unwrap();
-    Runtime::from_document(metatorio_runtime::AppDocument::from_projects(vec![project])).unwrap()
+    Runtime::from_document(metatorio_factorio_project::AppDocument::from_projects(
+        vec![project],
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -847,7 +850,7 @@ fn a_local_list_starts_from_the_project_then_owns_even_an_empty_value() {
 
 #[test]
 fn inspector_fields_use_the_same_guarded_editor_even_offline() {
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         message::InspectionAction as Action,
         settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
     };
@@ -938,7 +941,7 @@ fn inspector_fields_use_the_same_guarded_editor_even_offline() {
 
 #[test]
 fn an_optional_boolean_can_select_explicit_null_or_edit_nonpreset_json() {
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         message::InspectionAction as Action,
         settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
     };

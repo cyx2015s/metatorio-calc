@@ -7,8 +7,8 @@ use super::*;
 pub(super) struct LocalEditParams {
     expected: metatorio_runtime::EditGuard,
     target: FactoryId,
-    mechanic: metatorio_runtime::MechanicId,
-    action: metatorio_runtime::MechanicAction,
+    mechanic: metatorio_factorio_project::MechanicId,
+    action: metatorio_factorio_project::MechanicAction,
 }
 
 /// A World edit and its optional concurrency and replay guards.
@@ -199,7 +199,7 @@ async fn execute_dispatch(
 ) -> Result<CallToolResult, McpError> {
     let reduce_app = host.clone();
     let workspace = request.workspace;
-    let edit_error = |error: metatorio_runtime::Diagnostic| {
+    let edit_error = |error: metatorio_factorio_project::Diagnostic| {
         McpError::invalid_params(
             format!("dispatch 执行失败: {error}"),
             serde_json::to_value(&error).ok(),
@@ -229,7 +229,7 @@ async fn execute_dispatch(
             Ok(value) => Some(value),
             Err(error) => {
                 let message = format!("求解结果序列化失败 {error}");
-                diagnostics.push(metatorio_runtime::Diagnostic::new(
+                diagnostics.push(metatorio_factorio_project::Diagnostic::new(
                     "solve-serialization",
                     message.clone(),
                 ));
@@ -256,14 +256,14 @@ async fn execute_dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use metatorio_runtime::document::AppDocument;
+    use metatorio_factorio_project::document::AppDocument;
 
     /// A client must discover fields and copy working examples from tools/list
     /// without a second request for an action schema.
     #[test]
     fn dispatch_schema_is_inlined_in_full() {
         use metatorio_core::Location;
-        use metatorio_runtime::RuntimeState;
+        use metatorio_factorio_project::RuntimeState;
         use serde_json::{Value, json};
 
         fn declares(node: &Value, key: &str) -> bool {

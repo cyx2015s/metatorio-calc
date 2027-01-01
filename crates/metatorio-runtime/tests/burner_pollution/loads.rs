@@ -2,10 +2,10 @@
 //! A supply budget meters what was bought, even when less is burnt.
 use super::*;
 use metatorio_core::FusionReactorMechanic;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::FlowTarget;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::FlowTarget;
 
 fn joint(min: f64, other: impl IntoIterator<Item = Measure>) -> Budget {
     let mut metric = linear(Measure::Supply(item(CARBON)), 1.);

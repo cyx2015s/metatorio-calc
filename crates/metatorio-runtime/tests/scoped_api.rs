@@ -10,11 +10,12 @@ use planner::PlanMode;
 
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::ScopeAction;
-use metatorio_runtime::{
-    AppMessage, FactoryId, ProjectId, ProjectImport, RecipeProductivity, Runtime, SettingAction,
-    SolveResult, SolveStatus, TargetAction, TargetId, settings::fields,
+use metatorio_factorio_project::ScopeAction;
+use metatorio_factorio_project::{
+    AppMessage, FactoryId, ProjectId, ProjectImport, RecipeProductivity, SettingAction,
+    TargetAction, TargetId, settings::fields,
 };
+use metatorio_runtime::{Runtime, SolveResult, SolveStatus};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -220,7 +221,10 @@ fn cancelled_cold_jobs_never_build_a_reachability_graph() {
             local.solve().unwrap_err(),
             remote.solve().unwrap_err(),
         ] {
-            assert_eq!(error, metatorio_runtime::RuntimeError::SolveCancelled);
+            assert_eq!(
+                error,
+                metatorio_factorio_project::RuntimeError::SolveCancelled
+            );
         }
     });
     assert!(!factory.graph().is_initialized());
@@ -327,7 +331,7 @@ fn public_column_generation_uses_the_captured_scopes_reachability() {
 #[cfg(feature = "highs")]
 #[test]
 fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
-    use metatorio_runtime::analysis::PlanEntry;
+    use metatorio_factorio_project::plan::PlanEntry;
     use metatorio_runtime::column_gen::solve_autoplan_column_gen;
 
     let mut runtime = setup_with(|dump, raw| {
@@ -356,7 +360,10 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     let check = || {
         let [full, optimized] = [&physical, &priced].map(|source| {
             let (rows, report) = source.plan(|_| {}).unwrap();
-            assert_eq!(report.plan.model.solver, metatorio_runtime::LpSolver::Highs);
+            assert_eq!(
+                report.plan.model.solver,
+                metatorio_factorio_project::LpSolver::Highs
+            );
             assert_eq!(recipe(&rows), "alternate");
             assert!((report.plan.objective - 0.4).abs() < 1e-8);
             rows

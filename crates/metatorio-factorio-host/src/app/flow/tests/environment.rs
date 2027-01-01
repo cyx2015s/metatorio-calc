@@ -159,7 +159,7 @@ async fn late_surface_reads_cannot_cross_an_unpublished_edit_and_undo() {
     let host = host(4);
     let before = request(host.as_ref(), PROJECT, FACTORY);
     let original = natural_sources(&host, before.clone()).await.unwrap();
-    let set = metatorio_runtime::FactoryContextAction::SetSurface { surface: None };
+    let set = metatorio_factorio_project::FactoryContextAction::SetSurface { surface: None };
     {
         let mut runtime = host.runtime.lock().unwrap();
         runtime

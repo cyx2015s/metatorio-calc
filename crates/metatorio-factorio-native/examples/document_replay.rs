@@ -1,7 +1,8 @@
 //! Emit runtime publications for the Svelte synchronization benchmark.
 
 use metatorio_factorio_native::scenario::{cycle, document};
-use metatorio_runtime::{AppDocument, DocumentUpdate, FactoryId, ProjectId, Runtime};
+use metatorio_factorio_project::{AppDocument, DocumentUpdate, FactoryId, ProjectId};
+use metatorio_runtime::Runtime;
 use serde_json::json;
 
 fn prepare(mut document: AppDocument) -> Result<Runtime, Box<dyn std::error::Error>> {

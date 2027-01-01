@@ -1,7 +1,8 @@
 use super::{McpError, Page, PageParams, PageReport, analysis_job};
 use crate::{FactorioEditor, app};
+use metatorio_factorio_project::{FactoryId, ProjectId};
 use metatorio_games::Capability;
-use metatorio_runtime::{EditGuard, FactoryId, ProjectId, factorio::network::Network};
+use metatorio_runtime::{EditGuard, factorio::network::Network};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 use std::sync::Arc;

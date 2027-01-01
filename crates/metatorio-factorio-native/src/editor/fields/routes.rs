@@ -3,7 +3,7 @@
 use super::{AppMessage, ComboBox, MechanicAction, PrototypeStore, Row, Rows, Scope, Ui, WARN};
 use crate::project::site_name;
 use metatorio_core::{LaunchChoice, Location, OrbitalLink, Processes};
-use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
+use metatorio_factorio_project::validate::{MechanicOptions, MechanicPicker};
 
 fn launch_title(choice: &LaunchChoice) -> &str {
     match choice {
@@ -167,7 +167,7 @@ pub(super) fn show(
         return Some(AppMessage::edit(
             scope.project,
             scope.target,
-            metatorio_runtime::ScopeAction::SetMechanicLocation {
+            metatorio_factorio_project::ScopeAction::SetMechanicLocation {
                 mechanic: row.id,
                 location: chosen,
             },

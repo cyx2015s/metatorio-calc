@@ -2,7 +2,7 @@
 //! The sample manifest is the only script allowed by this test. Neither
 //! the user's window/profile nor the product cache are opened.
 use metatorio_factorio_host::app::{self, FactorioEditor};
-use metatorio_runtime::{FactoryId, ProjectId};
+use metatorio_factorio_project::{FactoryId, ProjectId};
 use std::{
     env, fs,
     path::{Path, PathBuf},

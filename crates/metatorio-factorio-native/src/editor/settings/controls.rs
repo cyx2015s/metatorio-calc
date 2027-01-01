@@ -4,8 +4,8 @@ use super::{
 };
 use crate::editor::fields::production::PlanningFilters;
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::settings::{SettingField as _, fields};
-use metatorio_runtime::{
+use metatorio_factorio_project::settings::{SettingField as _, fields};
+use metatorio_factorio_project::{
     BeaconLayoutStrategy as Strategy, InfiniteTechLevel, LpSolver, PlanningAction as Plan,
     RecipeProductivity, TimeScale,
 };

@@ -1,7 +1,7 @@
 //! A task captures a World revision and its catalog under the editor lock.
 //! Settings resolution and every row read run on the worker.
 use super::*;
-use crate::state::read::{ReadScope, ReadSnapshot};
+use metatorio_factorio_project::state::read::{ReadScope, ReadSnapshot};
 /// Inputs independent of a particular document projection. Lazy graph and
 /// access cache handles remain usable even if the host replaces this catalog.
 struct Source {

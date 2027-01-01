@@ -5,7 +5,7 @@ use super::*;
 use metatorio_factorio_catalog::processes::{
     Declaration, DimensionValue, Dimensions, Process, Resource, ResourceId, compiled_provider,
 };
-use metatorio_runtime::analysis::{LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_project::budget::{LinearIndicator, LinearTerm, Measure};
 
 fn inlet() -> Resource {
     Resource::new(Location::planet("nauvis"), DualVar::item("blank".into()))

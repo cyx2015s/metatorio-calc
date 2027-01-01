@@ -13,9 +13,9 @@ use metatorio_data::{
     store::PrototypeRecord,
     types::BoilerMode,
 };
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::TemperatureEdit;
 use metatorio_recommend::{Offer, Offered, Ports};
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::TemperatureEdit;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

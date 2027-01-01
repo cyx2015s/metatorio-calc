@@ -5,7 +5,7 @@ use super::{
 };
 use crate::editor::catalog::Search;
 use metatorio_data::store::PrototypeRecord;
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     MechanicReplacement, NewMechanic, ScopeAction,
     editor::{PrototypeRole as Role, Reference, Selector, form},
     state::read::LocalEditPreview,
@@ -57,7 +57,7 @@ impl Names {
         };
         let mut inherited = None;
         let allowed = selector.picker.map_or(Ok(None), |p| {
-            use metatorio_runtime::validate::MechanicOptions;
+            use metatorio_factorio_project::validate::MechanicOptions;
             match p.options(store, content).map_err(|e| e.to_string())? {
                 None => Ok(None),
                 Some(MechanicOptions::Prototype {

@@ -2,10 +2,8 @@
 //! frame are taken together. Reports can finish a cold comparison outside
 //! the host lock, while writes always finish it in the transaction.
 use super::*;
-use crate::{
-    analysis::PlanColumn,
-    state::{PlacementPolicy, read::ReadSnapshot},
-};
+use metatorio_core::PlanColumn;
+use metatorio_factorio_project::state::{PlacementPolicy, read::ReadSnapshot};
 
 enum Check {
     Known(bool),
@@ -61,19 +59,14 @@ impl FactorySnapshot {
         }
     }
     fn same_inputs(&self, view: &ReadSnapshot) -> bool {
-        let scope = self.factory_id();
-        // A local edit can be display-only (e.g. reordering prices). Compare
-        // just this scope and its effective inputs, never a whole workspace.
-        let Some(live) = view.plan_scope(self.project, scope, &self.store, &self.selected) else {
-            return false;
-        };
-        let captured = self.scope();
-        live.name() == captured.name()
-            && live
-                .local_fields()
-                .filter(|k| k.impact().planning())
-                .eq(captured.local_fields().filter(|k| k.impact().planning()))
-            && self.frame().matches_source(live)
+        view.matches_plan(
+            self.project,
+            &self.store,
+            &self.selected,
+            self.scope(),
+            self.factory_id(),
+            || self.frame(),
+        )
     }
     pub fn current(&self, runtime: &Runtime) -> bool {
         match self.check(runtime, false) {
@@ -114,7 +107,7 @@ impl FactorySnapshot {
     pub fn publish(
         &self,
         runtime: &mut Runtime,
-        rows: &[impl crate::analysis::PlanEntry],
+        rows: &[impl metatorio_factorio_project::plan::PlanEntry],
     ) -> Result<DispatchResult, RuntimeError> {
         if !self.current(runtime) {
             return Err(RuntimeError::InvalidOperation(
@@ -237,8 +230,8 @@ impl CommittedAutoPlan {
 impl FactorySnapshot {
     pub(crate) fn prepare_frontier<'a>(
         &'a self,
-        edit: crate::BudgetEdit,
-        rows: Option<&'a [crate::analysis::PlanUsage]>,
+        edit: metatorio_factorio_project::BudgetEdit,
+        rows: Option<&'a [metatorio_factorio_project::plan::PlanUsage]>,
     ) -> Result<
         impl FnOnce(&mut Runtime) -> Result<DispatchResult, RuntimeError> + use<'a>,
         RuntimeError,
@@ -267,7 +260,7 @@ impl FactorySnapshot {
             runtime.dispatch(AppMessage::edit(
                 project,
                 scope,
-                crate::ScopeAction::SetBudgets(edit),
+                metatorio_factorio_project::ScopeAction::SetBudgets(edit),
             ))
         })
     }

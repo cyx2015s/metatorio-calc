@@ -3,9 +3,9 @@ use crate::{
     events::{SolutionEvent, observe},
     solve_jobs::SolveJobs,
 };
-use metatorio_runtime::{
-    FactoryId, FactorySnapshot, ProjectId, Runtime, SolveResult, SolveStatus, document::AppDocument,
-};
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::{FactoryId, ProjectId, document::AppDocument};
+use metatorio_runtime::{FactorySnapshot, Runtime, SolveResult, SolveStatus};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -56,7 +56,7 @@ fn host(doc: AppDocument) -> Arc<FactorioEditor> {
     Arc::new(FactorioEditor::default().with_workspace(runtime).unwrap())
 }
 fn add_configured(doc: &mut AppDocument) {
-    let table:metatorio_runtime::FactoryDocument=serde_json::from_value(json!({"mechanics":[{"id":20,"enabled":true,"mechanic":{"location":{"kind":"planet","name":"nauvis"},"activity":{"type":"recipe","recipe":{"id":"smelt","quality":"normal"},"machine":{"id":"big","quality":"normal"},"module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}}}}]})).unwrap();
+    let table:FactoryDocument=serde_json::from_value(json!({"mechanics":[{"id":20,"enabled":true,"mechanic":{"location":{"kind":"planet","name":"nauvis"},"activity":{"type":"recipe","recipe":{"id":"smelt","quality":"normal"},"machine":{"id":"big","quality":"normal"},"module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}}}}]})).unwrap();
     doc.projects[0]
         .factories_mut()
         .nth(1)
@@ -70,7 +70,7 @@ mod plan_persist;
 #[cfg(feature = "highs")]
 #[tokio::test]
 async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache() {
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         AppMessage, FactoryId, ScopeAction, SolveAction, message::CleanupAction,
     };
     // In relaxed supply mode the idle row is the only declaration of 165°C
@@ -137,10 +137,12 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     let receipt = app::dispatch_edit(
         &app,
         None,
-        metatorio_runtime::AppMessage::edit(
+        metatorio_factorio_project::AppMessage::edit(
             ProjectId(1),
             FactoryId(3),
-            metatorio_runtime::ScopeAction::Solve(metatorio_runtime::SolveAction::AutoPlan),
+            metatorio_factorio_project::ScopeAction::Solve(
+                metatorio_factorio_project::SolveAction::AutoPlan,
+            ),
         ),
     )
     .await
@@ -214,7 +216,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
         let recipe = factory.row(0).content;
         assert_eq!(
             recipe.kind,
-            metatorio_runtime::document::MechanicKind::Recipe
+            metatorio_factorio_project::document::MechanicKind::Recipe
         );
         assert_eq!(recipe.machine.unwrap().id, expected_machine);
         assert_eq!(recipe.modules.unwrap().modules.len(), slots);
@@ -222,7 +224,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
 }
 #[tokio::test]
 async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_lock() {
-    use metatorio_runtime::{AppMessage, ScopeAction, TargetAction, TargetId};
+    use metatorio_factorio_project::{AppMessage, ScopeAction, TargetAction, TargetId};
 
     let project = ProjectId(1);
     let universe = FactoryId(3);
@@ -287,7 +289,7 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
 }
 #[test]
 fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
-    use metatorio_runtime::{AppMessage, SettingAction, settings::fields};
+    use metatorio_factorio_project::{AppMessage, SettingAction, settings::fields};
     for universe in [false, true] {
         let mut doc = scenario();
         let project = &mut doc.projects[0];

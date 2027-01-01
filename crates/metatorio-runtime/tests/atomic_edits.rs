@@ -8,12 +8,17 @@ use metatorio_core::{
     mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::*;
-use metatorio_runtime::{
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ExternalInputAction, ExternalPrice, FactoryId, HistoryAction,
+    MechanicAction, MechanicId, MechanicKind, PlanningAction, RuntimeCommand, RuntimeState,
+    ScopeAction, SettingAction,
+};
+use metatorio_factorio_project::{
     settings::fields::QualityLimit,
     state::read::{ReadScope, ReadSnapshot},
 };
+use metatorio_runtime::*;
 use serde_json::json;
 
 const U: FactoryId = FactoryId(3);

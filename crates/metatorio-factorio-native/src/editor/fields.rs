@@ -5,10 +5,10 @@ use crate::project::{Row, RowText, Rows, Scope};
 use egui::{ComboBox, RichText, TextEdit, Ui};
 use metatorio_core::{IdWithQuality, Temperature, mechanic::MechanicComponents};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    AppMessage, EditGuard, MechanicAction, MechanicId, ModuleAction, TemperatureEdit,
-    validate::module_options,
+use metatorio_factorio_project::{
+    AppMessage, MechanicAction, MechanicId, ModuleAction, TemperatureEdit, validate::module_options,
 };
+use metatorio_runtime::EditGuard;
 
 mod beacons;
 mod fuel;

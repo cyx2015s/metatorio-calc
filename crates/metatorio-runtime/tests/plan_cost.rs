@@ -7,8 +7,8 @@
 ))]
 
 use metatorio_core::Resource;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FactoryId;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FactoryId;
 #[path = "support/plan_meter.rs"]
 mod meter;
 #[path = "support/planner.rs"]
@@ -17,7 +17,8 @@ mod planner;
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{AIndexMap, DualVar};
 use metatorio_data::dump::Source;
-use metatorio_runtime::{LpSolver, ProjectId, ProjectImport, Runtime, SolveResult, SolveStatus};
+use metatorio_factorio_project::{LpSolver, ProjectId, ProjectImport};
+use metatorio_runtime::{Runtime, SolveResult, SolveStatus};
 use meter::measure;
 use planner::PlanMode;
 use serde_json::{Value, json};
@@ -122,7 +123,7 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &FactoryDocument) -> Value {
     let input = rt.factory_snapshot(result.project, result.scope).unwrap();
     let game = input.base_game_state();
     let scope = rt.state().read_scope(result.project, result.scope).unwrap();
-    let mut previews = metatorio_runtime::editor::PreviewRows::new(&input.store, &game);
+    let mut previews = metatorio_factorio_project::editor::PreviewRows::new(&input.store, &game);
     let mut record = |key: &Resource, amount: f64| {
         // Public launch previews and burner emissions can project private
         // allocation rows differently. No guessed volumes for those ports.

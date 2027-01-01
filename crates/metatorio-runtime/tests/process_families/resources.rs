@@ -2,8 +2,8 @@
 //! registered sorters need one permit per plate. Neither plugin owns a
 //! Factorio item, and only the contract, not the device revisions, is shared.
 use super::*;
-use metatorio_runtime::ScopeAction;
-use metatorio_runtime::analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_project::ScopeAction;
+use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use processes::{Declaration, ResourceId};
 
 fn permit() -> ResourceId {

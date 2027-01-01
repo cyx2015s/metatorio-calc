@@ -1,10 +1,11 @@
 //! An inspector can accept open JSON, so typed deserialization alone cannot
 //! reject a number which was rounded before the provider saw it.
-use metatorio_runtime::{
+use metatorio_factorio_project::{AppDocument, AppMessage, FactoryId, ProjectId, RuntimeState};
+use metatorio_factorio_project::{
     message::InspectionAction,
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact, SettingRegistry},
-    *,
 };
+use metatorio_runtime::*;
 use serde_json::{Value, json};
 
 const FIELD: &str = "report.samples@1";
@@ -74,7 +75,7 @@ fn an_opaque_redo_cannot_be_rounded_by_installing_the_provider() {
     state.import_projects(extra).unwrap();
     let exported = state.read_snapshot().export_document();
     let raw = serde_json::to_string(&exported).unwrap();
-    let saved = solve::ProjectImport::parse(&raw)
+    let saved = metatorio_factorio_project::ProjectImport::parse(&raw)
         .unwrap()
         .into_document()
         .unwrap();
@@ -105,7 +106,7 @@ fn native_integer_limits_and_signed_zero_survive_inheritance_and_reopen() {
     runtime.dispatch(put(raw)).unwrap();
     let saved = runtime.state().read_snapshot().export_document();
     let text = serde_json::to_string(&saved).unwrap();
-    let restored = solve::ProjectImport::parse(&text)
+    let restored = metatorio_factorio_project::ProjectImport::parse(&text)
         .unwrap()
         .into_document()
         .unwrap();

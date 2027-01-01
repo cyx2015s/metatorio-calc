@@ -1,12 +1,12 @@
 //! The provider selects and labels controls on native rows. The document
 //! owns the addresses, defaults, value checks and edits of those rows.
 use super::{Project, ScopePath, project::path_id};
-use crate::{
+use ecs_app::App;
+use metatorio_core::Resource;
+use metatorio_factorio_project::{
     AppMessage, ExternalInputAction, ExternalInputId, ScopeAction, TargetAction, TargetId,
     state::read::ReadScope,
 };
-use ecs_app::App;
-use metatorio_core::Resource;
 use metatorio_games::{Capability, Editor, Provider, Service};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, sync::Arc};

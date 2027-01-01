@@ -1,16 +1,18 @@
 //! Automatic columns and Rust proposals must agree with an explicit conversion edit.
 #![cfg(feature = "highs")]
 
+use metatorio_core::PlanColumn;
 use metatorio_core::{
     FluidFuelMechanic, FluidHeatMechanic, IdWithQuality, ItemFuelMechanic, LocalActivity, Location,
     PlantMechanic, SpoilMechanic, VirtualScienceMechanic,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppMessage, FactoryId, MechanicAction, MechanicId, MechanicKind, ProjectId, ScopeAction,
+};
 use metatorio_runtime::{
-    AppMessage, FactoryId, MechanicAction, MechanicId, MechanicKind, ProjectId, Runtime,
-    ScopeAction, SolveStatus, column_gen::solve_autoplan_column_gen, solve::factory_candidates,
+    Runtime, SolveStatus, column_gen::solve_autoplan_column_gen, solve::factory_candidates,
 };
 use serde_json::json;
 
@@ -212,7 +214,7 @@ fn heat_edits_and_previews_share_the_grade_check_before_commit() {
         )
     };
     let grade = |value: Option<i32>| {
-        MechanicAction::SetTemperature(metatorio_runtime::TemperatureEdit::Input(
+        MechanicAction::SetTemperature(metatorio_factorio_project::TemperatureEdit::Input(
             value.map(Into::into),
         ))
     };
@@ -265,7 +267,7 @@ fn natural_expiry_is_a_sink_but_triggers_are_not_automatic_waste_disposal() {
 #[test]
 fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
     let store = runtime().context_store(P).unwrap().clone();
-    let mut project = metatorio_runtime::ProjectDocument {
+    let mut project = metatorio_factorio_project::ProjectDocument {
         id: P,
         context_id: Some("game".into()),
         ..Default::default()
@@ -275,21 +277,24 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
         let mechanics = ["part", "inert", "missing-mod", ""]
             .into_iter()
             .enumerate()
-            .map(|(i, item)| metatorio_runtime::ProductionEntry {
+            .map(|(i, item)| metatorio_factorio_project::ProductionEntry {
                 id: MechanicId(offset + i as u64),
                 enabled: item != "inert",
                 mechanic: PlanColumn::placed(item_fuel(item), location.clone()),
             })
             .collect();
-        project.scopes.push(metatorio_runtime::FactoryDocument {
-            id,
-            mechanics,
-            ..Default::default()
-        });
+        project
+            .scopes
+            .push(metatorio_factorio_project::FactoryDocument {
+                id,
+                mechanics,
+                ..Default::default()
+            });
     }
-    let mut rt =
-        Runtime::from_document(metatorio_runtime::AppDocument::from_projects(vec![project]))
-            .unwrap();
+    let mut rt = Runtime::from_document(metatorio_factorio_project::AppDocument::from_projects(
+        vec![project],
+    ))
+    .unwrap();
     rt.install_context("game".into(), store.clone()).unwrap();
     let before = rt.state().read_snapshot();
     assert!(rt.solve(P, F).unwrap_err().to_string().contains("part"));

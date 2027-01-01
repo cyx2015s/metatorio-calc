@@ -33,9 +33,9 @@ async fn setup(name: &str, dump: &[u8]) -> (tempfile::TempDir, FactoryTools, Str
     (temp, FactoryTools::new(host), base)
 }
 
-fn document_with_pinned_game(id: &str) -> metatorio_runtime::RuntimeState {
+fn document_with_pinned_game(id: &str) -> metatorio_factorio_project::RuntimeState {
     let item = json!({"Item":{"id":"ore","quality":"rare"}});
-    let doc = metatorio_runtime::AppDocument::from_projects(
+    let doc = metatorio_factorio_project::AppDocument::from_projects(
         serde_json::from_value(json!([{
             "id":1,"context_id":id,"settings":{"quality_limit":"normal","all_accessible":false},
             "scopes":[{"id":2,"targets":[{"id":4,"amount":1,"flow":{"flow":item}}]},
@@ -44,7 +44,7 @@ fn document_with_pinned_game(id: &str) -> metatorio_runtime::RuntimeState {
         }]))
         .unwrap(),
     );
-    metatorio_runtime::RuntimeState::new(doc).unwrap()
+    metatorio_factorio_project::RuntimeState::new(doc).unwrap()
 }
 
 fn local_mcp(dir: &std::path::Path) -> FactoryTools {
@@ -53,7 +53,7 @@ fn local_mcp(dir: &std::path::Path) -> FactoryTools {
 
 #[tokio::test]
 async fn both_scope_pages_warm_a_cold_catalog_before_issuing_the_edit_guard() {
-    use metatorio_runtime::ProjectId;
+    use metatorio_factorio_project::ProjectId;
     let dir = tempfile::tempdir().unwrap();
     let mcp = local_mcp(dir.path());
     let state = mcp.host.as_ref();
@@ -124,7 +124,8 @@ async fn missing_catalog_keeps_both_documents_readable_but_disables_dependent_to
         )
         .unwrap();
         r.remove_context("missing");
-        r.edit_guard(metatorio_runtime::ProjectId(1)).unwrap()
+        r.edit_guard(metatorio_factorio_project::ProjectId(1))
+            .unwrap()
     };
     assert_ne!(offline.context_generation, 0);
     for (query, amount) in [

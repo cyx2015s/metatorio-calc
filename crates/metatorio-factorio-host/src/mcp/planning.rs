@@ -7,12 +7,12 @@ mod tests;
 use super::{
     Arc, FactorioEditor, McpError, Page, PageReport, ProjectId, PrototypeStore, page_overrides,
 };
-use metatorio_runtime::{
-    EditGuard, FactoryId, MechanicId, RuntimeError,
+use metatorio_factorio_project::{
+    FactoryId, MechanicId, RuntimeError,
     settings::fields::MajorQuality,
-    solve::SettingsTask,
     state::read::{ReadProject, ReadScope, ReadSnapshot},
 };
+use metatorio_runtime::{EditGuard, solve::SettingsTask};
 use serde_json::{Value, json};
 
 pub(super) struct RowTask {
@@ -24,7 +24,7 @@ pub(super) struct PlanningRead {
     pub(super) view: ReadSnapshot,
     pub(super) workspace: metatorio_runtime::solve::WorkspaceId,
     pub(super) guard: Option<EditGuard>,
-    pub(super) history: Option<metatorio_runtime::HistoryStatus>,
+    pub(super) history: Option<metatorio_factorio_project::HistoryStatus>,
     // Only a scope document page needs a catalog for implicit quality floors.
     catalog: Option<Result<Arc<PrototypeStore>, RuntimeError>>,
     notices: Vec<String>,
@@ -155,7 +155,7 @@ impl PlanningRead {
         let settings = match self.catalog.as_ref().expect("scope document") {
             Ok(store) => self.view.resolved_inputs(project, Some(target), store),
             Err(error) => {
-                value["context_error"] = json!(metatorio_runtime::Diagnostic::new(
+                value["context_error"] = json!(metatorio_factorio_project::Diagnostic::new(
                     "context-unavailable",
                     format!("{error}。仅展示工程内的设置与继承，未应用游戏数据推导的品质上限。"),
                 ));
@@ -183,7 +183,7 @@ impl PlanningRead {
 /// Static layout discovery needs neither an open project nor a game catalog.
 /// Keep the selectors of one layout together, just like the desktop contract.
 pub(super) fn forms(page: Page) -> Value {
-    let forms = metatorio_runtime::editor::forms();
+    let forms = metatorio_factorio_project::editor::forms();
     let visible = &forms[page.window(forms.len())];
     let mut report = PageReport::default();
     report.record("forms", forms.len(), visible.len());
@@ -197,7 +197,7 @@ pub(super) async fn inspect(
     project: ProjectId,
     target: FactoryId,
     mechanic: crate::app::PickerTarget,
-    field: Option<metatorio_runtime::validate::MechanicPicker>,
+    field: Option<metatorio_factorio_project::validate::MechanicPicker>,
     page: Page,
 ) -> Result<Value, McpError> {
     let state = &host;
@@ -222,7 +222,7 @@ pub(super) async fn inspect(
         "edit_guard":guard,"revision":guard.revision,
     });
     if let Some(field) = field {
-        use metatorio_runtime::validate::{MechanicOptions::*, ModuleOptions};
+        use metatorio_factorio_project::validate::{MechanicOptions::*, ModuleOptions};
         let store = task.store().clone();
         let mut options = crate::app::read_options(task, mechanic, field)
             .await

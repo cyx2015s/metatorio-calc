@@ -1,6 +1,12 @@
 //! Target, expression and external input edits share actions across both scopes.
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, Location};
+use metatorio_factorio_project::TargetExpressionAction;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ExpressionTerm, ExternalInput, ExternalInputAction, ExternalInputId,
+    FactoryId, FlowTarget, HistoryAction, RuntimeCommand, RuntimeError, RuntimeState, ScopeAction,
+    TargetAction, TargetExpression, TargetExpressionId, TargetId, TargetTerm, TargetTermId, state,
+};
 use metatorio_runtime::*;
 use serde_json::json;
 
@@ -97,11 +103,11 @@ fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
 
 #[test]
 fn expression_flows_are_unique_per_equation_even_offline() {
-    fn check(scope: FactoryId, flows: &[analysis::Resource]) {
+    fn check(scope: FactoryId, flows: &[metatorio_core::Resource]) {
         use TargetExpressionAction::*;
         let message = |action| AppMessage::edit(P, scope, ScopeAction::TargetExpression(action));
         let mut state = RuntimeState::new(base()).unwrap();
-        let add = |flows: &[analysis::Resource]| {
+        let add = |flows: &[metatorio_core::Resource]| {
             message(Add {
                 id: None,
                 constant: 1.,

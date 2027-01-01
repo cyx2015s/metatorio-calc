@@ -1,12 +1,13 @@
 //! Compare the numeric reader with an independently rebuilt physical model.
 //! A draft may have been changed directly, without a World revision.
 use super::*;
-use crate::{
-    ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget, SolveResult,
-    SolveStatus, TargetAction, TargetExpression, TargetExpressionAction, TargetExpressionId,
-    TargetId, TargetTerm, TargetTermId,
-};
+use crate::{SolveResult, SolveStatus};
 use metatorio_core::{Location, Resource};
+use metatorio_factorio_project::{
+    ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget, TargetAction,
+    TargetExpression, TargetExpressionAction, TargetExpressionId, TargetId, TargetTerm,
+    TargetTermId,
+};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -61,7 +62,7 @@ fn runtime() -> Runtime {
     };
     let mut rt = Runtime::from_document(AppDocument {
         origin: Default::default(),
-        projects: vec![crate::ProjectDocument {
+        projects: vec![metatorio_factorio_project::ProjectDocument {
             scopes: vec![u.into()],
             id: P,
             context_id: Some("main".into()),
@@ -73,7 +74,7 @@ fn runtime() -> Runtime {
     rt
 }
 
-fn edit(rt: &mut Runtime, action: crate::ScopeAction) {
+fn edit(rt: &mut Runtime, action: metatorio_factorio_project::ScopeAction) {
     rt.dispatch(AppMessage::edit(P, U, action)).unwrap();
 }
 
@@ -81,7 +82,7 @@ fn change(rt: &mut Runtime) {
     for (id, amount) in [(3, 4.), (4, 1.), (5, -1.)] {
         edit(
             rt,
-            crate::ScopeAction::Target(TargetAction::SetAmount {
+            metatorio_factorio_project::ScopeAction::Target(TargetAction::SetAmount {
                 target: TargetId(id),
                 amount,
             }),
@@ -89,10 +90,12 @@ fn change(rt: &mut Runtime) {
     }
     edit(
         rt,
-        crate::ScopeAction::TargetExpression(TargetExpressionAction::SetConstant {
-            expression: TargetExpressionId(6),
-            constant: 4.,
-        }),
+        metatorio_factorio_project::ScopeAction::TargetExpression(
+            TargetExpressionAction::SetConstant {
+                expression: TargetExpressionId(6),
+                constant: 4.,
+            },
+        ),
     );
 }
 
@@ -126,11 +129,13 @@ fn dual_site_targets_bind_by_location_with_a_separate_expression() {
     compare(&rt, &rt.solve(P, U).unwrap(), 44.);
     edit(
         &mut rt,
-        crate::ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
-            expression: TargetExpressionId(6),
-            term: TargetTermId(7),
-            coefficient: 1.,
-        }),
+        metatorio_factorio_project::ScopeAction::TargetExpression(
+            TargetExpressionAction::SetTermCoefficient {
+                expression: TargetExpressionId(6),
+                term: TargetTermId(7),
+                coefficient: 1.,
+            },
+        ),
     );
     compare(&rt, &rt.solve(P, U).unwrap(), 66.);
 }
@@ -157,7 +162,7 @@ fn solve_and_delivery_stay_bound_to_the_captured_world_across_reinstall() {
     token.scope(|| {
         assert!(matches!(
             saved.solve(),
-            Err(crate::RuntimeError::SolveCancelled)
+            Err(metatorio_factorio_project::RuntimeError::SolveCancelled)
         ))
     });
     // Historical names or identical documents cannot substitute a new
@@ -165,7 +170,7 @@ fn solve_and_delivery_stay_bound_to_the_captured_world_across_reinstall() {
     rt.install_context("main".into(), catalog()).unwrap();
     edit(
         &mut rt,
-        crate::ScopeAction::Target(TargetAction::SetAmount {
+        metatorio_factorio_project::ScopeAction::Target(TargetAction::SetAmount {
             target: TargetId(4),
             amount: 2.,
         }),
@@ -196,15 +201,17 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     edit(
         &mut rt,
-        crate::ScopeAction::SetBudgets(crate::BudgetEdit {
-            budgets: vec![crate::analysis::Budget {
-                metric: crate::analysis::Indicator::Cost,
-                max: Some(1.),
-                min: None,
-                penalty: None,
-            }],
-            expected: None,
-        }),
+        metatorio_factorio_project::ScopeAction::SetBudgets(
+            metatorio_factorio_project::BudgetEdit {
+                budgets: vec![metatorio_factorio_project::budget::Budget {
+                    metric: metatorio_factorio_project::budget::Indicator::Cost,
+                    max: Some(1.),
+                    min: None,
+                    penalty: None,
+                }],
+                expected: None,
+            },
+        ),
     );
     assert!(matches!(
         rt.solve(P, U).unwrap().status,
@@ -212,20 +219,23 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     ));
     rt.dispatch(AppMessage::History {
         project: None,
-        action: crate::HistoryAction::Undo,
+        action: metatorio_factorio_project::HistoryAction::Undo,
     })
     .unwrap();
     compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     let heat = located(Location::space(), DualVar::heat());
     edit(
         &mut rt,
-        crate::ScopeAction::Target(TargetAction::add(heat.clone(), 0.)),
+        metatorio_factorio_project::ScopeAction::Target(TargetAction::add(heat.clone(), 0.)),
     );
     compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     let target = rt.state().read_scope(P, U).unwrap().target_id(3).unwrap();
     edit(
         &mut rt,
-        crate::ScopeAction::Target(TargetAction::SetAmount { target, amount: 2. }),
+        metatorio_factorio_project::ScopeAction::Target(TargetAction::SetAmount {
+            target,
+            amount: 2.,
+        }),
     );
     let draft = rt.factory_snapshot(P, U).unwrap();
     let missing = draft.solve().unwrap();

@@ -4,9 +4,15 @@
 mod route;
 use metatorio_core::{Accessible, DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::profile::{context_id, prepare};
-use metatorio_runtime::SelectionEdit;
+use metatorio_factorio_project::SelectionEdit;
 #[cfg(feature = "highs")]
-use metatorio_runtime::analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ExternalInput, ExternalInputId, HistoryAction, MechanicAction,
+    MechanicKind, MechanicListAction, ModuleAction, NewMechanic, PlanningAction, RuntimeError,
+    RuntimeState, ScopeAction, SettingAction, TargetAction, TargetExpression, TargetExpressionId,
+    TargetTerm, TargetTermId,
+};
 use metatorio_runtime::*;
 use serde_json::{Value, json};
 

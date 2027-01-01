@@ -1,9 +1,9 @@
 //! Page a provider's actual sequence. Keep duplicate presets and distinct
 //! roles. A skipped frozen point need not construct a command or notes.
 use super::{Recommendations, Suggestion, Suggestions};
-use crate::{MechanicAction as Edit, SelectionEdit, editor::ProcessSearch};
 use metatorio_core::{ProcessKey, Processes, Resource, process::ProcessOption};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::{MechanicAction as Edit, SelectionEdit, editor::ProcessSearch};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -88,9 +88,9 @@ impl Collector<'_, '_> {
         let suggestion = build();
         for edit in &suggestion.preset.fields {
             if let Edit::Select(SelectionEdit::Process(key)) = edit
-                && let Some(i) = self.search.modes.position(key)
+                && let Some(i) = self.search.processes().position(key)
                 && self.seen.insert(i)
-                && let Some(pair) = self.search.modes.at(i)
+                && let Some(pair) = self.search.processes().at(i)
             {
                 page.processes.push(pair.into());
             }

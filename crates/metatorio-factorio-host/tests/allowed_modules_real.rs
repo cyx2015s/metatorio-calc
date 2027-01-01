@@ -1,7 +1,7 @@
 //! Exercise a real context load and the same World picker as the desktop.
 
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::{
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
     AppMessage, ApplicationAction, MechanicAction, MechanicKind, ModuleAction, NewMechanic,
     ProjectAction, ScopeAction,
     validate::{MechanicOptions, MechanicPicker as Pick, ModuleOptions},

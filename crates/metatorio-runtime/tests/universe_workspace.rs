@@ -1,16 +1,15 @@
 #[path = "support/route.rs"]
 mod route;
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::FlowTarget;
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::ScopeAction;
-use metatorio_runtime::analysis::PlanColumn;
-use metatorio_runtime::{
-    AppDocument, ProjectDocument, ProjectId, message::AppMessage, solve::Runtime,
-};
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_project::ScopeAction;
+use metatorio_factorio_project::{AppDocument, ProjectDocument, ProjectId, message::AppMessage};
+use metatorio_runtime::solve::Runtime;
 use serde_json::{Value, json};
 
 fn dispatch(runtime: &mut Runtime, value: Value) {
@@ -117,10 +116,12 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let invalid = AppMessage::edit(
         p,
         u,
-        ScopeAction::ExternalInput(metatorio_runtime::ExternalInputAction::SetPenalty {
-            input: id,
-            penalty: -1.,
-        }),
+        ScopeAction::ExternalInput(
+            metatorio_factorio_project::ExternalInputAction::SetPenalty {
+                input: id,
+                penalty: -1.,
+            },
+        ),
     );
     assert!(runtime.dispatch(invalid).is_err());
     assert!(before.is_current(runtime.state()));
@@ -154,7 +155,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let mut imported = Runtime::new();
     imported
         .import_project_file(
-            metatorio_runtime::ProjectImport::parse(
+            metatorio_factorio_project::ProjectImport::parse(
                 &serde_json::to_string(&frame.export_document()).unwrap(),
             )
             .unwrap(),
@@ -193,7 +194,8 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
 #[test]
 fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery() {
     use metatorio_core::{DualVar, IdWithQuality, Location};
-    use metatorio_runtime::{SolveStatus, TargetId};
+    use metatorio_factorio_project::TargetId;
+    use metatorio_runtime::SolveStatus;
     let store=PrototypeStore::load(&json!({"planet":{"nauvis":{}},"item":{"chunk":{"stack_size":50}},"asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"chunk"}}}})).unwrap();
     let flow = DualVar::item(IdWithQuality {
         id: "chunk".into(),
@@ -208,7 +210,7 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
         amount: 2.0,
     });
     universe.mechanics.push(ProductionEntry {
-        id: metatorio_runtime::MechanicId(3),
+        id: metatorio_factorio_project::MechanicId(3),
         enabled: true,
         mechanic: route::shipment(
             metatorio_core::process::orbital_drop(),
@@ -228,7 +230,9 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
         .dispatch(AppMessage::edit(
             P,
             U,
-            ScopeAction::ExternalInput(metatorio_runtime::ExternalInputAction::add(delivery, 7.)),
+            ScopeAction::ExternalInput(metatorio_factorio_project::ExternalInputAction::add(
+                delivery, 7.,
+            )),
         ))
         .unwrap();
     assert!((solve_cost(&runtime) - 16.56).abs() < 1e-6);
@@ -379,7 +383,7 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
 fn universe_preview_preserves_locations_disabled_entries_and_individual_errors() {
     use metatorio_core::{IdWithQuality, ItemFuelMechanic, LocalActivity, Location};
 
-    use metatorio_runtime::id::MechanicId;
+    use metatorio_factorio_project::id::MechanicId;
     let store=PrototypeStore::load(&json!({"planet":{"nauvis":{}},"item":{"coal":{"stack_size":50,"weight":1000,"fuel_value":"1MJ","fuel_categories":["chemical"]}}})).unwrap();
     let item = IdWithQuality::new("coal", "normal");
     let universe = FactoryDocument {
@@ -453,7 +457,7 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
 fn universe_solar_preview_matches_the_same_location_expansion() {
     use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, SolarMechanic};
 
-    use metatorio_runtime::id::MechanicId;
+    use metatorio_factorio_project::id::MechanicId;
     let store = PrototypeStore::load(&json!({
         "planet":{"home":{"surface_properties":{"solar-power":100,"day-night-cycle":25200}}},
         "solar-panel":{"panel":{"production":"60kW"}},

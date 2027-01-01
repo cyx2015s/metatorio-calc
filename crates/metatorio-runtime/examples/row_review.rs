@@ -3,7 +3,7 @@
 use metatorio_core::{
     BoilerMechanic, GeneratorMechanic, IdWithQuality, LocalActivity, Location, PlanColumn,
 };
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     AppDocument, AppMessage, FactoryDocument, FactoryId, MechanicAction, MechanicId,
     ProductionEntry, ProjectDocument, ProjectId, ProjectImport, RuntimeState, ScopeAction,
     SelectionEdit,

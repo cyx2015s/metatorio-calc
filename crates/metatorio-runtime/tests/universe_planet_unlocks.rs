@@ -3,16 +3,16 @@
 use metatorio_core::Resource;
 use metatorio_core::{Accessible, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::FactoryId;
-use metatorio_runtime::{
-    ProjectId, SolveStatus,
+use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_project::{
+    ProjectId,
     message::{AppMessage, SettingAction},
     settings::fields,
-    solve::Runtime,
 };
+use metatorio_runtime::{SolveStatus, solve::Runtime};
 use serde_json::{Value, json};
 
-fn send(runtime: &mut Runtime, message: Value) -> metatorio_runtime::DispatchResult {
+fn send(runtime: &mut Runtime, message: Value) -> metatorio_factorio_project::DispatchResult {
     runtime
         .dispatch(serde_json::from_value::<AppMessage>(message).unwrap())
         .unwrap()
@@ -76,7 +76,7 @@ fn setup(
         .dispatch(AppMessage::edit(p, u, ScopeAction::SetDiscoverSites(true)))
         .unwrap();
     use metatorio_core::{DualVar, IdWithQuality};
-    use metatorio_runtime::{ExternalInputAction, ScopeAction, TargetAction};
+    use metatorio_factorio_project::{ExternalInputAction, ScopeAction, TargetAction};
     let plate = |site| Resource::new(site, DualVar::item(IdWithQuality::new("plate", "normal")));
     if space_input {
         runtime
@@ -103,7 +103,7 @@ fn locked_planet_gets_neither_local_production_nor_orbital_delivery() {
         let (mut runtime, p, u) = setup(false, false, local, true, Location::planet("fulgora"));
         let error = runtime.auto_plan(p, u).unwrap_err();
         assert!(
-            matches!(error,metatorio_runtime::RuntimeError::Diagnostic(ref diagnostic) if diagnostic.code=="auto-plan-not-solved"),
+            matches!(error,metatorio_factorio_project::RuntimeError::Diagnostic(ref diagnostic) if diagnostic.code=="auto-plan-not-solved"),
             "expected missing supply on locked planet, got {error:?}"
         );
         assert!(

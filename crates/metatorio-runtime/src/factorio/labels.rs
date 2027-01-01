@@ -1,9 +1,9 @@
 //! Plain-text captions shared by native results and portable analysis
 //! previews. All actions and joins keep using the original structured IDs.
-use crate::editor::{self, PrototypeRole, Reference};
 use metatorio_core::mechanic::MechanicComponents;
 use metatorio_core::{AIndexMap, DualVar, Fuel, IdWithQuality, LaunchChoice, NORMAL_QUALITY};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::editor::{self, PrototypeRole, Reference};
 
 pub fn qualified(id: &IdWithQuality) -> String {
     id.to_string()
@@ -17,7 +17,7 @@ pub fn unit(flow: &DualVar) -> &'static str {
     if flow.is_energy() { "W" } else { "/s" }
 }
 
-pub fn resource(row: &crate::analysis::Resource) -> String {
+pub fn resource(row: &metatorio_core::Resource) -> String {
     use std::fmt::Write;
 
     let text = flow(&row.flow);

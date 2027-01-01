@@ -1,16 +1,16 @@
 //! An optional row review editor. Only the display payload uses this
 //! extension's schema. The game owns the rows, links and preference layers.
 use ecs_app::App;
-use metatorio_games::{Capability, Editor, Provider, Selected, Service};
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     AppMessage, FactoryId, InspectionAction, SettingKey,
-    factorio::{Project, ScopeDraft, ScopePath},
     settings::{Definition, InspectionRegistry, Setting, SettingField, SettingImpact},
     state::{
         DisplayAnnotation, Entity, RowAnnotation,
         read::{ReadProject, ReadRow, ReadScope, ReadSnapshot},
     },
 };
+use metatorio_games::{Capability, Editor, Provider, Selected, Service};
+use metatorio_runtime::factorio::{Project, ScopeDraft, ScopePath};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{

@@ -1,10 +1,10 @@
 //! The editor can leave a fixed inlet or rated endpoint implicit. Compare
 //! the *setting on that device*, never just net LP coefficients or file tags.
 use super::*;
+use metatorio_core::PlanColumn;
 use metatorio_core::{BeaconConfig, BoilerMechanic, GeneratorMechanic, ModuleConfig};
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_project::SelectionEdit;
 
 fn retained(p: &mut ProjectDocument, row: &LocalActivity, enabled: bool) {
     p.planning.preserve_existing_mechanics = true;

@@ -1,41 +1,12 @@
 //! Resolve author rules once against the same catalog used by both editors.
 //! Only generated points are filtered. Existing rows, including disabled
 //! choices, retain their identities and independent exclusion policies.
-use crate::RuntimeError;
 use bit_set::BitSet;
 use metatorio_core::{ProcessKey, Processes, process::FrozenProcess};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_catalog::processes::{ProcessCatalog, ProcessFilter, ResolvedFilter};
-use std::{collections::BTreeMap, sync::Arc};
-
-/// The installed providers may have changed since the file was saved.
-/// Individual parameters are insufficient without at least one whole point.
-pub(crate) fn resolve<'s, 'f>(
-    store: &'s PrototypeStore,
-    filters: impl IntoIterator<Item = &'f ProcessFilter>,
-) -> Result<BTreeMap<usize, ResolvedFilter<'s>>, RuntimeError> {
-    let mut selected = BTreeMap::new();
-    for filter in filters {
-        crate::solve::check_solve_cancelled()?;
-        let catalog = store.projection::<ProcessCatalog>();
-        let resolved = catalog
-            .resolve(filter)
-            .map_err(RuntimeError::InvalidValue)?;
-        if resolved.rows.clone().next().is_none() {
-            return Err(RuntimeError::InvalidValue(format!(
-                "工作点限制 {}@{} 在当前目录没有符合全部条件的组合 {:?}，请核对扩展或清除该限制",
-                filter.provider, filter.revision, filter.facets
-            )));
-        }
-        if selected.insert(resolved.source, resolved).is_some() {
-            return Err(RuntimeError::InvalidValue(format!(
-                "工作点限制 {} 来源重复",
-                filter.provider
-            )));
-        }
-    }
-    Ok(selected)
-}
+use metatorio_factorio_catalog::processes::{ProcessCatalog, ProcessFilter};
+use metatorio_factorio_project::RuntimeError;
+use std::sync::Arc;
 
 /// No index or mask in the unrestricted case. Otherwise all sites and
 /// thermal passes borrow one bit per installed point in original order.
@@ -56,7 +27,8 @@ impl<'a> Selection<'a> {
         if filters.is_empty() {
             return Ok(Self::default());
         }
-        let mut selected = resolve(store, filters)?;
+        let mut selected =
+            metatorio_factorio_project::settings::process_filters::resolve(store, filters)?;
         let mut keep = BitSet::with_capacity(Processes::modes(store).len());
         for (index, source) in store
             .projection::<ProcessCatalog>()
@@ -65,7 +37,7 @@ impl<'a> Selection<'a> {
             .enumerate()
         {
             let mut include = |i| -> Result<(), RuntimeError> {
-                crate::solve::check_solve_cancelled()?;
+                metatorio_factorio_project::check_solve_cancelled()?;
                 keep.insert(i);
                 Ok(())
             };

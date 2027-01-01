@@ -2,8 +2,12 @@
 //! Real Vulcanus has both lava and lava-hot. Neither represents a disabled row.
 #![cfg(feature = "highs")]
 
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_factorio_project::{
+    AppDocument, ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, MechanicKind,
+    ProductionEntry, ProjectId, RuntimeError, TargetId,
+};
 #[path = "support/planner.rs"]
 mod planner;
 

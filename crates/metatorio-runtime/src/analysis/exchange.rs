@@ -4,13 +4,13 @@
 //! Program and factory keys have distinct namespaces, even for identical names.
 
 use super::{BudgetUsage, SupplyUsage, analysis_error, metrics::Columns};
-use crate::flow::FlowView as Key;
-use crate::{
-    ExpandedVarId, FactoryId, FactorySnapshot, LpSolver, MechanicId, ProjectId, RuntimeError,
-    solve::check_solve_cancelled,
-};
+use crate::{ExpandedVarId, FactorySnapshot};
 use metatorio_core::dual_var::role as port;
+use metatorio_core::resource::FlowView as Key;
 use metatorio_core::{DualVar, IdWithQuality, Location, Resource, dimensions::Dimensions};
+use metatorio_factorio_project::{
+    FactoryId, LpSolver, MechanicId, ProjectId, RuntimeError, check_solve_cancelled,
+};
 use metatorio_json::{json_record, json_string_enum};
 use metatorio_production::{
     BalanceModel, Program,
@@ -217,7 +217,7 @@ fn factory(
             "联合试算需要严格供给。请明确原料与电力来源后再试。".into(),
         ));
     }
-    crate::validate::indicators(store, doc.budgets.iter().map(|b| &b.metric))?;
+    metatorio_factorio_project::validate::indicators(store, doc.budgets.iter().map(|b| &b.metric))?;
     // Material and electricity exchanges introduce no new grades in the
     // implicitly compiled conversion graph.
     let (base, routing) = crate::universe::build_universe_problem(
@@ -254,7 +254,10 @@ fn links<'a>(
                 location: port.location.clone().or_else(|| home.clone()),
                 dimensions: port.dimensions.clone(),
             };
-            crate::validate::validate_resource(Some(&snapshot.store), &resource)?;
+            metatorio_factorio_project::validate::validate_resource(
+                Some(&snapshot.store),
+                &resource,
+            )?;
             if let Some(item) = port.flow.item_id()
                 && snapshot.store.quality_order().is_empty()
                 && item.quality != "normal"

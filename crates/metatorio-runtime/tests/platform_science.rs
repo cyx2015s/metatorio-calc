@@ -2,6 +2,11 @@
 
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ApplicationAction, ExternalInputAction, FactoryContextAction,
+    FactoryId, HistoryAction, MechanicKind, ProjectAction, ProjectId, ScopeAction, SettingAction,
+    TargetAction, settings,
+};
 use metatorio_runtime::*;
 use serde_json::json;
 

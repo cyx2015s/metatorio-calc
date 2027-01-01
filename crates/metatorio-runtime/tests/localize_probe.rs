@@ -1,7 +1,7 @@
 //! Manual release measurement of the public transaction entry, without a
 //! backend solve or UI. All timed messages are prebuilt, including both
 //! values for the last-key update, so the incoming map is shared by Arc.
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     AppDocument, AppMessage, FactoryDocument, FactoryId, ProjectDocument, ProjectId, RuntimeState,
     ScopeAction, SettingAction, SettingKey,
     settings::{SettingField, fields},

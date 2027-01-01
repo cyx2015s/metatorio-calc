@@ -8,6 +8,7 @@ use metatorio_core::{
     DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location, RecipeMechanic,
 };
 use metatorio_factorio_output::SolvedActivity;
+use metatorio_factorio_project::{ExternalInputId, LpSolver, MechanicId, TargetId};
 use metatorio_runtime::{
     analysis::{AnalysisQuery, AnalysisResult, PriceReport, RecipeStatus},
     *,

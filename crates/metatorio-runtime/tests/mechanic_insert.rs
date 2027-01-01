@@ -5,7 +5,12 @@ mod edit_project;
 use edit_project::P;
 use metatorio_core::{IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::SelectionEdit;
+use metatorio_factorio_project::MechanicAction;
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, DocumentUpdate, FactoryId, HistoryAction, MechanicKind, NewMechanic,
+    PlanningAction, PrototypeRole, ScopeAction, SettingAction,
+};
 use metatorio_runtime::*;
 use serde_json::json;
 
@@ -423,7 +428,7 @@ fn replacing_a_recipe_with_cargo_and_back_reuses_the_site_and_quality_index() {
     rt.dispatch(AppMessage::Settings {
         project: P,
         target: None,
-        action: SettingAction::replace::<metatorio_runtime::settings::fields::QualityLimit>(Some(
+        action: SettingAction::replace::<metatorio_factorio_project::settings::fields::QualityLimit>(Some(
             "normal".into(),
         )),
     })
@@ -454,7 +459,7 @@ fn replacing_a_recipe_with_cargo_and_back_reuses_the_site_and_quality_index() {
 
 #[test]
 fn trial_templates_match_the_world_including_inference_and_unbound_choices() {
-    use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
+    use metatorio_factorio_project::validate::{MechanicOptions, MechanicPicker};
     let machine = MechanicPicker::Prototype(PrototypeRole::Machine);
     let process = MechanicPicker::Prototype(PrototypeRole::Process);
     let cargo = NewMechanic::new(MechanicKind::Process).with(MechanicAction::Select(

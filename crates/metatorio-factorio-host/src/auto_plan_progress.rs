@@ -1,6 +1,7 @@
 //! GUI 与 MCP 自动规划入口共用的单次运行进度事件。
 use crate::{FactorioEditor, events::AutoPlanProgressEvent};
-use metatorio_runtime::{FactoryId, ProjectId, solve::AutoPlanProgress, solve::WorkspaceId};
+use metatorio_factorio_project::{FactoryId, ProjectId};
+use metatorio_runtime::solve::{AutoPlanProgress, WorkspaceId};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -62,7 +63,8 @@ impl Drop for PlanningProgress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use metatorio_runtime::{FactoryId, solve::AutoPlanStage};
+    use metatorio_factorio_project::FactoryId;
+    use metatorio_runtime::solve::AutoPlanStage;
 
     use crate::events::observe;
     #[test]
@@ -105,7 +107,7 @@ mod tests {
         let (_watching, events) = observe(&host.events.planning);
         crate::app::execute_command(
             &host,
-            &metatorio_runtime::message::RuntimeCommand::AutoPlan {
+            &metatorio_factorio_project::message::RuntimeCommand::AutoPlan {
                 project: ProjectId(999),
                 target: FactoryId(999).into(),
             },

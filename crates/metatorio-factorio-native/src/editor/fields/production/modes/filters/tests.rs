@@ -6,7 +6,7 @@ use metatorio_core::{
     mechanic::MechanicComponents,
     process::{Declaration, Facet, Family},
 };
-use metatorio_runtime::{MechanicId, MechanicKind};
+use metatorio_factorio_project::{MechanicId, MechanicKind};
 use serde_json::json;
 
 #[test]

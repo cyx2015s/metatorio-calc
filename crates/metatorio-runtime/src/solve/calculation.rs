@@ -2,6 +2,7 @@
 //! Reading an old snapshot never requires reconstructing an editable draft.
 use super::*;
 use crate::universe::{self, UniverseInputs};
+use metatorio_factorio_project::frame::Requirements;
 use std::borrow::Cow;
 
 pub(super) type FactorySlot = Mutex<Option<Arc<Template>>>;
@@ -15,7 +16,7 @@ pub(super) struct Template {
     table: FactoryFrame,
     orders: Arc<Requirements>,
     merged: Option<inputs::MergeOrder>,
-    costs: crate::document::OrbitalTransportCosts,
+    costs: metatorio_factorio_project::document::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
     lp: Prepared,
     origins: Origins,
@@ -117,7 +118,7 @@ mod located;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
+    use metatorio_factorio_project::{
         ExternalInputAction, ExternalInputId, HistoryAction, TargetAction, TargetExpressionAction,
         TargetExpressionId, TargetId,
     };
@@ -149,7 +150,7 @@ mod tests {
         rt
     }
 
-    fn edit(rt: &mut Runtime, action: crate::ScopeAction) {
+    fn edit(rt: &mut Runtime, action: metatorio_factorio_project::ScopeAction) {
         rt.dispatch(AppMessage::edit(P, F, action)).unwrap();
     }
 
@@ -188,26 +189,30 @@ mod tests {
         compare(&mut rt, 29.);
         edit(
             &mut rt,
-            crate::ScopeAction::Target(TargetAction::SetAmount {
+            metatorio_factorio_project::ScopeAction::Target(TargetAction::SetAmount {
                 target: TargetId(4),
                 amount: 6.,
             }),
         );
         edit(
             &mut rt,
-            crate::ScopeAction::TargetExpression(TargetExpressionAction::SetConstant {
-                expression: TargetExpressionId(6),
-                constant: 6.,
-            }),
+            metatorio_factorio_project::ScopeAction::TargetExpression(
+                TargetExpressionAction::SetConstant {
+                    expression: TargetExpressionId(6),
+                    constant: 6.,
+                },
+            ),
         );
         let saved = rt.factory_snapshot(P, F).unwrap();
         compare(&mut rt, 56.);
         edit(
             &mut rt,
-            crate::ScopeAction::ExternalInput(ExternalInputAction::SetPenalty {
-                input: ExternalInputId(9),
-                penalty: 9.,
-            }),
+            metatorio_factorio_project::ScopeAction::ExternalInput(
+                ExternalInputAction::SetPenalty {
+                    input: ExternalInputId(9),
+                    penalty: 9.,
+                },
+            ),
         );
         compare(&mut rt, 84.);
         rt.dispatch(AppMessage::History {
@@ -217,11 +222,13 @@ mod tests {
         .unwrap();
         edit(
             &mut rt,
-            crate::ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
-                expression: TargetExpressionId(6),
-                term: crate::TargetTermId(7),
-                coefficient: 1.,
-            }),
+            metatorio_factorio_project::ScopeAction::TargetExpression(
+                TargetExpressionAction::SetTermCoefficient {
+                    expression: TargetExpressionId(6),
+                    term: metatorio_factorio_project::TargetTermId(7),
+                    coefficient: 1.,
+                },
+            ),
         );
         compare(&mut rt, 77.);
         rt.install_context("main".into(), catalog()).unwrap();
@@ -242,7 +249,7 @@ mod tests {
         let mut rt = runtime();
         edit(
             &mut rt,
-            crate::ScopeAction::Target(TargetAction::SetFlow {
+            metatorio_factorio_project::ScopeAction::Target(TargetAction::SetFlow {
                 target: TargetId(5),
                 resource: DualVar::heat().into(),
             }),
@@ -250,7 +257,7 @@ mod tests {
         compare(&mut rt, 29.);
         edit(
             &mut rt,
-            crate::ScopeAction::Target(TargetAction::SetAmount {
+            metatorio_factorio_project::ScopeAction::Target(TargetAction::SetAmount {
                 target: TargetId(5),
                 amount: 1.,
             }),

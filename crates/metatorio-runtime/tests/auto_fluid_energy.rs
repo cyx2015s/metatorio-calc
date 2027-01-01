@@ -2,8 +2,16 @@
 //! Only opt-in cases use a game dump. Column checks select both registered planning modes.
 #![cfg(feature = "highs")]
 
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_factorio_project::MechanicAction;
+use metatorio_factorio_project::{
+    AppMessage, AutoBeaconPlan, BeaconLayoutStrategy, Diagnostic, ExternalInputAction,
+    ExternalInputId, FlowTarget, HistoryAction, LpSolver, MechanicId, MechanicKind,
+    MechanicListAction, ModuleAction, ProductionEntry, ProjectDocument, ScopeAction, SelectionEdit,
+    SettingAction, TargetExpression, TargetExpressionId, TargetId, TargetTerm, TargetTermId,
+    TemperatureEdit, editor, settings, state,
+};
 #[path = "../../../tests/support/order.rs"]
 mod order;
 #[path = "support/planner.rs"]
@@ -13,7 +21,8 @@ use planner::PlanMode;
 
 use metatorio_core::{DualVar, Fuel, IdWithQuality, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{solve::factory_candidates, state::read::ReadScope, *};
+use metatorio_factorio_project::state::read::ReadScope;
+use metatorio_runtime::{solve::factory_candidates, *};
 use serde_json::{Value, json};
 
 fn at(t: impl Into<f64>) -> metatorio_core::Temperature {

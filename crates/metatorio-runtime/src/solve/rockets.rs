@@ -18,15 +18,15 @@
 //! Cargo remains a steady divisible weight rate, not a packing certificate.
 use super::ExpandedVarId;
 use super::routing::{Exit, Routing};
-use crate::RuntimeError;
-use crate::flow::{FlowView, Resource};
 use metatorio_core::dual_var::role as port;
+use metatorio_core::resource::{FlowView, Resource};
 use metatorio_core::{
     DualVar,
     expand::{launch::batch_port, launch_capacity},
 };
 use metatorio_data::{RocketSiloComponent, store::PrototypeStore};
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer};
+use metatorio_factorio_project::RuntimeError;
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexSet, Sparse};
 
@@ -62,7 +62,10 @@ pub(crate) enum Lifts {
 }
 
 impl Lifts {
-    pub(crate) fn compile(store: &PrototypeStore, frame: &crate::FactoryFrame) -> Self {
+    pub(crate) fn compile(
+        store: &PrototypeStore,
+        frame: &metatorio_factorio_project::FactoryFrame,
+    ) -> Self {
         let lifts = classes(store, true);
         if let [capacity] = lifts.as_slice()
             && frame.strict_source

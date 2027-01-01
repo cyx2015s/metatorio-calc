@@ -3,7 +3,7 @@
 use super::{Files, ProjectId, Runtime, files_for, save};
 use crate::app::{ContextRegistry, icons};
 use metatorio_factorio_catalog::ID;
-use metatorio_runtime::state::HistoryActions;
+use metatorio_factorio_project::state::HistoryActions;
 use metatorio_workspace::{Editor, GameDocumentTicket, TabStamp, TabStore, files::Directory};
 use std::{
     collections::HashMap,

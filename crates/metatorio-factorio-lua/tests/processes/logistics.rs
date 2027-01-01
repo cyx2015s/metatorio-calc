@@ -7,18 +7,19 @@ use metatorio_factorio_catalog::processes::{
     Declaration, DimensionValue, Dimensions, Location, Process, Processes, Resource,
     compiled_provider,
 };
-use metatorio_games::{Preference, Provider};
-use metatorio_runtime::{
-    AppMessage, BudgetEdit, Diagnostic, FactoryId, ProjectId, Runtime, ScopeAction, ScopedSolution,
-    SettingAction, SettingValue, SolveStatus, TargetAction, TargetId,
-    analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
-    column_gen::solve_autoplan_column_gen,
+use metatorio_factorio_project::editor::ProcessSearch;
+use metatorio_factorio_project::{
+    AppMessage, BudgetEdit, Diagnostic, FactoryId, ProjectId, ScopeAction, SettingAction,
+    SettingValue, TargetAction, TargetId,
+    budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
     settings::fields::AllAccessible,
-    solve::{PlanMethod, factory_candidates},
 };
+use metatorio_games::{Preference, Provider};
+use metatorio_runtime::factorio::{self, Project};
 use metatorio_runtime::{
-    editor::ProcessSearch,
-    factorio::{self, Project},
+    Runtime, ScopedSolution, SolveStatus,
+    column_gen::solve_autoplan_column_gen,
+    solve::{PlanMethod, factory_candidates},
 };
 use metatorio_solver::FailureReason;
 

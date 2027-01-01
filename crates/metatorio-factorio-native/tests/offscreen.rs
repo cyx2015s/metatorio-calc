@@ -8,7 +8,8 @@ use eframe::{
 };
 use egui::{Context, FullOutput, RawInput, Rect, vec2};
 use metatorio_factorio_native::{project::Scope, scenario, session::Session};
-use metatorio_runtime::{FactoryId, ProjectId, Runtime};
+use metatorio_factorio_project::{FactoryId, ProjectId};
+use metatorio_runtime::Runtime;
 use std::{
     path::Path,
     time::{Duration, Instant},

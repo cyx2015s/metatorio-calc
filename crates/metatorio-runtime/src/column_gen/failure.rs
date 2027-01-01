@@ -1,5 +1,5 @@
 use super::{PricingGroup, RouteIndex, pricing::pricing_group_io};
-use crate::flow::FlowView;
+use metatorio_core::resource::FlowView;
 use metatorio_core::{Context, Resource};
 use metatorio_production::BalanceModel;
 use metatorio_production::IndexKey;
@@ -12,7 +12,7 @@ use metatorio_solver::{AIndexSet, Error, Sparse};
 pub(crate) enum Failure {
     /// Input and extension errors carry their original code across both
     /// planning policies. They cannot become a budget retry or a missing flow.
-    Input(crate::RuntimeError),
+    Input(metatorio_factorio_project::RuntimeError),
     /// A restricted matrix was not built or not verified. Only this
     /// variant may trigger a full budget replay. Backend status alone
     /// never certifies that every pending loadout and route was priced.
@@ -28,15 +28,17 @@ pub(crate) enum Failure {
     },
 }
 
-impl From<crate::RuntimeError> for Failure {
-    fn from(error: crate::RuntimeError) -> Self {
+impl From<metatorio_factorio_project::RuntimeError> for Failure {
+    fn from(error: metatorio_factorio_project::RuntimeError) -> Self {
         Self::Input(error)
     }
 }
 
 impl Failure {
     pub(super) fn pricing(message: String) -> Self {
-        Self::Input(crate::RuntimeError::InvalidValue(message))
+        Self::Input(metatorio_factorio_project::RuntimeError::InvalidValue(
+            message,
+        ))
     }
 
     pub(super) fn into_error(
@@ -46,8 +48,8 @@ impl Failure {
             String,
             Vec<Resource>,
             Vec<Resource>,
-        ) -> crate::Diagnostic,
-    ) -> crate::RuntimeError {
+        ) -> metatorio_factorio_project::Diagnostic,
+    ) -> metatorio_factorio_project::RuntimeError {
         let (reason, description, no_provider, no_consumer) = match self {
             Self::Input(error) => return error,
             Self::Unresolved {
@@ -61,7 +63,7 @@ impl Failure {
                 no_consumer,
             } => (reason, description, no_provider, no_consumer),
         };
-        crate::RuntimeError::Diagnostic(Box::new(diagnostic(
+        metatorio_factorio_project::RuntimeError::Diagnostic(Box::new(diagnostic(
             reason,
             description,
             no_provider,
@@ -160,7 +162,7 @@ impl Gaps {
                 break;
             }
             if i.is_multiple_of(256) {
-                crate::solve::check_solve_cancelled()?;
+                metatorio_factorio_project::check_solve_cancelled()?;
             }
             let (inputs, outputs) = pricing_group_io(group, ctx, site);
             for key in inputs {

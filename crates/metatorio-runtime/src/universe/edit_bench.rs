@@ -3,11 +3,12 @@
 //! result mapping. The prepared RHS probe has no publication/validity checks
 //! and measures the solver-only part of the repeated solve.
 use super::*;
-use crate::{
-    AppDocument, AppMessage, ExternalInput, ExternalInputId, FlowTarget, ProductionEntry,
-    ProjectSettings, Runtime, TargetAction, TargetId,
-};
+use crate::Runtime;
 use metatorio_core::{LocalActivity, RecipeMechanic};
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ExternalInput, ExternalInputId, FlowTarget, ProductionEntry,
+    ProjectSettings, TargetAction, TargetId,
+};
 use metatorio_production::BalanceModel;
 use metatorio_solver::{EditSession, LpSolver};
 use std::time::{Duration, Instant};
@@ -141,7 +142,7 @@ fn edit(rt: &mut Runtime, amount: f64, target: &Resource) -> (f64, Duration) {
             .dispatch(AppMessage::edit(
                 P,
                 U,
-                crate::ScopeAction::Target(TargetAction::SetAmount {
+                metatorio_factorio_project::ScopeAction::Target(TargetAction::SetAmount {
                     target: TARGET,
                     amount,
                 }),

@@ -6,17 +6,18 @@ mod paired;
 #[path = "../../../tests/support/rocket.rs"]
 mod rocket;
 
+use metatorio_core::resource::FlowView;
 use metatorio_core::{
     DualVar, Fuel, ItemFuelMechanic, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location,
     RecipeMechanic, Resource, dual_var::role as port,
 };
 use metatorio_factorio_insights::startup;
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer, Settlement, SolvedActivity};
-use metatorio_runtime::{
-    ExternalInputId, FlowTarget, MechanicId, ProjectDocument, Runtime, SolveStatus, TargetId,
-    analysis::{Budget, Indicator},
-    flow::FlowView,
+use metatorio_factorio_project::{
+    ExternalInputId, FlowTarget, MechanicId, ProjectDocument, TargetId,
+    budget::{Budget, Indicator},
 };
+use metatorio_runtime::{Runtime, SolveStatus};
 use rocket::*;
 use serde_json::{Value, json};
 

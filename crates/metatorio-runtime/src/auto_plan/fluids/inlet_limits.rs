@@ -40,7 +40,7 @@ pub(super) fn candidate_limits(
     store: &PrototypeStore,
     access: &Accessibility,
     ignore_surface: bool,
-    factory: Option<&crate::FactoryFrame>,
+    factory: Option<&metatorio_factorio_project::FactoryFrame>,
     notes: &mut Vec<String>,
 ) {
     for r in store.group(PrototypeGroup::Recipe) {

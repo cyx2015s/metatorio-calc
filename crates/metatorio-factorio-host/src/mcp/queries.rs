@@ -292,7 +292,7 @@ fn page_setting(
     owner: &str,
     page: Page,
 ) {
-    use metatorio_runtime::settings::SettingField as _;
+    use metatorio_factorio_project::settings::SettingField as _;
     let path = format!("{owner}.{name}");
     if name == fields::ReactorNeighbours::KEY.name() {
         // The remaining object-valued fields are records, not dynamic maps.
@@ -321,7 +321,7 @@ pub(super) fn page_settings(
 }
 
 pub(super) fn effective_page(
-    settings: &metatorio_runtime::ResolvedSettings,
+    settings: &metatorio_factorio_project::ResolvedSettings,
     report: &mut PageReport,
     page: Page,
 ) -> serde_json::Value {
@@ -331,7 +331,7 @@ pub(super) fn effective_page(
     });
     if !settings.extensions.is_empty() {
         value["inspection_settings"] = serde_json::json!(
-            metatorio_runtime::settings::InspectionSettings::effective(settings)
+            metatorio_factorio_project::settings::InspectionSettings::effective(settings)
         );
         report.field_map(
             &mut value["inspection_settings"],
@@ -388,7 +388,7 @@ pub(super) struct PlanningStateParams {
     mechanic: Option<PickerTarget>,
     /// 只读物理选择器。插件塔编号从 0 开始。不会执行展开、求解或按科技进度过滤。
     #[serde(default)]
-    picker: Option<metatorio_runtime::validate::MechanicPicker>,
+    picker: Option<metatorio_factorio_project::validate::MechanicPicker>,
     /// 同时指定项目和工厂时，执行一次相应的普通或宇宙求解并附上结果。
     #[serde(default)]
     recompute: bool,
@@ -406,7 +406,7 @@ async fn mechanic_level_value(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
     target: FactoryId,
-    scope: metatorio_runtime::state::read::ReadScope<'_>,
+    scope: metatorio_factorio_project::state::read::ReadScope<'_>,
     row: planning::RowTask,
     page: Page,
     report: &mut PageReport,
@@ -420,7 +420,7 @@ async fn mechanic_level_value(
         .map_err(|e| McpError::invalid_params(e, None))?;
     let (configuration, mut value) = production_detail(detail, page, report);
     let saved = scope.row(index);
-    let published = metatorio_runtime::editor::ProductionRow {
+    let published = metatorio_factorio_project::editor::ProductionRow {
         id: saved.id,
         enabled: saved.enabled,
         location: saved.location.cloned(),
@@ -500,8 +500,10 @@ fn split_mechanic_flow(flow: MechanicColumn) -> (MechanicColumn, MechanicColumn)
 mod tests {
     use super::*;
     use metatorio_core::{DualVar, IdWithQuality};
-    use metatorio_runtime::document::{AppDocument, FactoryDocument, FlowTarget, ProjectDocument};
-    use metatorio_runtime::id::{FactoryId, ProjectId, TargetId};
+    use metatorio_factorio_project::document::{
+        AppDocument, FactoryDocument, FlowTarget, ProjectDocument,
+    };
+    use metatorio_factorio_project::id::{FactoryId, ProjectId, TargetId};
 
     /// 索引工具必须「小而有信息」：只给规模与关键字段，不含机制明细。
     #[test]
@@ -524,7 +526,7 @@ mod tests {
         };
         let document = AppDocument::from_projects(vec![project]);
 
-        let state = metatorio_runtime::RuntimeState::new(document).unwrap();
+        let state = metatorio_factorio_project::RuntimeState::new(document).unwrap();
         let view = state.read_snapshot();
         let page = PageParams::default().resolve();
         let document = planning::document_index(&view, page, &mut PageReport::default());
@@ -610,7 +612,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let state = metatorio_runtime::RuntimeState::new(document).unwrap();
+        let state = metatorio_factorio_project::RuntimeState::new(document).unwrap();
         let view = state.read_snapshot();
         let project = ProjectId(1);
         let factory = FactoryId(2);
@@ -687,7 +689,7 @@ mod tests {
             )
             .unwrap(),
         ]);
-        let state = metatorio_runtime::RuntimeState::new(document).unwrap();
+        let state = metatorio_factorio_project::RuntimeState::new(document).unwrap();
         let index = planning::project_index(
             &state.read_snapshot(),
             ProjectId(1),
@@ -701,6 +703,9 @@ mod tests {
             serde_json::json!({"project":1,"target":universe["id"],"mechanic":9,"recompute":true}),
         )
         .unwrap();
-        assert_eq!(params.target, Some(metatorio_runtime::FactoryId(3)));
+        assert_eq!(
+            params.target,
+            Some(metatorio_factorio_project::FactoryId(3))
+        );
     }
 }

@@ -1,10 +1,10 @@
 //! Preserve native price decomposition. A target expression is not a
 //! single commodity, and a priced fuel route is not a fungible fuel.
+use metatorio_factorio_project::{FactoryId, LpSolver, ProjectId, budget::Indicator};
 use metatorio_games::ReportView;
 use metatorio_insights::{PriceReport, overview};
 use metatorio_runtime::{
-    FactoryId, LpSolver, ProjectId,
-    analysis::{AnalysisQuery, AnalysisResult, Indicator, PriceReport as Prices},
+    analysis::{AnalysisQuery, AnalysisResult, PriceReport as Prices},
     factorio::{Project, labels},
 };
 use schemars::JsonSchema;

@@ -1,10 +1,16 @@
 //! Deterministic input shared by both frame drivers. The desktop does not
 //! evaluate a second implementation of the edits or the undo/redo rules.
+use metatorio_core::PlanColumn;
 use metatorio_core::{
     BoilerMechanic, DualVar, Fuel, IdWithQuality, LocalActivity, Location, ProcessMechanic,
     RecipeMechanic, Resource, Temperature,
 };
-use metatorio_runtime::{analysis::PlanColumn, *};
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
+    FactorySettings, FlowTarget, HistoryAction, MechanicAction, MechanicId, MechanicListAction,
+    ModuleAction, ProductionEntry, ProjectDocument, ProjectId, ProjectSettings, ScopeAction,
+    TargetId, TemperatureEdit,
+};
 
 fn item(id: &str) -> IdWithQuality {
     IdWithQuality::new(id, "normal")

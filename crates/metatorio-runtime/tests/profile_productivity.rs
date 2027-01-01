@@ -1,9 +1,8 @@
 //! A technology may contain duplicate bonuses under the two possible names
 //! of a recipe. Only one name is live for this force.
 use metatorio_data::profile::{context_id, prepare};
-use metatorio_runtime::{
-    AppMessage, FactoryId, ProjectId, Runtime, SettingAction, productivity_view,
-};
+use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, SettingAction};
+use metatorio_runtime::{Runtime, productivity_view};
 use serde_json::json;
 
 #[test]
@@ -81,7 +80,9 @@ fn inferred_productivity_tracks_live_variants_but_saved_overrides_remain_removab
                 node: metatorio_core::Accessible::technology("microfilters".into()),
                 unlocked: false,
             },
-            SettingAction::replace::<metatorio_runtime::settings::fields::AllAccessible>(false),
+            SettingAction::replace::<metatorio_factorio_project::settings::fields::AllAccessible>(
+                false,
+            ),
         ] {
             rt.dispatch(AppMessage::Settings {
                 project,

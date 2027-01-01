@@ -6,10 +6,9 @@ use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
 use metatorio_extensions::{Extensions, select_providers};
 use metatorio_factorio_host::app::{self, FactorioEditor};
+use metatorio_factorio_project::{FactoryId, ProjectId};
 use metatorio_games::{Games, Provider};
-use metatorio_runtime::{
-    FactoryId, ProjectId, Runtime, SolveStatus, factorio, suggestion::Recommendations,
-};
+use metatorio_runtime::{Runtime, SolveStatus, factorio, suggestion::Recommendations};
 use serde_json::json;
 use std::{
     path::PathBuf,
@@ -17,7 +16,7 @@ use std::{
 };
 
 fn local(extensions: Extensions) -> Arc<FactorioEditor> {
-    let mut runtime = Runtime::from_document(metatorio_runtime::AppDocument::from_projects(
+    let mut runtime = Runtime::from_document(metatorio_factorio_project::AppDocument::from_projects(
         serde_json::from_value(json!([{
             "context_id":"press","id":1,"scopes":[{"id":2,"strict_source":true,
                 "mechanics":[{"id":3,"enabled":true,"mechanic":{"activity":{
@@ -56,7 +55,7 @@ async fn check_editor(host: &Arc<FactorioEditor>) {
         host.as_ref(),
         "press".into(),
         metatorio_factorio_catalog::prototype::EditorTarget::Device {
-            kind: metatorio_runtime::MechanicKind::Recipe,
+            kind: metatorio_factorio_project::MechanicKind::Recipe,
             fluid: None,
         },
         "mill".into(),
@@ -270,7 +269,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
             metatorio_factorio_recommend::visit_for_flow(
                 store,
                 flow,
-                &mut |row: metatorio_runtime::suggestion::Suggestion| {
+                &mut |row: metatorio_factorio_project::editor::Suggestion| {
                     saw_stamp |= row.name == "stamp";
                     if row.role == "consumer" {
                         emit.push(row);

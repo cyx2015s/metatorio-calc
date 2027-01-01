@@ -1,9 +1,9 @@
 use super::*;
 use crate::app::{dispatch, tests::disk_name};
 #[cfg(feature = "highs")]
-use metatorio_runtime::AppDocument;
-use metatorio_runtime::HistoryAction::{Redo, Undo};
-use metatorio_runtime::message::{AppMessage, ApplicationAction, ProjectAction};
+use metatorio_factorio_project::AppDocument;
+use metatorio_factorio_project::HistoryAction::{Redo, Undo};
+use metatorio_factorio_project::message::{AppMessage, ApplicationAction, ProjectAction};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex, task::Poll};
 use tokio::sync::oneshot;
 
@@ -110,7 +110,7 @@ fn dirty(state: &FactorioEditor, project: ProjectId) -> bool {
     state.runtime.lock().unwrap().state().is_modified(project)
 }
 
-async fn replay(host: &Arc<FactorioEditor>, step: metatorio_runtime::HistoryAction) {
+async fn replay(host: &Arc<FactorioEditor>, step: metatorio_factorio_project::HistoryAction) {
     dispatch(
         host,
         AppMessage::History {
@@ -124,7 +124,7 @@ async fn replay(host: &Arc<FactorioEditor>, step: metatorio_runtime::HistoryActi
 
 // Only disk fixtures need the complete collection. Release the runtime lock
 // before serializing the pinned World into its file representation.
-fn collection_document(state: &FactorioEditor) -> metatorio_runtime::AppDocument {
+fn collection_document(state: &FactorioEditor) -> metatorio_factorio_project::AppDocument {
     let pinned = state.runtime.lock().unwrap().state().read_snapshot();
     pinned.export_document()
 }
@@ -232,7 +232,7 @@ async fn importing_a_copy_has_a_new_revision_and_no_automatic_destination() {
     assert_eq!(snapshot.revision, before + 1);
     assert!(matches!(
         snapshot.update,
-        metatorio_runtime::DocumentUpdate::Full { .. }
+        metatorio_factorio_project::DocumentUpdate::Full { .. }
     ));
     assert_eq!(project_save_path(&file.state, detached), None);
     rename(&file.state, detached, "new");
@@ -263,7 +263,7 @@ async fn replaying_an_import_does_not_save_workspace_ids_over_the_source() {
     replay(&host, Undo).await;
     assert!(fs::read(&copy).unwrap() == bytes);
     replay(&host, Redo).await;
-    let disk = metatorio_runtime::ProjectImport::read(&copy)
+    let disk = metatorio_factorio_project::ProjectImport::read(&copy)
         .unwrap()
         .into_document()
         .unwrap();
@@ -303,7 +303,7 @@ async fn redo_import_keeps_an_unsaved_copy_if_save_as_claimed_its_file() {
     let path = file.dir.path().join("claimed.metatorio");
     let mut source = collection_document(&file.state);
     source.projects[0].name = "imported".into();
-    metatorio_runtime::write_document_file(&source, &path).unwrap();
+    metatorio_factorio_project::write_document_file(&source, &path).unwrap();
     let opened = open_project_file(&host, project_path_text(&path).unwrap().into())
         .await
         .unwrap();
@@ -358,7 +358,8 @@ async fn queued_open_and_copy_cannot_import_into_a_replacement_workspace() {
     for bind in [true, false] {
         let (host, file, _) = fixture();
         let path = file.dir.path().join("queued.metatorio");
-        metatorio_runtime::write_document_file(&collection_document(&file.state), &path).unwrap();
+        metatorio_factorio_project::write_document_file(&collection_document(&file.state), &path)
+            .unwrap();
         let gate = file.state.documents().files().lock().await;
         let mut opening = Box::pin(open(
             &host,
@@ -426,7 +427,7 @@ async fn mount_over_saved_project() -> (Arc<FactorioEditor>, Arc<FileFixture>, P
     assert_eq!(disk_name(&path), "original");
     assert_eq!(project_save_path(&file.state, p), Some(pathname(&path)));
 
-    let mut next = metatorio_runtime::RuntimeState::default();
+    let mut next = metatorio_factorio_project::RuntimeState::default();
     let result = next
         .dispatch(AppMessage::Application(ApplicationAction::NewProject {
             name: "replacement".into(),
@@ -533,7 +534,7 @@ fn project_guard(
 async fn cancelling_a_desktop_plan_leaves_other_saves_and_accepted_edits_alone() {
     use crate::app::{cancel_analysis, dispatch_desktop};
     use metatorio_core::DualVar;
-    use metatorio_runtime::{ExternalInputId, ScopeAction, SolveAction, TargetId};
+    use metatorio_factorio_project::{ExternalInputId, ScopeAction, SolveAction, TargetId};
     use order::{F, P};
 
     let flow = DualVar::custom("credit".into());
@@ -593,7 +594,7 @@ async fn cancelling_a_desktop_plan_leaves_other_saves_and_accepted_edits_alone()
         cancel_analysis(&file.state, "retry").unwrap();
     });
     assert!(done.unwrap().changed);
-    let saved = metatorio_runtime::ProjectImport::read(&first)
+    let saved = metatorio_factorio_project::ProjectImport::read(&first)
         .unwrap()
         .into_document()
         .unwrap();
@@ -606,7 +607,7 @@ async fn cancelling_a_desktop_plan_leaves_other_saves_and_accepted_edits_alone()
 #[tokio::test]
 async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
     use crate::app::dispatch_desktop;
-    use metatorio_runtime::message::{ScopeAction, SolveAction};
+    use metatorio_factorio_project::message::{ScopeAction, SolveAction};
     let (host, file, project) = fixture();
     let path = file.dir.path().join("copy.metatorio");
     let read = || file.state.runtime.lock().unwrap().state().read_snapshot();
@@ -819,7 +820,7 @@ async fn two_projects_cannot_take_the_same_destination_or_a_collection() {
     );
     let collection = file.dir.path().join("collection.metatorio");
     let document = collection_document(&file.state);
-    metatorio_runtime::write_document_file(&document, &collection).unwrap();
+    metatorio_factorio_project::write_document_file(&document, &collection).unwrap();
     let imported = open_project_file(&host, collection.to_string_lossy().into_owned())
         .await
         .unwrap();
@@ -849,7 +850,7 @@ async fn save_as_preserves_unbound_collections_and_keeps_the_previous_autosave_p
     create(&file.state, "second");
     let target = file.dir.path().join("collection.json");
     let document = collection_document(&file.state);
-    metatorio_runtime::write_document_file(&document, &target).unwrap();
+    metatorio_factorio_project::write_document_file(&document, &target).unwrap();
     let before = std::fs::read(&target).unwrap();
 
     // Even an unopened file is protected. A failed Save As cannot redirect
@@ -943,7 +944,7 @@ async fn bound_file_replaced_with_a_collection_while_saving_is_not_lost() {
     let (release, save) = paused(&host, automatic(&host, p)).await;
     let collection = collection_document(&file.state);
     assert_eq!(collection.projects.len(), 2);
-    metatorio_runtime::write_document_file(&collection, &path).unwrap();
+    metatorio_factorio_project::write_document_file(&collection, &path).unwrap();
     let outside = std::fs::read(&path).unwrap();
     release.send(()).unwrap();
     assert!(save.await.unwrap().is_err());
@@ -1150,14 +1151,14 @@ async fn save_as_checks_the_installed_formats_even_when_another_game_is_writing(
     let bom = "\u{feff}{\"projects\":[{},{}]}";
     let positional = "[2,[{},{}]]";
     for raw in [bom, positional] {
-        let archive = metatorio_runtime::ProjectImport::parse(raw)
+        let archive = metatorio_factorio_project::ProjectImport::parse(raw)
             .unwrap()
             .into_document()
             .unwrap();
         assert_eq!(archive.projects.len(), 2);
     }
     let nested = r#"{"projects":[{"extra":{"projects":[{},{}]}}]}"#;
-    assert!(metatorio_runtime::ProjectImport::parse(nested).is_err());
+    assert!(metatorio_factorio_project::ProjectImport::parse(nested).is_err());
     let dir = tempfile::tempdir().unwrap();
     for (host, installed) in [
         (Arc::new(DocumentHost::new(foundry)), false),
@@ -1257,7 +1258,7 @@ async fn close_only_after_successful_current_save_but_discard_still_works() {
 
 #[tokio::test]
 async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() {
-    use metatorio_runtime::HistoryAction;
+    use metatorio_factorio_project::HistoryAction;
 
     for same_path in [false, true] {
         let (host, file, p) = fixture();
@@ -1271,7 +1272,7 @@ async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() 
         let mut unrelated = collection_document(&file.state);
         unrelated.projects[0].name = "different project, same file-local ID".into();
         discard(&host, p);
-        metatorio_runtime::write_document_file(&unrelated, &second).unwrap();
+        metatorio_factorio_project::write_document_file(&unrelated, &second).unwrap();
         let opened = open_project_file(&host, second.to_string_lossy().into_owned())
             .await
             .unwrap();
@@ -1325,7 +1326,7 @@ async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() 
 
 #[tokio::test]
 async fn undo_after_saving_and_closing_allows_explicit_save_to_the_same_file() {
-    use metatorio_runtime::HistoryAction;
+    use metatorio_factorio_project::HistoryAction;
     let (host, file, p) = fixture();
     let path = file.dir.path().join("undo.metatorio");
     save_as(&host, p, &path).await.unwrap();
@@ -1451,7 +1452,7 @@ async fn legacy_zero_term_is_kept_but_requires_review_before_overwriting() {
     let (_, factory) = saved.factories().next().unwrap();
     assert_eq!(factory.term_count(0), Some(2));
     assert_eq!(factory.terms(0).next().unwrap().1, 0.);
-    let copied = metatorio_runtime::ProjectImport::read(&output)
+    let copied = metatorio_factorio_project::ProjectImport::read(&output)
         .unwrap()
         .into_document()
         .unwrap();
@@ -1471,7 +1472,7 @@ async fn reused_sibling_number_protects_the_source_even_without_conflicting_reso
         ]}]
     }]}))
     .unwrap();
-    metatorio_runtime::write_document_file(&old, &source).unwrap();
+    metatorio_factorio_project::write_document_file(&old, &source).unwrap();
     let original = std::fs::read(&source).unwrap();
     let opened = open_project_file(&host, source.to_string_lossy().into_owned())
         .await
@@ -1651,13 +1652,13 @@ async fn check_protected_upgrade(original: String, expected_notice: &str) {
     assert_eq!(disk_name(&copy), "new copy");
     rename(&file.state, project, "next edit");
     automatic(&host, project).await.unwrap();
-    let mut expected = metatorio_runtime::ProjectImport::parse(&original)
+    let mut expected = metatorio_factorio_project::ProjectImport::parse(&original)
         .unwrap()
         .into_document()
         .unwrap();
     expected.origin = Default::default();
     expected.projects[0].name = "next edit".into();
-    let saved = metatorio_runtime::ProjectImport::read(&copy)
+    let saved = metatorio_factorio_project::ProjectImport::read(&copy)
         .unwrap()
         .into_document()
         .unwrap();
@@ -1671,7 +1672,7 @@ async fn check_protected_upgrade(original: String, expected_notice: &str) {
 
 #[tokio::test]
 async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         ScopeAction,
         settings::{SettingField as _, fields},
     };
@@ -1687,7 +1688,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     assert!(opened.notices.is_empty());
     let project = opened.projects[0];
     let on_disk = |path: &Path| {
-        metatorio_runtime::ProjectImport::read(path)
+        metatorio_factorio_project::ProjectImport::read(path)
             .unwrap()
             .into_document()
             .unwrap()
@@ -1734,7 +1735,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     let layer = &universe.overrides;
     assert!(layer.contains(fields::QualityLimit::KEY));
     assert_eq!(layer.value::<fields::QualityLimit>(), Some(&None));
-    let reloaded = metatorio_runtime::RuntimeState::new(restored.clone()).unwrap();
+    let reloaded = metatorio_factorio_project::RuntimeState::new(restored.clone()).unwrap();
     let settings = reloaded
         .resolved_settings(scoped.id, Some(universe.id.into()))
         .unwrap();
@@ -1811,7 +1812,7 @@ async fn legacy_template_conflicts_are_scoped_to_the_import_and_protect_the_orig
         let (_, factory) = factories.next().unwrap();
         assert_eq!(
             *factory
-                .setting::<metatorio_runtime::settings::fields::AlternativeCount>()
+                .setting::<metatorio_factorio_project::settings::fields::AlternativeCount>()
                 .unwrap(),
             Some(expected)
         );

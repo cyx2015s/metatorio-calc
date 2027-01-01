@@ -3,7 +3,8 @@
 pub mod plating;
 
 use metatorio_factorio_host::app::{self, FactorioEditor};
-use metatorio_runtime::{AppDocument, Runtime, document::ProjectDocument};
+use metatorio_factorio_project::{AppDocument, document::ProjectDocument};
+use metatorio_runtime::Runtime;
 use std::{path::Path, sync::Arc};
 
 pub fn workspace(

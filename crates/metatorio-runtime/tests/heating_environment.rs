@@ -205,7 +205,7 @@ fn heating_counts_shared_beacons_but_ignores_speed_efficiency_and_quality_bonuse
     let store = fixture();
     let state = environment(&store, Some("cold"), None);
     let mut r = recipe("machine");
-    assert_eq!(r.kind(), metatorio_runtime::MechanicKind::Recipe);
+    assert_eq!(r.kind(), metatorio_factorio_project::MechanicKind::Recipe);
     r.components_mut().machine.unwrap().quality = "rare".into();
     let modules = r.modules_mut().unwrap();
     modules.modules = vec!["module".into()];
@@ -327,10 +327,11 @@ fn real_aquilo_consumes_heating_but_its_orbit_and_nauvis_do_not() {
 
 #[test]
 fn runtime_solver_balances_heating_against_net_reactor_output() {
-    use metatorio_runtime::{
+    use metatorio_factorio_project::{
         AppDocument, FactoryDocument, FactoryId, FactorySettings, FlowTarget, MechanicId,
-        ProductionEntry, ProjectDocument, ProjectId, ProjectSettings, Runtime, SolveStatus,
+        ProductionEntry, ProjectDocument, ProjectId, ProjectSettings,
     };
+    use metatorio_runtime::{Runtime, SolveStatus};
     for (planet, surface, required_heat, reactor_heat) in [
         ("cold", None, 170_000., 9_300_000.),
         ("warm", None, 50_000., 10_000_000.),

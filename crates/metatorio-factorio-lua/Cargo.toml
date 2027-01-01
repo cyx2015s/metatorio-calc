@@ -16,6 +16,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]
+metatorio-factorio-project.workspace = true
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 # Exercise the installed Lua family with real planning. The compiler itself
 # selects no backend, even in an all-features host.

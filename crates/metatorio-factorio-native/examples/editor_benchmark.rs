@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut times: BTreeMap<&str, Vec<[f64; 4]>> = BTreeMap::new();
         for round in 0..24 {
             let mut sample = |label: &'static str,
-                              action: Option<metatorio_runtime::AppMessage>|
+                              action: Option<metatorio_factorio_project::AppMessage>|
              -> Result<(), Box<dyn Error>> {
                 let start = Instant::now();
                 if let Some(action) = action {

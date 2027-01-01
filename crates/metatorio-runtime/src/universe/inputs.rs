@@ -35,7 +35,7 @@ impl crate::FactorySnapshot {
     pub fn visit_process_instances(
         &self,
         mut visit: impl FnMut(Option<&Location>, &metatorio_core::LocalActivity) -> bool,
-    ) -> Result<(), crate::RuntimeError> {
+    ) -> Result<(), metatorio_factorio_project::RuntimeError> {
         if !metatorio_core::Processes::active(&self.store).has_parameters() {
             return Ok(());
         }
@@ -70,7 +70,7 @@ impl<'a> UniverseInputs<'a> {
         &self,
     ) -> (
         &'a PrototypeStore,
-        &'a crate::ResolvedSettings,
+        &'a metatorio_factorio_project::ResolvedSettings,
         &FactoryFrame,
         &'a Accessibility,
     ) {
@@ -84,7 +84,9 @@ impl<'a> UniverseInputs<'a> {
 
     pub(crate) fn plan_frame(
         &self,
-        rows: crate::document::MechanicRows<crate::ProductionEntry>,
+        rows: metatorio_factorio_project::document::MechanicRows<
+            metatorio_factorio_project::ProductionEntry,
+        >,
     ) -> FactoryFrame {
         self.universe.planned(
             rows,
@@ -113,16 +115,19 @@ impl<'a> UniverseInputs<'a> {
     pub(crate) fn sites<'s>(
         &'s self,
         measured: MeasuredGrades<'s>,
-    ) -> Result<CandidateSites<'s>, crate::RuntimeError> {
+    ) -> Result<CandidateSites<'s>, metatorio_factorio_project::RuntimeError> {
         let providers = candidates::selected(self.snapshot)?;
         if let Some(links) = &self.snapshot.selected.planning.orbital_links {
             let store = &self.snapshot.store;
             for link in links {
-                crate::validate::validate_location(Some(store), &link.ground)?;
-                crate::validate::validate_location(Some(store), &link.platform)?;
+                metatorio_factorio_project::validate::validate_location(Some(store), &link.ground)?;
+                metatorio_factorio_project::validate::validate_location(
+                    Some(store),
+                    &link.platform,
+                )?;
                 link.view()
                     .check()
-                    .map_err(crate::RuntimeError::InvalidValue)?;
+                    .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?;
             }
         }
         Ok(CandidateSites {
@@ -177,11 +182,11 @@ impl CandidateSites<'_> {
     pub(crate) fn routes(
         &mut self,
         locations: &[Option<Location>],
-    ) -> Result<routes::RouteIndex, crate::RuntimeError> {
+    ) -> Result<routes::RouteIndex, metatorio_factorio_project::RuntimeError> {
         let index = routes::RouteIndex::for_sites(self.inputs, locations, &self.options, |key| {
             self.providers.allows(key)
         })
-        .map_err(crate::RuntimeError::InvalidValue)?;
+        .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?;
         for term in index.fixed_materials() {
             self.remote.observe_bound(term);
         }
@@ -193,8 +198,8 @@ impl CandidateSites<'_> {
         &mut self,
         locations: &[Option<Location>],
         fixed: impl Iterator<Item = (&'a Resource, f64)>,
-    ) -> Result<(), crate::RuntimeError> {
-        use crate::RuntimeError::InvalidValue;
+    ) -> Result<(), metatorio_factorio_project::RuntimeError> {
+        use metatorio_factorio_project::RuntimeError::InvalidValue;
         if !metatorio_core::Processes::active(&self.inputs.snapshot.store).has_parameters() {
             return Ok(());
         }
@@ -203,7 +208,7 @@ impl CandidateSites<'_> {
             parameters.observe(term);
         }
         for site in locations {
-            crate::solve::check_solve_cancelled()?;
+            metatorio_factorio_project::check_solve_cancelled()?;
             let location = site.as_ref();
             self.select_environment(location);
             parameters
@@ -220,7 +225,9 @@ impl CandidateSites<'_> {
         Ok(())
     }
 
-    pub(crate) fn locations(&mut self) -> Result<Vec<Option<Location>>, crate::RuntimeError> {
+    pub(crate) fn locations(
+        &mut self,
+    ) -> Result<Vec<Option<Location>>, metatorio_factorio_project::RuntimeError> {
         let (store, effective, scope, access) = self.inputs.parts();
         let mut locations = metatorio_solver::AIndexSet::default();
         let home = scope.environment.default_location();
@@ -254,11 +261,7 @@ impl CandidateSites<'_> {
             .filter(|(_, mode)| mode.discovered(store, access))
             .flat_map(|(_, mode)| mode.declared_sites());
         for site in scope
-            .mechanics
-            .iter()
-            .flat_map(|m| m.mechanic.inventory_sites(store))
-            .chain(&scope.retained)
-            .chain(scope.balance_keys().filter_map(|k| k.location.as_ref()))
+            .inventory_sites(store)
             .chain(self.measured.locations())
             .chain(links.flat_map(|l| [&l.ground, &l.platform]))
             .chain(
@@ -277,11 +280,11 @@ impl CandidateSites<'_> {
         if metatorio_core::Processes::active(store).has_remote_fluids() {
             let mut remote = RemoteGrades::default();
             for site in &locations {
-                crate::solve::check_solve_cancelled()?;
+                metatorio_factorio_project::check_solve_cancelled()?;
                 let (_, options, source) = self.at(site.as_ref());
                 remote
                     .collect(store, options, access, source)
-                    .map_err(crate::RuntimeError::InvalidValue)?;
+                    .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?;
             }
             self.remote = remote;
         }

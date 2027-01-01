@@ -3,9 +3,9 @@
 //! invent machine states or omit the price of an independent constraint.
 
 use super::{Prices, PricingGroup, price_expanded, scan_expanded_prices, scan_prices};
-use crate::document::OrbitalTransportCosts;
 use metatorio_core::{Context, DualVar, IdWithQuality, LocalActivity};
 use metatorio_data::types::Effect;
+use metatorio_factorio_project::document::OrbitalTransportCosts;
 use metatorio_games::Capability;
 use metatorio_solver::matrix::Phase;
 use rayon::prelude::*;
@@ -334,7 +334,7 @@ pub(in crate::column_gen) fn price_using(
         coverage: (0..groups.len()).map(|_| AtomicU8::new(0)).collect(),
     };
     let decision = algorithm.price(&round)?;
-    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+    metatorio_factorio_project::check_solve_cancelled().map_err(|e| e.to_string())?;
     for (group, status) in groups.iter().zip(&round.coverage) {
         let state = status.load(Ordering::Relaxed);
         if state & INVALID != 0 {

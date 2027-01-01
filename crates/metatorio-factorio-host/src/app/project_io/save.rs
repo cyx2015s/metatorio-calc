@@ -2,7 +2,7 @@
 //! follows the latest version of its original project at the head of the
 //! queue. A user confirmation is valid only for the exact displayed tab.
 use super::{FactorioEditor, Files, ProjectId, Runtime, files_for, project_path_text, tabs};
-use metatorio_runtime::state::ProjectVersion;
+use metatorio_factorio_project::state::ProjectVersion;
 use metatorio_workspace::{
     Editor, TabStamp,
     files::{Directory, SaveTarget, Staged},
@@ -84,7 +84,7 @@ pub(super) fn write<T>(
         directory.before_stage.publish(&());
         let document = view.document_for_save(project).map_err(|e| e.to_string())?;
         drop(view);
-        let staged = metatorio_runtime::stage_document_file(&document, plan.path())
+        let staged = metatorio_factorio_project::stage_document_file(&document, plan.path())
             .map_err(|e| e.to_string())?;
         drop(document);
         let staged = Staged::written(staged).map_err(|e| e.to_string())?;

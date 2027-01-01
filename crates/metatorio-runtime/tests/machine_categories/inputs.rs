@@ -2,9 +2,9 @@
 use super::*;
 use MechanicAction::Select;
 use metatorio_factorio_catalog::prototype;
-use metatorio_runtime::FactoryId;
+use metatorio_factorio_project::FactoryId;
 
-use metatorio_runtime::SelectionEdit;
+use metatorio_factorio_project::SelectionEdit;
 
 fn game(row: Value) -> Runtime {
     let mut rt = Runtime::from_document(document(row, true)).unwrap();
@@ -85,9 +85,9 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
         let fluid = matches!(kind, Kind::FluidFuel | Kind::FluidHeat);
         let (field, options, select) = if fluid {
             (
-                Pick::Prototype(metatorio_runtime::PrototypeRole::Fluid),
+                Pick::Prototype(metatorio_factorio_project::PrototypeRole::Fluid),
                 Choices::Prototype {
-                    role: metatorio_runtime::PrototypeRole::Fluid,
+                    role: metatorio_factorio_project::PrototypeRole::Fluid,
                     inherited_name: None,
                     names: vec![allowed.into()],
                 },
@@ -95,9 +95,9 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
             )
         } else {
             (
-                Pick::Prototype(metatorio_runtime::PrototypeRole::Item),
+                Pick::Prototype(metatorio_factorio_project::PrototypeRole::Item),
                 Choices::Prototype {
-                    role: metatorio_runtime::PrototypeRole::Item,
+                    role: metatorio_factorio_project::PrototypeRole::Item,
                     inherited_name: None,
                     names: vec![allowed.into()],
                 },
@@ -478,20 +478,24 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
                 .unwrap()
         };
         let Choices::Prototype {
-            role: metatorio_runtime::PrototypeRole::Machine,
+            role: metatorio_factorio_project::PrototypeRole::Machine,
             names,
             ..
-        } = choices(Pick::Prototype(metatorio_runtime::PrototypeRole::Machine))
+        } = choices(Pick::Prototype(
+            metatorio_factorio_project::PrototypeRole::Machine,
+        ))
         else {
             panic!()
         };
         assert!(names.contains(&original.id));
         assert!(!names.iter().any(|name| name == "pumpjack"));
         let Choices::Prototype {
-            role: metatorio_runtime::PrototypeRole::Resource,
+            role: metatorio_factorio_project::PrototypeRole::Resource,
             names,
             ..
-        } = choices(Pick::Prototype(metatorio_runtime::PrototypeRole::Resource))
+        } = choices(Pick::Prototype(
+            metatorio_factorio_project::PrototypeRole::Resource,
+        ))
         else {
             panic!()
         };
@@ -558,11 +562,11 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
         json!({"type":"mining","machine":IdWithQuality::from("drill"),"resource":"modded-node"}),
     );
     assert_eq!(
-        Pick::Prototype(metatorio_runtime::PrototypeRole::Resource)
+        Pick::Prototype(metatorio_factorio_project::PrototypeRole::Resource)
             .options(rt.context_store(P).unwrap(), first_row(&rt))
             .unwrap(),
         Some(Choices::Prototype {
-            role: metatorio_runtime::PrototypeRole::Resource,
+            role: metatorio_factorio_project::PrototypeRole::Resource,
             inherited_name: None,
             names: vec!["modded-node".into()]
         })
@@ -571,7 +575,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
 
 #[test]
 fn explicit_pin_and_device_default_are_distinct_and_only_a_valid_default_can_be_restored() {
-    use metatorio_runtime::PrototypeRole::{Fluid, Machine};
+    use metatorio_factorio_project::PrototypeRole::{Fluid, Machine};
     use validate::{MechanicOptions, MechanicPicker};
     for target in [F, U] {
         let mut rt = game(json!({"type":"generator","generator":IdWithQuality::from("engine")}));
@@ -625,7 +629,7 @@ fn explicit_pin_and_device_default_are_distinct_and_only_a_valid_default_can_be_
 
 #[test]
 fn a_working_fluid_picker_preserves_the_heat_grade_until_the_user_resets_it() {
-    use metatorio_runtime::PrototypeRole::Fluid;
+    use metatorio_factorio_project::PrototypeRole::Fluid;
     use validate::MechanicPicker;
     for target in [F, U] {
         let mut rt = game(json!({"type":"fluid-heat","fluid":"steam","temperature":165}));

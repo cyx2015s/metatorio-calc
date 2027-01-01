@@ -5,14 +5,21 @@
 mod order;
 #[path = "support/planner.rs"]
 mod planner;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, BudgetEdit, Diagnostic, ExternalInputId, FactoryId, LpSolver,
+    MechanicId, MechanicKind, MechanicListAction, PlanningAction, ProjectDocument, RuntimeError,
+    RuntimeState, ScopeAction, SettingAction, SolveAction, TargetAction, TargetId, document,
+    settings,
+};
 use order::{F, P, U};
 use planner::PlanMode;
 
 use ecs_app::App;
 use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_project::budget::{Budget, Indicator};
 use metatorio_games::{Games, Preference, Provider};
-use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult, Budget, Indicator};
+use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
 use metatorio_runtime::auto_plan::candidates::*;
 use metatorio_runtime::column_gen::{Algorithm, Decision, Pricing, Round, Scan};
 use metatorio_runtime::solve::factory_candidates;

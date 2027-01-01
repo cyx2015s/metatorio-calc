@@ -1,0 +1,2734 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt,
+    iter::once,
+    sync::Arc,
+};
+
+use metatorio_core::{BeaconConfig, LocalActivity, Location, ModuleConfig};
+use metatorio_data::store::PrototypeStore;
+
+use crate::ScopeAction;
+use crate::validate::ModuleSite;
+
+mod consistency;
+mod transaction;
+use transaction::Edit;
+mod world;
+pub use consistency::mechanic_quality_level;
+use world::DocumentWorld;
+pub use world::PlacementPolicy;
+pub use world::ProjectDraft;
+mod cleanup;
+mod components;
+pub use components::{ComponentEdit, Entity, EntityMap, SessionComponent};
+mod history;
+mod ids;
+mod import;
+pub mod mechanism;
+mod review;
+mod row;
+pub use review::MachineIssue;
+mod settings;
+use history::History;
+mod sync;
+pub use sync::{DocumentCell, DocumentSync, DocumentTable, DocumentUpdate};
+pub use world::{
+    Changed, ChildOf, DisplayAnnotation, Enabled, RowAnnotation, RowAnnotations, SolveGenerations,
+    read,
+};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[cfg(test)]
+use crate::document::FactoryDocument;
+use crate::document::{
+    AppDocument, AutoBeaconPlan, ExternalInput, FlowTarget, ProjectDocument, TargetExpression,
+    TargetTerm,
+};
+use crate::id::{
+    ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
+};
+use crate::message::{
+    AppMessage, ApplicationAction, CleanupAction, ExternalInputAction, FactoryContextAction,
+    HistoryAction, MechanicAction, MechanicListAction, ModuleAction, PlanningAction, ProjectAction,
+    RuntimeCommand, SolveAction, TargetAction, TargetExpressionAction, TemperatureEdit,
+};
+
+/// 独立于任何 GUI 框架的可变应用状态。
+#[derive(Debug)]
+pub struct RuntimeState {
+    world: DocumentWorld,
+    session: SessionState,
+    history: History,
+}
+
+/// Metadata of the live editor, deliberately outside undo and project files.
+/// Reservations and revisions move forward across history. Loss warnings
+/// belong to one import, never another opening of the same file.
+#[derive(Debug, Clone, PartialEq)]
+struct SessionState {
+    revision: u64,
+    // Missing = imported baseline. None = lost binding or failed write,
+    // including a project that may return through workspace undo.
+    saved: HashMap<ProjectId, Option<world::Content>>,
+    import_notices: HashMap<ProjectId, Vec<crate::Diagnostic>>,
+    ids: ids::IdSpace,
+}
+
+/// Opaque identity of a complete publication. Compare two marks to
+/// check that an operation left the live document, allocator, notices
+/// and undo/redo history untouched. This is instance-local, not a content
+/// digest. It neither exports components nor clones a workspace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateCheckpoint {
+    document: world::DocumentId,
+    session: SessionState,
+    history: history::HistoryId,
+}
+
+/// Identity and saved content of one project in a pinned World. A write
+/// queued for an old entity must never mark a restored project clean.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectVersion {
+    instance: u64,
+    project: ProjectId,
+    entity: Entity,
+    content: world::Content,
+}
+
+impl ProjectVersion {
+    pub fn project(self) -> ProjectId {
+        self.project
+    }
+    pub fn still_open(self, state: &RuntimeState) -> bool {
+        self.instance == state.document_instance()
+            && state.project_entity(self.project) == Some(self.entity)
+    }
+}
+
+impl StateCheckpoint {
+    pub fn revision(&self) -> u64 {
+        self.session.revision
+    }
+}
+
+impl RuntimeState {
+    /// A cheap read guard for editing is [Self::read_snapshot]. This
+    /// stronger diagnostic traverses the bounded history as well.
+    pub fn checkpoint(&self) -> StateCheckpoint {
+        StateCheckpoint {
+            document: self.world.snapshot_id(),
+            history: self.history.snapshot_id(),
+            session: self.session.clone(),
+        }
+    }
+    pub fn revision(&self) -> u64 {
+        self.session.revision
+    }
+    pub fn is_modified(&self, project: ProjectId) -> bool {
+        self.world.content(project).is_some_and(|current| {
+            self.session
+                .saved
+                .get(&project)
+                .copied()
+                .unwrap_or(Some(world::Content::default()))
+                != Some(current)
+        })
+    }
+    pub fn dirty_projects(&self) -> BTreeSet<ProjectId> {
+        self.world
+            .project_ids()
+            .filter(|&id| self.is_modified(id))
+            .collect()
+    }
+
+    pub fn project_version(&self, project: ProjectId) -> Result<ProjectVersion, RuntimeError> {
+        let entity = self.world.owner(project, None)?;
+        Ok(ProjectVersion {
+            instance: self.document_instance(),
+            project,
+            entity,
+            content: self
+                .world
+                .content(project)
+                .ok_or(RuntimeError::ProjectNotFound(project))?,
+        })
+    }
+
+    /// Associate the exact version written, even if the user has edited
+    /// again. Undo may subsequently restore that version.
+    pub fn mark_published(&mut self, written: ProjectVersion) {
+        if written.still_open(self) {
+            self.session
+                .saved
+                .insert(written.project, Some(written.content));
+        }
+    }
+
+    /// Only publish a save point after the file reservation was committed.
+    pub fn mark_saved(&mut self, project: ProjectId) {
+        if let Some(stamp) = self.world.content(project) {
+            self.session.saved.insert(project, Some(stamp));
+        }
+    }
+    pub fn mark_unsaved(&mut self, project: ProjectId) {
+        self.session.saved.insert(project, None);
+    }
+}
+
+impl Clone for RuntimeState {
+    fn clone(&self) -> Self {
+        Self {
+            world: self.world.independent(),
+            history: self.history.clone(),
+            session: self.session.clone(),
+        }
+    }
+}
+
+impl Default for RuntimeState {
+    fn default() -> Self {
+        Self::with_inspectors(Default::default())
+    }
+}
+
+impl RuntimeState {
+    /// A sibling proposal on the same immutable World. Entity identities
+    /// stay meaningful within this document, edit authority does not.
+    /// Only the outer native session holds history across proposals.
+    pub fn document_branch(&self) -> Self {
+        let mut world = self.world.clone();
+        world.new_branch_instance();
+        Self {
+            history: History::at(&world, self.session.revision),
+            world,
+            session: self.session.clone(),
+        }
+    }
+
+    pub fn seal_document_branch(&mut self) {
+        self.history = History::at(&self.world, self.session.revision);
+    }
+
+    pub fn new(document: AppDocument) -> Result<Self, RuntimeError> {
+        Self::with_document_and_inspectors(document, Default::default())
+    }
+
+    pub fn with_document_and_inspectors(
+        mut document: AppDocument,
+        registry: crate::settings::InspectionRegistry,
+    ) -> Result<Self, RuntimeError> {
+        let migrate = document.check_legacy_quality()?;
+        // Reserve the entire input before repairing an ambiguous address.
+        // Otherwise the first table could steal a valid ID from a later one.
+        let mut ids = ids::IdSpace::default();
+        ids.reserve_document(&document);
+        let mut siblings = ids::Siblings::default();
+        let mut import_notices = HashMap::new();
+        for (index, p) in document.projects.iter_mut().enumerate() {
+            let bindings = p.check_import(document.origin.legacy_lists)?;
+            registry.bind_project(p)?;
+            if migrate {
+                p.migrate_major_quality();
+            }
+            let warning = siblings.check(p, &mut ids, None);
+            bindings.rebase(p);
+            let mut notices = import::normalize_flows(p, &document.origin, index);
+            if let Some(warning) = warning {
+                notices.insert(0, warning);
+            }
+            if !notices.is_empty() {
+                import_notices.insert(p.id, notices);
+            }
+        }
+        let mut world = DocumentWorld::empty(Arc::new(registry));
+        world.mount(&document.projects);
+        Ok(Self::from_world(world, ids, import_notices))
+    }
+
+    fn from_world(
+        world: DocumentWorld,
+        ids: ids::IdSpace,
+        import_notices: HashMap<ProjectId, Vec<crate::Diagnostic>>,
+    ) -> Self {
+        Self {
+            history: History::new(&world),
+            world,
+            session: SessionState {
+                import_notices,
+                ids,
+                revision: 0,
+                saved: HashMap::new(),
+            },
+        }
+    }
+
+    pub fn import_notices(&self, project: ProjectId) -> &[crate::Diagnostic] {
+        self.session
+            .import_notices
+            .get(&project)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// 在尚未安装目录的独立文档上编辑。已加载的项目通过 `Runtime::dispatch` 提交。
+    ///
+    /// 所有应用内部枚举均显式穷举匹配，新增消息变体时编译器会强制更新此处分发逻辑。
+    pub fn dispatch(&mut self, message: AppMessage) -> Result<DispatchResult, RuntimeError> {
+        self.dispatch_in(message, None, None)
+    }
+
+    /// The live catalog validates edits. Only project creation uses the
+    /// default binding, which belongs to the host and never enters history.
+    pub fn dispatch_in(
+        &mut self,
+        message: AppMessage,
+        store: Option<&PrototypeStore>,
+        active: Option<&str>,
+    ) -> Result<DispatchResult, RuntimeError> {
+        if let AppMessage::History { project, action } = message {
+            return self.step_history(project, action, |_| None);
+        }
+
+        // Settings need the live value and are checked in apply_setting.
+        match store {
+            Some(store) if !matches!(&message, AppMessage::Settings { .. }) => {
+                crate::validate::validate_message(store, &message)?
+            }
+            Some(_) => {}
+            None => crate::validate::offline(&message)?,
+        }
+        let mut edit = self.transaction();
+        let label = message_label(&message);
+        let outcome = match message {
+            AppMessage::DisableIncompatible { .. } => {
+                return Err(RuntimeError::InvalidOperation(
+                    "请先检查设备并使用原 edit_guard 提交",
+                ));
+            }
+            AppMessage::Application(action) => edit.apply_application(action, active, store)?,
+            AppMessage::Project { project, action } => {
+                edit.apply_project(project, action, store)?
+            }
+            AppMessage::Settings {
+                project,
+                target,
+                action,
+            } => edit.apply_setting(project, target, action, store)?,
+            AppMessage::Inspection {
+                project,
+                target,
+                field,
+                action,
+            } => edit.apply_inspection(project, target, &field, action)?,
+            AppMessage::Edit {
+                project,
+                target,
+                action,
+            } => edit.apply_scope(project, target, action, store)?,
+            AppMessage::History { .. } => unreachable!("history handled above"),
+        };
+
+        edit.commit_edit(outcome, label, store)
+    }
+
+    /// 当前撤销/重做可用性（随每次 DispatchResult 回传，也供只读查询）。
+    pub fn history_status(&self) -> HistoryStatus {
+        self.history.status(&self.world)
+    }
+
+    /// Document-only history. With loaded game data, dispatch the history
+    /// action through Runtime so implicit quality requirements are observed.
+    pub fn undo(&mut self) -> Result<DispatchResult, RuntimeError> {
+        self.step_history(None, HistoryAction::Undo, |_| None)
+    }
+
+    /// Document-only replay. See [Self::undo] for the online entry point.
+    pub fn redo(&mut self) -> Result<DispatchResult, RuntimeError> {
+        self.step_history(None, HistoryAction::Redo, |_| None)
+    }
+
+    pub fn step_history<'a>(
+        &mut self,
+        project: Option<ProjectId>,
+        action: HistoryAction,
+        catalog: impl Fn(Option<&str>) -> Option<&'a PrototypeStore>,
+    ) -> Result<DispatchResult, RuntimeError> {
+        let rev = self
+            .session
+            .revision
+            .checked_add(1)
+            .expect("session revision exhausted");
+        let Some(history::Step {
+            world: mut next,
+            focus,
+            row,
+        }) = self.history.step(&self.world, project, action, rev)?
+        else {
+            return self.finish(Outcome::none());
+        };
+        let mut outcome = Outcome {
+            changed: true,
+            ..Default::default()
+        };
+        let changed: Vec<_> = next
+            .project_ids()
+            .filter(|&p| next.project_changed(p, rev))
+            .collect();
+        for p in changed {
+            if self.world.owner(p, None).is_ok() {
+                if self.world.context(p) == next.context(p)
+                    && let Some(store) = catalog(next.context(p))
+                {
+                    next.publish_implicit_quality(&self.world, p, store, rev);
+                }
+                outcome.updated.push(p);
+            }
+            // The shell returns the primary solve. If restoring
+            // a single row changes the shared quality floor, lead with that
+            // row's scope before scheduling its inherited peers.
+            let primary = row.filter(|key| key.0 == p).map(|key| key.1);
+            for target in primary
+                .into_iter()
+                .chain(next.scope_ids(p).filter(|&s| Some(s) != primary))
+            {
+                if next.solve(p, target) == Some(rev) {
+                    outcome
+                        .commands
+                        .push(RuntimeCommand::Recompute { project: p, target });
+                }
+            }
+        }
+        self.world = next;
+        self.session.revision = rev;
+        let mut result = self.finish(outcome)?;
+        result.history.focus = focus;
+        Ok(result)
+    }
+
+    /// Remove a project from the World as an undoable membership change.
+    pub fn close_project(&mut self, project: ProjectId) -> Result<DispatchResult, RuntimeError> {
+        let mut edit = self.transaction();
+        edit.remove_project(project)?;
+        edit.commit(Outcome::meta_without_project(), "关闭项目")
+    }
+
+    fn next_revision(&mut self) -> u64 {
+        self.session.revision = self
+            .session
+            .revision
+            .checked_add(1)
+            .expect("session revision exhausted");
+        self.session.revision
+    }
+
+    fn solve_inputs_changed(&self, project: ProjectId, scope: FactoryId) -> bool {
+        self.world
+            .solve(project, scope)
+            .is_none_or(|r| r == self.session.revision)
+    }
+
+    /// 收尾：按 [`Outcome`] 的分类追加副作用命令。
+    ///
+    /// 元数据变更只落盘。目标重排在发布后复用求解输入的比较结果。
+    fn finish(&mut self, mut outcome: Outcome) -> Result<DispatchResult, RuntimeError> {
+        if outcome.changed {
+            if let Some(project) = outcome.project {
+                outcome.updated.push(project);
+                if let Some(scope) = outcome.reordered
+                    && self.solve_inputs_changed(project, scope)
+                {
+                    outcome.primary = Some(scope);
+                }
+                // Command consumers return the first solution. A quality
+                // change may affect peers, but its own edited scope must
+                // receive the planning or cleanup report.
+                if let Some(scope) = outcome.primary {
+                    outcome.commands.push(RuntimeCommand::Recompute {
+                        project,
+                        target: scope,
+                    });
+                }
+                if outcome.recompute_all {
+                    // The planning stamp also covers candidate preferences,
+                    // annotations and other changes irrelevant to a fixed LP.
+                    // Any induced quality raise has already advanced solve.
+                    for scope in self.world.scope_ids(project) {
+                        if Some(scope) != outcome.primary
+                            && self.solve_inputs_changed(project, scope)
+                        {
+                            outcome.commands.push(RuntimeCommand::Recompute {
+                                project,
+                                target: scope,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(DispatchResult {
+            updated: outcome
+                .updated
+                .into_iter()
+                .map(|p| self.project_version(p))
+                .collect::<Result<_, _>>()?,
+            existing_external_input: outcome.existing_external_input,
+            revision: self.session.revision,
+            changed: outcome.changed,
+            commands: outcome.commands,
+            created: outcome.created,
+            history: self.history_status(),
+        })
+    }
+
+    pub fn create_project(
+        &mut self,
+        name: String,
+        factory_name: String,
+        active: &str,
+        store: &PrototypeStore,
+    ) -> (ProjectId, FactoryId) {
+        let mut edit = self.transaction();
+        let ids = edit.create_project(name, factory_name, Some(active), Some(store));
+        edit.record("新建项目", None);
+        ids
+    }
+}
+impl Edit<'_> {
+    fn commit_edit(
+        mut self,
+        mut outcome: Outcome,
+        label: &'static str,
+        store: Option<&PrototypeStore>,
+    ) -> Result<DispatchResult, RuntimeError> {
+        // Deleting a scope is a structural checkpoint. Keep the exact
+        // project defaults even when the last implicit requirement goes
+        // away, but invalidate peers that depended on it.
+        if outcome.removed_scope
+            && let (Some(id), Some(store)) = (outcome.project, store)
+        {
+            outcome.recompute_all =
+                self.world
+                    .publish_implicit_quality(&self.state.world, id, store, self.rev);
+            return self.commit(outcome, label);
+        }
+        // Check dependencies before publishing any values. A quality
+        // increase affects every scope, including those not being edited.
+        // Metadata, visual order, and exact history restoration never
+        // rewrite a pre-existing document as a side effect.
+        if outcome.changed
+            && (outcome.primary.is_some() || outcome.recompute_all)
+            && let (Some(project), Some(store)) = (outcome.project, store)
+            && self.apply_quality_floor(project, store)?
+        {
+            outcome.recompute_all = true;
+        }
+        self.commit(outcome, label)
+    }
+
+    /// 提交一次编辑（有变化时记录历史快照），然后走统一的收尾流程。
+    fn commit(
+        mut self,
+        outcome: Outcome,
+        label: &'static str,
+    ) -> Result<DispatchResult, RuntimeError> {
+        if outcome.changed
+            && let Some(p) = self.settings_changed
+        {
+            self.flush_settings(p)?;
+            if !self.world.project_changed(p, self.rev) {
+                return self.state.finish(Outcome::none());
+            }
+        }
+        let state = if outcome.changed {
+            if let Some(p) = outcome.project {
+                self.world.authored(p, self.rev)?;
+            }
+            // Membership, unlike a project change, belongs to the window.
+            let project = outcome
+                .project
+                .filter(|p| !outcome.created.projects.contains(p));
+            self.record(label, project)
+        } else {
+            self.state
+        };
+        state.finish(outcome)
+    }
+
+    fn create_project(
+        &mut self,
+        name: String,
+        factory_name: String,
+        active: Option<&str>,
+        store: Option<&PrototypeStore>,
+    ) -> (ProjectId, FactoryId) {
+        let id = self.allocate_id();
+        let factory_id = self.allocate_id();
+        let project = self.new_project_entity(
+            id,
+            non_empty(name, "Unnamed project"),
+            active.map(str::to_owned),
+        );
+        self.new_factory(project, factory_id, factory_name, store);
+        (id, factory_id)
+    }
+
+    fn apply_application(
+        &mut self,
+        action: ApplicationAction,
+        active: Option<&str>,
+        store: Option<&PrototypeStore>,
+    ) -> Result<Outcome, RuntimeError> {
+        match action {
+            ApplicationAction::NewProject { name } => {
+                let (id, factory_id) =
+                    self.create_project(name, "新工厂".to_string(), active, store);
+                let mut outcome = Outcome::created_scope(id, factory_id);
+                outcome.created.project(id);
+                Ok(outcome)
+            }
+            ApplicationAction::ReorderProject { project, position } => {
+                // The open-project order belongs to this workspace.
+                // Each project's file and dirty flag are independent.
+                Ok(if self.reorder_project(project, position)? {
+                    Outcome::meta_without_project()
+                } else {
+                    Outcome::none()
+                })
+            }
+        }
+    }
+
+    fn apply_project(
+        &mut self,
+        project_id: ProjectId,
+        action: ProjectAction,
+        store: Option<&PrototypeStore>,
+    ) -> Result<Outcome, RuntimeError> {
+        let owner = self.world.owner(project_id, None)?;
+
+        match action {
+            ProjectAction::SetName { name } => {
+                let changed = self.rename(project_id, None, non_empty(name, "Unnamed project"))?;
+                Ok(Outcome::meta_if(changed, project_id))
+            }
+            ProjectAction::AddFactory { name } => {
+                let factory_id = self.allocate_id();
+                self.new_factory(owner, factory_id, name, store);
+                Ok(Outcome::created_scope(project_id, factory_id))
+            }
+            ProjectAction::CloneScope { target } => {
+                let copy = self.clone_scope(project_id, target)?;
+                let mut outcome = Outcome::solve(project_id, copy);
+                outcome.created.scopes.push(copy);
+                Ok(outcome)
+            }
+            ProjectAction::RemoveScope { target } => {
+                self.remove_scope(project_id, target)?;
+                Ok(Outcome {
+                    removed_scope: true,
+                    ..Outcome::meta(project_id)
+                })
+            }
+            ProjectAction::ReorderScope { target, position } => {
+                let changed = self.reorder_scope(project_id, target, position)?;
+                Ok(Outcome::meta_if(changed, project_id))
+            }
+            ProjectAction::SetContext { context } => {
+                let changed = self.set_context(project_id, context)?;
+                Ok(Outcome::solve_all_if(changed, project_id))
+            }
+        }
+    }
+
+    fn apply_scope(
+        &mut self,
+        project_id: ProjectId,
+        scope: FactoryId,
+        action: ScopeAction,
+        store: Option<&PrototypeStore>,
+    ) -> Result<Outcome, RuntimeError> {
+        match action {
+            ScopeAction::Target(edit) => self
+                .table(project_id, scope, row::Table::Targets)?
+                .edit_target(edit),
+            ScopeAction::TargetExpression(edit) => self
+                .table(project_id, scope, row::Table::TargetExpressions)?
+                .edit_expression(edit),
+            ScopeAction::ExternalInput(edit) => self
+                .table(project_id, scope, row::Table::ExternalInputs)?
+                .edit_input(edit),
+            ScopeAction::Context(action) => Ok(Outcome::solve_if(
+                self.change_context(project_id, scope, action, store)?,
+                project_id,
+                scope,
+            )),
+            ScopeAction::SetDiscoverSites(discover) => Ok(Outcome::solve_if(
+                self.change_constraints(project_id, scope, |c| {
+                    replace(&mut c.discover_sites, discover)
+                })?,
+                project_id,
+                scope,
+            )),
+            ScopeAction::SetMechanicLocation { mechanic, location } => Ok(Outcome::solve_if(
+                self.set_location((project_id, scope, mechanic), location, store)?,
+                project_id,
+                scope,
+            )),
+            ScopeAction::LocalizeSettings { fields } => {
+                self.localize(project_id, scope, fields, store)
+            }
+            ScopeAction::InheritSettings { fields } => self.inherit(project_id, scope, fields),
+            ScopeAction::SetBudgets(edit) => Ok(Outcome::solve_if(
+                self.set_budgets(project_id, scope, edit)?,
+                project_id,
+                scope,
+            )),
+            ScopeAction::SetName { name } => {
+                let changed =
+                    self.rename(project_id, Some(scope), non_empty(name, "Unnamed factory"))?;
+                // 改名是纯元数据：只落盘，不必重解。
+                Ok(Outcome::meta_if(changed, project_id))
+            }
+            ScopeAction::SetStrictSource { strict } => {
+                let changed = self.change_constraints(project_id, scope, |c| {
+                    replace(&mut c.strict_source, strict)
+                })?;
+                Ok(Outcome::solve_if(changed, project_id, scope))
+            }
+            ScopeAction::SetStrictSink { strict } => {
+                let changed = self.change_constraints(project_id, scope, |c| {
+                    replace(&mut c.strict_sink, strict)
+                })?;
+                Ok(Outcome::solve_if(changed, project_id, scope))
+            }
+            ScopeAction::AddMechanic { location, mechanic } => {
+                self.insert_mechanic(project_id, scope, location.as_ref(), mechanic, store)
+            }
+            ScopeAction::MechanicList(action) => {
+                self.apply_mechanic_list(project_id, scope, action, store)
+            }
+            ScopeAction::ReplaceMechanic(replacement) => {
+                self.replace_mechanic(project_id, scope, replacement, store)
+            }
+            ScopeAction::Mechanic { mechanic, action } => {
+                self.edit_mechanic(project_id, scope, mechanic, action, store)
+            }
+            ScopeAction::Cleanup(action) => {
+                self.world.owner(project_id, Some(scope))?;
+                Ok(Outcome::command(RuntimeCommand::Cleanup {
+                    project: project_id,
+                    target: scope,
+                    action,
+                }))
+            }
+            ScopeAction::Solve(action) => {
+                self.world.owner(project_id, Some(scope))?;
+                Ok(Outcome::command(match action {
+                    SolveAction::Recompute => RuntimeCommand::Recompute {
+                        project: project_id,
+                        target: scope,
+                    },
+                    SolveAction::AutoPlan => RuntimeCommand::AutoPlan {
+                        project: project_id,
+                        target: scope,
+                    },
+                }))
+            }
+        }
+    }
+
+    fn set_budgets(
+        &mut self,
+        project: ProjectId,
+        scope: FactoryId,
+        edit: crate::BudgetEdit,
+    ) -> Result<bool, RuntimeError> {
+        crate::budget::Budget::validate_edit(
+            &self.constraints(project, scope)?.budgets,
+            edit.expected.as_deref(),
+            &edit.budgets,
+        )?;
+        self.change_constraints(project, scope, |c| replace(&mut c.budgets, edit.budgets))
+    }
+
+    fn apply_mechanic_list(
+        &mut self,
+        project_id: ProjectId,
+        scope: FactoryId,
+        action: MechanicListAction,
+        store: Option<&PrototypeStore>,
+    ) -> Result<Outcome, RuntimeError> {
+        match action {
+            MechanicListAction::SetOrder { mechanics } => {
+                let changed = self.set_mechanic_order(project_id, scope, mechanics)?;
+                Ok(Outcome::reorder_if(changed, project_id, scope))
+            }
+            MechanicListAction::Remove { mechanic } => {
+                self.remove_mechanic((project_id, scope, mechanic))?;
+                Ok(Outcome::solve(project_id, scope))
+            }
+            MechanicListAction::Clone { mechanic } => {
+                let clone_id = self.duplicate_mechanic((project_id, scope, mechanic), store)?;
+                let mut outcome = Outcome::solve(project_id, scope);
+                outcome.created.mechanic(clone_id);
+                Ok(outcome)
+            }
+            MechanicListAction::Reorder { mechanic, position } => {
+                let changed = self.move_mechanic((project_id, scope, mechanic), position)?;
+                Ok(Outcome::reorder_if(changed, project_id, scope))
+            }
+            MechanicListAction::SetEnabled { mechanic, enabled } => {
+                let changed = self.set_enabled((project_id, scope, mechanic), enabled, store)?;
+                Ok(Outcome::solve_if(changed, project_id, scope))
+            }
+        }
+    }
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DispatchResult {
+    /// Pinned project lifetimes for observers. Neither these nor the
+    /// numerical work queue are part of an editor's wire receipt.
+    #[serde(skip)]
+    #[cfg_attr(feature = "specta", specta(skip))]
+    pub updated: Vec<ProjectVersion>,
+    /// Add encountered this resource in the current scope. Its price was not changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_external_input: Option<ExistingExternalInput>,
+    pub revision: u64,
+    pub changed: bool,
+    #[serde(skip)]
+    #[cfg_attr(feature = "specta", specta(skip))]
+    pub commands: Vec<RuntimeCommand>,
+    /// 本次 dispatch 新建的对象 id（按创建顺序）。
+    ///
+    /// 供调用方（尤其 MCP agent）免去「创建后再读一遍文档」的往返。
+    pub created: CreatedIds,
+    /// 撤销/重做可用性；撤销/重做时还带受影响对象的聚焦提示。
+    pub history: HistoryStatus,
+}
+
+/// A missing label means this direction is unavailable.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryActions {
+    pub undo: Option<String>,
+    pub redo: Option<String>,
+}
+
+/// The chronological timeline includes membership changes. A project's
+/// actions only move that document, independently of the current tab order.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryStatus {
+    pub workspace: HistoryActions,
+    pub projects: Vec<(ProjectId, HistoryActions)>,
+    /// 本次若是撤销/重做，受影响的对象（供前端聚焦）；其余为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<HistoryFocus>,
+}
+
+/// 撤销/重做后前端应聚焦的对象。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryFocus {
+    pub project: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<FactoryId>,
+}
+
+/// 一步编辑的动作标签（供撤销/重做菜单显示）。
+fn message_label(message: &AppMessage) -> &'static str {
+    match message {
+        AppMessage::Application(action) => match action {
+            ApplicationAction::NewProject { .. } => "新建项目",
+            ApplicationAction::ReorderProject { .. } => "重排项目",
+        },
+        AppMessage::DisableIncompatible { .. } => "禁用不兼容设备",
+        AppMessage::Settings {
+            target: Some(_), ..
+        } => "工厂设置",
+        AppMessage::Settings {
+            action: crate::SettingAction::Planning(_),
+            ..
+        } => "规划偏好",
+        AppMessage::Settings { .. } => "项目设置",
+        AppMessage::Edit {
+            action: ScopeAction::LocalizeSettings { .. },
+            ..
+        } => "使用本地设置",
+        AppMessage::Edit {
+            action: ScopeAction::InheritSettings { .. },
+            ..
+        } => "继承项目设置",
+        AppMessage::Inspection { .. } => "分析插件设置",
+        AppMessage::Project { action, .. } => match action {
+            ProjectAction::SetName { .. } => "重命名项目",
+            ProjectAction::AddFactory { .. } => "新建工厂",
+            ProjectAction::CloneScope { .. } => "克隆工厂",
+            ProjectAction::RemoveScope { .. } => "删除工厂",
+            ProjectAction::ReorderScope { .. } => "重排工厂",
+            ProjectAction::SetContext { .. } => "切换项目原型",
+        },
+        AppMessage::Edit {
+            action: ScopeAction::AddMechanic { .. },
+            ..
+        } => "添加生产机制",
+        AppMessage::Edit {
+            action: ScopeAction::SetBudgets(_),
+            ..
+        } => "应用工厂预算与前沿方案",
+        AppMessage::Edit {
+            action: ScopeAction::SetName { .. },
+            ..
+        } => "重命名工厂",
+        AppMessage::Edit { .. } => "工厂操作",
+        AppMessage::History { .. } => "撤销/重做",
+    }
+}
+
+/// 一次 dispatch 新建的对象 id。空表示没有新建任何对象。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreatedIds {
+    pub projects: Vec<ProjectId>,
+    pub scopes: Vec<FactoryId>,
+    pub mechanics: Vec<MechanicId>,
+    pub targets: Vec<TargetId>,
+    pub target_expressions: Vec<TargetExpressionId>,
+    pub target_terms: Vec<TargetTermId>,
+    pub external_inputs: Vec<ExternalInputId>,
+}
+
+impl CreatedIds {
+    pub fn is_empty(&self) -> bool {
+        self.projects.is_empty()
+            && self.scopes.is_empty()
+            && self.mechanics.is_empty()
+            && self.targets.is_empty()
+            && self.target_expressions.is_empty()
+            && self.target_terms.is_empty()
+            && self.external_inputs.is_empty()
+    }
+
+    fn project(&mut self, id: ProjectId) {
+        self.projects.push(id);
+    }
+
+    pub fn single_factory(&self) -> Option<FactoryId> {
+        match self.scopes.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn mechanic(&mut self, id: MechanicId) {
+        self.mechanics.push(id);
+    }
+
+    fn target(&mut self, id: TargetId) {
+        self.targets.push(id);
+    }
+
+    fn expression(&mut self, id: TargetExpressionId) {
+        self.target_expressions.push(id);
+    }
+
+    fn term(&mut self, id: TargetTermId) {
+        self.target_terms.push(id);
+    }
+
+    fn external_input(&mut self, id: ExternalInputId) {
+        self.external_inputs.push(id);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeError {
+    Diagnostic(Box<crate::Diagnostic>),
+    ProjectNotFound(ProjectId),
+    FactoryNotFound {
+        project: ProjectId,
+        factory: FactoryId,
+    },
+    MechanicNotFound {
+        project: ProjectId,
+        scope: FactoryId,
+        mechanic: MechanicId,
+    },
+    TargetNotFound(TargetId),
+    TargetExpressionNotFound(TargetExpressionId),
+    TargetTermNotFound(TargetTermId),
+    ExternalInputNotFound(ExternalInputId),
+    DuplicateId(&'static str),
+    DuplicateExpressionFlow,
+    SolveCancelled,
+    UnsupportedMechanic,
+    InvalidOperation(&'static str),
+    InvalidValue(String),
+    DataNotLoaded,
+    DataLoad(String),
+    ContextNotFound(String),
+    Io(String),
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Diagnostic(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::ProjectNotFound(id) => write!(f, "找不到项目 {}", id.0),
+            Self::FactoryNotFound { project, factory } => {
+                write!(f, "项目 {} 里找不到工厂 {}", project.0, factory.0)
+            }
+            Self::MechanicNotFound {
+                project,
+                scope,
+                mechanic,
+            } => {
+                write!(
+                    f,
+                    "项目 {} 的工厂 {} 里找不到机制 {}",
+                    project.0, scope.0, mechanic.0
+                )
+            }
+            Self::TargetNotFound(id) => write!(f, "找不到目标 {}", id.0),
+            Self::TargetExpressionNotFound(id) => {
+                write!(f, "找不到目标表达式 {}", id.0)
+            }
+            Self::TargetTermNotFound(id) => write!(f, "找不到目标项 {}", id.0),
+            Self::ExternalInputNotFound(id) => write!(f, "找不到外部输入 {}", id.0),
+            Self::DuplicateId(kind) => write!(f, "重复的{kind} id"),
+            Self::SolveCancelled => f.write_str("求解已取消，计算未完成"),
+            Self::DuplicateExpressionFlow => {
+                f.write_str("同一目标表达式内不能重复使用同一种资源，请修改已有项的系数。")
+            }
+            Self::UnsupportedMechanic => f.write_str("不支持的机制种类"),
+            Self::InvalidOperation(message) => f.write_str(message),
+            Self::InvalidValue(message) => f.write_str(message),
+            Self::DataNotLoaded => f.write_str("游戏数据尚未载入"),
+            Self::DataLoad(message) => write!(f, "游戏数据载入失败：{message}"),
+            Self::ContextNotFound(id) => write!(f, "游戏上下文 {id} 未载入"),
+            Self::Io(message) => write!(f, "I/O 错误：{message}"),
+        }
+    }
+}
+
+impl std::error::Error for RuntimeError {}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ExistingExternalInput {
+    pub id: ExternalInputId,
+    pub penalty: f64,
+}
+
+#[derive(Debug, Default)]
+struct Outcome {
+    existing_external_input: Option<ExistingExternalInput>,
+    changed: bool,
+    project: Option<ProjectId>,
+    primary: Option<FactoryId>,
+    reordered: Option<FactoryId>,
+    removed_scope: bool,
+    recompute_all: bool,
+    updated: Vec<ProjectId>,
+    commands: Vec<RuntimeCommand>,
+    /// 本次新建的对象 id（随 [`DispatchResult`] 回传）。
+    created: CreatedIds,
+}
+
+/// Document edits report the affected projects independently of whether
+/// any fixed solve must be refreshed. Workspace order has no project owner.
+impl Outcome {
+    fn existing_input(id: ExternalInputId, penalty: f64) -> Self {
+        Self {
+            existing_external_input: Some(ExistingExternalInput { id, penalty }),
+            ..Self::default()
+        }
+    }
+
+    fn none() -> Self {
+        Self::default()
+    }
+
+    /// 元数据变更（仅落盘，不触发求解）。
+    fn meta(project: ProjectId) -> Self {
+        Self {
+            changed: true,
+            project: Some(project),
+            ..Self::default()
+        }
+    }
+
+    /// 元数据变更，但没有可归属的项目（如删除项目）。
+    fn meta_without_project() -> Self {
+        Self {
+            changed: true,
+            ..Self::default()
+        }
+    }
+
+    // A new blank scope has no result to refresh. A clone, by contrast,
+    // inherits a complete model and the runtime schedules it on creation.
+    fn created_scope(project: ProjectId, scope: FactoryId) -> Self {
+        let mut outcome = Self::meta(project);
+        outcome.created.scopes.push(scope);
+        outcome
+    }
+
+    fn solve(project: ProjectId, scope: FactoryId) -> Self {
+        Self {
+            primary: Some(scope),
+            ..Self::meta(project)
+        }
+    }
+
+    fn solve_if(changed: bool, project: ProjectId, scope: FactoryId) -> Self {
+        if changed {
+            Self::solve(project, scope)
+        } else {
+            Self::none()
+        }
+    }
+
+    fn solve_all(project: ProjectId) -> Self {
+        Self {
+            changed: true,
+            project: Some(project),
+            recompute_all: true,
+            ..Self::default()
+        }
+    }
+
+    fn solve_all_if(changed: bool, project: ProjectId) -> Self {
+        if changed {
+            Self::solve_all(project)
+        } else {
+            Self::none()
+        }
+    }
+
+    fn meta_if(changed: bool, project: ProjectId) -> Self {
+        if changed {
+            Self::meta(project)
+        } else {
+            Self::none()
+        }
+    }
+
+    /// 重排后同一流的累计目标或表达式系数可能改变。由发布时的求解版本决定是否重解。
+    fn reorder_if(changed: bool, project: ProjectId, scope: FactoryId) -> Self {
+        Self {
+            reordered: Some(scope),
+            ..Self::meta_if(changed, project)
+        }
+    }
+
+    fn command(command: RuntimeCommand) -> Self {
+        Self {
+            commands: vec![command],
+            ..Self::default()
+        }
+    }
+}
+
+/// Validate the proposed row without exposing an intermediate tower to
+/// history, or rejecting an unrelated stale row in an imported configuration.
+fn edit_tower(
+    towers: &mut [BeaconConfig],
+    index: usize,
+    store: Option<&PrototypeStore>,
+    site: ModuleSite<'_>,
+    change: impl FnOnce(&mut BeaconConfig) -> Result<bool, RuntimeError>,
+) -> Result<bool, RuntimeError> {
+    let mut next = towers
+        .get(index)
+        .ok_or_else(|| RuntimeError::InvalidValue("插件塔下标越界".to_string()))?
+        .clone();
+    if !change(&mut next)? {
+        return Ok(false);
+    }
+    if let Some(store) = store {
+        crate::validate::tower_edit(store, site, towers, index, &next)?;
+    }
+    towers[index] = next;
+    Ok(true)
+}
+
+fn apply_module_action(
+    config: &mut ModuleConfig,
+    action: ModuleAction,
+    store: Option<&PrototypeStore>,
+    site: ModuleSite<'_>,
+) -> Result<bool, RuntimeError> {
+    match action {
+        ModuleAction::ReplaceConfig { config: input } => {
+            let next = ModuleConfig::from(input);
+            if *config == next {
+                return Ok(false);
+            }
+            crate::validate::module_config(store, site, &next)?;
+            *config = next;
+            Ok(true)
+        }
+        ModuleAction::SetModuleSlot { slot, module } => {
+            if let Some(module) = module {
+                if config.modules.get(slot) == Some(&module) {
+                    return Ok(false);
+                }
+                if let Some(store) = store {
+                    site.insert_module(store, slot, &module)?;
+                }
+                if let Some(existing) = config.modules.get_mut(slot) {
+                    return Ok(replace(existing, module));
+                }
+                // An offline edit cannot know the actual machine, but the
+                // base slot count and the quality bonus are both u16.
+                if slot >= 2 * usize::from(u16::MAX) {
+                    return Err(RuntimeError::InvalidValue("插件槽位超出原型范围".into()));
+                }
+                // Filling the gap also sets the requested slot. Replacing
+                // it again would misreport this edit as a no-op.
+                config.modules.resize(slot + 1, module);
+                Ok(true)
+            } else if slot < config.modules.len() {
+                config.modules.remove(slot);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        ModuleAction::ClearModules => {
+            let changed = !config.modules.is_empty() || !config.beacons.is_empty();
+            config.modules.clear();
+            config.beacons.clear();
+            Ok(changed)
+        }
+        ModuleAction::AddBeacon { beacon } => {
+            let next = site.tower_choice(store, &config.beacons, None, beacon)?;
+            config.beacons.push(next);
+            Ok(true)
+        }
+        ModuleAction::RemoveBeacon { beacon } => {
+            if beacon >= config.beacons.len() {
+                return Err(RuntimeError::InvalidValue("插件塔下标越界".to_string()));
+            }
+            config.beacons.remove(beacon);
+            Ok(true)
+        }
+        ModuleAction::SetBeacon { beacon, value } => {
+            let next = site.tower_choice(store, &config.beacons, Some(beacon), value)?;
+            Ok(replace(&mut config.beacons[beacon], next))
+        }
+        ModuleAction::SetBeaconCount { beacon, count } => {
+            if count == 0 {
+                return Err(RuntimeError::InvalidValue(
+                    "插件塔数量必须为正数".to_string(),
+                ));
+            }
+            edit_tower(&mut config.beacons, beacon, store, site, |row| {
+                Ok(replace(&mut row.count, count))
+            })
+        }
+        ModuleAction::SetBeaconShare { beacon, share } => {
+            validate_positive("插件塔共享比例", share)?;
+            let beacon = config
+                .beacons
+                .get_mut(beacon)
+                .ok_or_else(|| RuntimeError::InvalidValue("插件塔下标越界".to_string()))?;
+            Ok(replace(&mut beacon.share, share))
+        }
+        ModuleAction::AddBeaconModule { beacon, module } => {
+            let beacon = config
+                .beacons
+                .get_mut(beacon)
+                .ok_or_else(|| RuntimeError::InvalidValue("插件塔下标越界".to_string()))?;
+            if let Some(store) = store {
+                site.insert_tower_module(store, &beacon.beacon, &module)?;
+            }
+            beacon.modules.push((module, 0));
+            Ok(true)
+        }
+        ModuleAction::RemoveBeaconModule { beacon, module } => {
+            let beacon = config
+                .beacons
+                .get_mut(beacon)
+                .ok_or_else(|| RuntimeError::InvalidValue("插件塔下标越界".to_string()))?;
+            if module >= beacon.modules.len() {
+                return Err(RuntimeError::InvalidValue(
+                    "插件塔内插件下标越界".to_string(),
+                ));
+            }
+            beacon.modules.remove(module);
+            Ok(true)
+        }
+        ModuleAction::SetBeaconModule {
+            beacon,
+            module,
+            value,
+        } => {
+            let beacon = config
+                .beacons
+                .get_mut(beacon)
+                .ok_or_else(|| RuntimeError::InvalidValue("插件塔下标越界".to_string()))?;
+            let slot = beacon
+                .modules
+                .get_mut(module)
+                .ok_or_else(|| RuntimeError::InvalidValue("插件塔内插件下标越界".to_string()))?;
+            if slot.0 != value
+                && let Some(store) = store
+            {
+                site.insert_tower_module(store, &beacon.beacon, &value)?;
+            }
+            Ok(replace(&mut slot.0, value))
+        }
+        ModuleAction::SetBeaconModuleCount {
+            beacon,
+            module,
+            count,
+        } => edit_tower(&mut config.beacons, beacon, store, site, |row| {
+            let slot = row
+                .modules
+                .get_mut(module)
+                .ok_or_else(|| RuntimeError::InvalidValue("插件塔内插件下标越界".to_string()))?;
+            Ok(replace(&mut slot.1, count))
+        }),
+    }
+}
+
+fn move_item<T>(items: &mut Vec<T>, index: usize, position: usize) -> bool {
+    if index >= items.len() {
+        return false;
+    }
+    let position = position.min(items.len().saturating_sub(1));
+    if index == position {
+        return false;
+    }
+    let item = items.remove(index);
+    items.insert(position, item);
+    true
+}
+
+fn replace<T: PartialEq>(current: &mut T, next: T) -> bool {
+    if *current == next {
+        false
+    } else {
+        *current = next;
+        true
+    }
+}
+
+fn non_empty(value: String, fallback: &str) -> String {
+    if value.trim().is_empty() {
+        fallback.to_string()
+    } else {
+        value
+    }
+}
+
+fn validate_finite(name: &str, value: f64) -> Result<(), RuntimeError> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(RuntimeError::InvalidValue(format!("{name}必须是有限数")))
+    }
+}
+
+fn validate_non_negative(name: &str, value: f64) -> Result<(), RuntimeError> {
+    validate_finite(name, value)?;
+    if value < 0.0 {
+        Err(RuntimeError::InvalidValue(format!("{name}不能为负")))
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_positive(name: &str, value: f64) -> Result<(), RuntimeError> {
+    validate_finite(name, value)?;
+    if value <= 0.0 {
+        Err(RuntimeError::InvalidValue(format!("{name}必须为正数")))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{AppMessage, MechanicAction, MechanicListAction, ProjectAction};
+    use crate::settings::fields;
+    use crate::{MechanicKind, SelectionEdit};
+    use metatorio_core::{DualVar, IdWithQuality};
+    use read::ReadScope;
+
+    fn factory_rows(state: &RuntimeState, project: ProjectId, factory: FactoryId) -> ReadScope<'_> {
+        state.read_scope(project, factory).unwrap()
+    }
+
+    fn row_ids(rows: ReadScope<'_>) -> Vec<MechanicId> {
+        (0..rows.len()).map(|i| rows.row_id(i).unwrap()).collect()
+    }
+
+    fn recipe_modules(rows: ReadScope<'_>) -> &ModuleConfig {
+        let row = rows.row(0).content;
+        assert_eq!(row.kind, MechanicKind::Recipe);
+        row.modules.unwrap()
+    }
+
+    // ── 撤销/重做 ──────────────────────────────────────────────────
+
+    #[test]
+    fn undo_and_redo_restore_document_and_keep_revision_forward() {
+        let (mut state, project, _factory) = state_with_factory();
+        let revision_before = state.session.revision;
+        state
+            .dispatch(AppMessage::Project {
+                project,
+                action: ProjectAction::SetName {
+                    name: "renamed".to_string(),
+                },
+            })
+            .unwrap();
+        let status = state.history_status();
+        assert!(status.workspace.undo.is_some() && status.workspace.redo.is_none());
+        assert_eq!(status.workspace.undo.as_deref(), Some("重命名项目"));
+
+        let undone = state.undo().unwrap();
+        assert_eq!(state.read_project(project).unwrap().name(), "project");
+        assert!(
+            undone.revision > revision_before,
+            "撤销是文档变更，revision 必须前进"
+        );
+        assert!(state.history_status().workspace.redo.is_some());
+
+        state.redo().unwrap();
+        assert_eq!(state.read_project(project).unwrap().name(), "renamed");
+        assert!(state.history_status().workspace.redo.is_none());
+    }
+
+    #[test]
+    fn undo_reports_the_affected_focus() {
+        let (mut state, project, _factory) = state_with_factory();
+        state
+            .dispatch(AppMessage::Project {
+                project,
+                action: ProjectAction::SetName {
+                    name: "x".to_string(),
+                },
+            })
+            .unwrap();
+        let undone = state.undo().unwrap();
+        assert_eq!(
+            undone.history.focus.map(|focus| focus.project),
+            Some(project)
+        );
+    }
+
+    #[test]
+    fn noop_edit_does_not_push_history() {
+        let (mut state, project, _factory) = state_with_factory();
+        let before = state.history_status().workspace.undo;
+        state
+            .dispatch(AppMessage::Project {
+                project,
+                action: ProjectAction::SetName {
+                    name: "project".to_string(),
+                },
+            })
+            .unwrap();
+        assert_eq!(
+            state.history_status().workspace.undo,
+            before,
+            "同名写入不应入历史"
+        );
+    }
+
+    #[test]
+    fn new_edit_clears_the_redo_stack() {
+        let (mut state, project, _factory) = state_with_factory();
+        let rename = |name: &str| AppMessage::Project {
+            project,
+            action: ProjectAction::SetName {
+                name: name.to_string(),
+            },
+        };
+        state.dispatch(rename("a")).unwrap();
+        state.undo().unwrap();
+        assert!(state.history_status().workspace.redo.is_some());
+        state.dispatch(rename("b")).unwrap();
+        assert!(
+            state.history_status().workspace.redo.is_none(),
+            "新编辑应清空重做栈"
+        );
+        state.redo().unwrap();
+        assert_eq!(state.read_project(project).unwrap().name(), "b");
+    }
+
+    #[test]
+    fn undo_new_project_removes_it_and_redo_restores_it() {
+        let mut state = RuntimeState::default();
+        let result = state
+            .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+                name: "p".to_string(),
+            }))
+            .unwrap();
+        let created = state.read_snapshot();
+        let owner = created.project_rows().next().unwrap();
+        let project = owner.id();
+        assert_eq!(result.created.projects, vec![project]);
+        assert_eq!(owner.factories().count(), 1);
+        let (factory_id, factory) = owner.factories().next().unwrap();
+        assert_eq!(result.created.scopes, [factory_id]);
+        assert!(factory.is_empty());
+        assert_eq!(factory.target_count(), 0);
+        assert_eq!(factory.external_input_count(), 0);
+        assert_eq!(factory.expression_count(), 0);
+        assert_eq!(
+            factory.factory_environment().planet.as_deref(),
+            Some("nauvis")
+        );
+        assert_ne!(project.0, factory_id.0);
+        state.undo().unwrap();
+        assert_eq!(state.project_rows().len(), 0);
+        assert!(!state.world().contains(owner.entity()));
+        assert!(!state.world().contains(factory.entity()));
+        state.redo().unwrap();
+        let restored = state.project_rows().next().unwrap();
+        assert_eq!(restored.id(), project);
+        assert!(state.is_modified(project));
+        let (id, rows) = restored.factories().next().unwrap();
+        assert_eq!(id, factory_id);
+        assert_ne!(restored.entity(), owner.entity());
+        assert_ne!(rows.entity(), factory.entity());
+        assert!(!created.is_current(&state));
+    }
+
+    #[test]
+    fn undo_does_not_reuse_object_ids() {
+        let mut state = RuntimeState::default();
+        state
+            .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+                name: "first".to_string(),
+            }))
+            .unwrap();
+        let first = state.project_rows().next().unwrap().id();
+        state.undo().unwrap();
+        state
+            .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+                name: "second".to_string(),
+            }))
+            .unwrap();
+        let second = state.project_rows().next().unwrap().id();
+        assert!(
+            second.0 > first.0,
+            "撤销后新建对象不能复用旧 id（{first:?} -> {second:?}）"
+        );
+    }
+
+    #[test]
+    fn undo_close_project_focuses_the_restored_project() {
+        let (mut state, project, _factory) = state_with_factory();
+        state.close_project(project).unwrap();
+        assert_eq!(state.project_rows().len(), 0);
+        let undone = state.undo().unwrap();
+        assert_eq!(state.project_rows().len(), 1);
+        assert!(state.is_modified(project));
+        assert_eq!(
+            undone.history.focus.map(|focus| focus.project),
+            Some(project)
+        );
+    }
+
+    #[test]
+    fn undo_and_redo_import_keep_each_projects_save_status() {
+        let mut state = RuntimeState::default();
+        let imported = AppDocument::from_projects(
+            [1, 2]
+                .map(|id| ProjectDocument {
+                    id: ProjectId(id),
+                    ..Default::default()
+                })
+                .into(),
+        );
+        state.import_projects(imported).unwrap();
+        assert_eq!(state.project_rows().len(), 2);
+        assert!(
+            state.history_status().workspace.undo.is_some(),
+            "导入应记入历史"
+        );
+        state.mark_unsaved(ProjectId(2));
+        state.undo().unwrap();
+        assert_eq!(state.project_rows().len(), 0, "撤销导入应移除项目");
+        assert!(state.dirty_projects().is_empty());
+        state.redo().unwrap();
+        assert_eq!(state.project_rows().len(), 2);
+        assert_eq!(state.dirty_projects(), BTreeSet::from([ProjectId(2)]));
+    }
+
+    #[test]
+    fn import_reserves_closed_project_id_without_renumbering_unrelated_ids() {
+        let mut state = RuntimeState::new(AppDocument {
+            projects: vec![ProjectDocument {
+                id: ProjectId(10),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        state.close_project(ProjectId(10)).unwrap();
+        let incoming = AppDocument {
+            projects: [10, 7, 11]
+                .map(|id| ProjectDocument {
+                    id: ProjectId(id),
+                    ..Default::default()
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        state.import_projects(incoming.clone()).unwrap();
+        let saved = state.read_snapshot().export_document();
+        assert!(saved.projects[0].id.0 > 11);
+        assert_eq!(saved.projects[1..], incoming.projects[1..]);
+        state.undo().unwrap();
+        state.undo().unwrap();
+        assert_eq!(state.project_rows().next().unwrap().id(), ProjectId(10));
+    }
+
+    #[test]
+    fn importing_a_second_copy_preserves_child_addresses_and_reserves_later_projects() {
+        use serde_json::json;
+        let project: ProjectDocument = serde_json::from_value(json!({
+            "id": 1,
+            "factories": [{"id": 2, "targets": [{"id": 3}],
+                "external_inputs": [{"id": 4}], "mechanics": [{"id": 5}],
+                "target_expressions": [{"id": 6, "terms": [{"id": 7}]}]}],
+            "universes": [{"id": 8, "targets": [{"id": 9}],
+                "external_inputs": [{"id": 10, "flow": {"location": {"kind": "space"}, "flow": "Electricity"}, "penalty": 1.0}],
+                "mechanics": [{"id": 11}],
+                "target_expressions": [{"id": 12, "terms": [{"id": 13}]}]}]
+        })).unwrap();
+        let mut state = RuntimeState::new(AppDocument {
+            projects: vec![project.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+        let original = state.read_snapshot().export_document();
+        state
+            .import_projects(AppDocument {
+                projects: vec![
+                    project,
+                    ProjectDocument {
+                        id: ProjectId(14),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+        let imported = state.read_snapshot().export_document();
+        assert_eq!(imported.projects[0], original.projects[0]);
+        assert_eq!(imported.projects[1].scopes, original.projects[0].scopes);
+        assert_eq!(imported.projects[2].id, ProjectId(14));
+        assert!(imported.projects[1].id.0 > 14);
+        assert!(state.allocate_id::<ProjectId>().0 > imported.projects[1].id.0);
+        state.undo().unwrap();
+        assert_eq!(state.read_snapshot().export_document(), original);
+        state.redo().unwrap();
+        assert_eq!(state.project_rows().len(), 3);
+    }
+
+    #[test]
+    fn a_later_factory_keeps_its_number_when_old_lists_overlap() {
+        let document = serde_json::from_value(serde_json::json!({
+            "projects":[{"id":10,"factories":[{"id":2}],"universes":[{"id":2},{"id":1}]}]
+        }))
+        .unwrap();
+        let mut s = RuntimeState::default();
+        s.import_projects(document).unwrap();
+        let table = s.read_snapshot().export_document().projects.remove(0);
+        assert_eq!(table.scopes[0].id, FactoryId(2));
+        assert_eq!(table.scopes[2].id, FactoryId(1));
+        assert!(![1, 2].contains(&table.scopes[1].id.0));
+        assert!(!table.scopes[0].discover_sites);
+        assert!(table.scopes[1].discover_sites);
+    }
+    #[test]
+    fn located_edits_do_not_resolve_ids_from_another_factory() {
+        let document = serde_json::from_value(serde_json::json!({
+            "projects": [{"id": 1, "universes": [
+                {"id": 2, "mechanics": [{"id": 3}]},
+                {"id": 4, "mechanics": [{"id": 5}]}
+            ]}]
+        }))
+        .unwrap();
+        let mut state = RuntimeState::new(document).unwrap();
+        let before = state.checkpoint();
+        let mechanic = MechanicId(5);
+        let edit = |action| AppMessage::edit(ProjectId(1), FactoryId(2), action);
+        let actions = [
+            edit(crate::ScopeAction::MechanicList(
+                MechanicListAction::SetEnabled {
+                    mechanic,
+                    enabled: false,
+                },
+            )),
+            AppMessage::edit(
+                ProjectId(1),
+                FactoryId(2),
+                ScopeAction::SetMechanicLocation {
+                    mechanic,
+                    location: Some(Location::space()),
+                },
+            ),
+            edit(crate::ScopeAction::Mechanic {
+                mechanic,
+                action: MechanicAction::Select(SelectionEdit::Item(Default::default())),
+            }),
+            edit(crate::NewMechanic::new(MechanicKind::Recipe).replace(mechanic)),
+            edit(crate::ScopeAction::Mechanic {
+                mechanic,
+                action: MechanicAction::Select(SelectionEdit::Recipe(Default::default())),
+            }),
+        ];
+        for action in actions {
+            let error = state.dispatch(action).unwrap_err();
+            assert_eq!(
+                error,
+                RuntimeError::MechanicNotFound {
+                    project: ProjectId(1),
+                    scope: FactoryId(2),
+                    mechanic,
+                }
+            );
+            assert_eq!(
+                state.checkpoint(),
+                before,
+                "failed edits must preserve document, history, IDs and revision"
+            );
+        }
+    }
+
+    fn state_with_factory() -> (RuntimeState, ProjectId, FactoryId) {
+        let mut state = RuntimeState::default();
+        state
+            .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+                name: "project".to_string(),
+            }))
+            .unwrap();
+        let project = state.project_rows().next().unwrap().id();
+        state
+            .dispatch(AppMessage::Project {
+                project,
+                action: ProjectAction::AddFactory {
+                    name: "factory".to_string(),
+                },
+            })
+            .unwrap();
+        let (factory, _) = state
+            .read_project(project)
+            .unwrap()
+            .factories()
+            .next()
+            .unwrap();
+        (state, project, factory)
+    }
+
+    /// 纯元数据/顺序变更只需落盘，不应追加 `Recompute`——否则改名、拖排序
+    /// 都会白跑一次（可能长达数秒的）整厂求解。
+    #[test]
+    fn metadata_only_changes_persist_without_recomputing() {
+        let (mut state, project, factory) = state_with_factory();
+        // 准备可排序的对象：2 个机制 / 2 个目标 / 2 个外部输入。
+        for _ in 0..2 {
+            state
+                .dispatch(AppMessage::edit(
+                    project,
+                    factory,
+                    crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                ))
+                .unwrap();
+        }
+        for name in ["iron-plate", "copper-plate"] {
+            state
+                .dispatch(AppMessage::edit(
+                    project,
+                    factory,
+                    ScopeAction::Target(TargetAction::add(
+                        DualVar::item(IdWithQuality::new(name, "normal")),
+                        1.0,
+                    )),
+                ))
+                .unwrap();
+        }
+        for name in ["iron-ore", "copper-ore"] {
+            state
+                .dispatch(AppMessage::edit(
+                    project,
+                    factory,
+                    ScopeAction::ExternalInput(ExternalInputAction::add(
+                        DualVar::item(IdWithQuality::new(name, "normal")),
+                        1.0,
+                    )),
+                ))
+                .unwrap();
+        }
+        let rows = factory_rows(&state, project, factory);
+        let mechanics = row_ids(rows);
+        let targets: Vec<_> = (0..rows.target_count())
+            .map(|i| rows.target_id(i).unwrap())
+            .collect();
+        let inputs: Vec<_> = (0..rows.external_input_count())
+            .map(|i| rows.external_input_id(i).unwrap())
+            .collect();
+
+        let assert_meta_only = |result: DispatchResult, what: &str| {
+            assert!(result.changed, "{what} 应标记文档已变更");
+            assert!(result.commands.is_empty(), "{what} 不应触发求解");
+        };
+
+        let outcome = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::ScopeAction::SetName {
+                    name: "renamed".to_string(),
+                },
+            ))
+            .unwrap();
+        assert_meta_only(outcome, "改名");
+
+        let outcome = state
+            .dispatch(AppMessage::Settings {
+                target: None,
+                project,
+                action: crate::SettingAction::replace::<crate::settings::fields::TimeScale>(
+                    crate::document::TimeScale::Minutes,
+                ),
+            })
+            .unwrap();
+        assert_meta_only(outcome, "显示时间单位");
+
+        let outcome = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::ScopeAction::MechanicList(MechanicListAction::Reorder {
+                    mechanic: mechanics[1],
+                    position: 0,
+                }),
+            ))
+            .unwrap();
+        assert_meta_only(outcome, "机制排序");
+
+        let outcome = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                ScopeAction::Target(TargetAction::Reorder {
+                    target: targets[1],
+                    position: 0,
+                }),
+            ))
+            .unwrap();
+        assert_meta_only(outcome, "目标排序");
+
+        let outcome = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                ScopeAction::ExternalInput(ExternalInputAction::Reorder {
+                    input: inputs[1],
+                    position: 0,
+                }),
+            ))
+            .unwrap();
+        assert_meta_only(outcome, "外部输入排序");
+
+        // 对照：真正影响求解的变更仍然要重解。
+        let outcome = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                ScopeAction::Target(TargetAction::SetAmount {
+                    target: targets[0],
+                    amount: 42.0,
+                }),
+            ))
+            .unwrap();
+        assert!(
+            outcome.commands.contains(&RuntimeCommand::Recompute {
+                project,
+                target: factory
+            }),
+            "改目标量必须重解：{:?}",
+            outcome.commands
+        );
+    }
+
+    fn install_plan(
+        state: &mut RuntimeState,
+        project: ProjectId,
+        factory: FactoryId,
+        rows: Vec<impl crate::plan::PlanEntry>,
+    ) -> DispatchResult {
+        let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
+        state
+            .commit_plan(
+                project,
+                factory,
+                &rows,
+                &store,
+                None,
+                PlacementPolicy::Preserve,
+            )
+            .unwrap()
+    }
+
+    /// 自动规划的回写必须走与 reducer 相同的收尾流程，bump revision、
+    /// 标记 dirty、触发重算。否则机制被换掉了却不落盘、
+    /// GUI 也收不到变更广播。
+    #[test]
+    fn mechanic_writeback_goes_through_reducer_bookkeeping() {
+        let (mut state, project, factory) = state_with_factory();
+        let recipe = MechanicKind::Recipe
+            .default_activity()
+            .expect("recipe 机制可用");
+        let before = state.session.revision;
+
+        let outcome = install_plan(&mut state, project, factory, vec![recipe.clone(), recipe]);
+        assert!(outcome.changed, "回写应标记文档已变更");
+        assert_eq!(state.session.revision, before + 1, "回写应 bump revision");
+        assert!(state.is_modified(project), "回写应标记 dirty");
+        assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
+            project,
+            target: factory
+        }));
+        let mechanics = factory_rows(&state, project, factory);
+        assert_eq!(mechanics.len(), 2);
+        assert_ne!(
+            mechanics.row(0).id,
+            mechanics.row(1).id,
+            "回写的机制应各自分配新 id"
+        );
+    }
+
+    #[test]
+    fn preserving_auto_plan_appends_without_changing_existing_ids_or_enabled_flags() {
+        let (mut state, project, factory) = state_with_factory();
+        let make = |name: &str| {
+            LocalActivity::recipe(metatorio_core::RecipeMechanic {
+                recipe: metatorio_core::IdWithQuality::new(name, "normal"),
+                machine: metatorio_core::IdWithQuality::new("machine", "normal"),
+                module_config: Default::default(),
+                fuel: None,
+            })
+        };
+        let original = make("original");
+        let disabled = make("disabled");
+        let added = make("added");
+        install_plan(
+            &mut state,
+            project,
+            factory,
+            vec![original.clone(), disabled],
+        );
+        let mechanic = factory_rows(&state, project, factory).row(1).id;
+        state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                    mechanic,
+                    enabled: false,
+                }),
+            ))
+            .unwrap();
+        let initial = state.read_snapshot();
+        let before = initial.scope(project, factory).unwrap();
+        let toggled = state
+            .dispatch(AppMessage::Settings {
+                target: None,
+                project,
+                action: crate::SettingAction::replace::<
+                    crate::settings::fields::PreserveExistingMechanics,
+                >(true),
+            })
+            .unwrap();
+        assert!(toggled.changed);
+        assert!(
+            *state
+                .read_project(project)
+                .unwrap()
+                .setting::<fields::PreserveExistingMechanics>()
+                .unwrap()
+        );
+        let result = install_plan(
+            &mut state,
+            project,
+            factory,
+            vec![added.clone(), added.clone()],
+        );
+        let after = factory_rows(&state, project, factory);
+        assert_eq!(before.len(), 2);
+        assert_eq!(after.len(), 3);
+        for i in 0..before.len() {
+            assert_eq!(
+                after.factory_entry(i).unwrap(),
+                before.factory_entry(i).unwrap()
+            );
+        }
+        assert_eq!(result.created.mechanics.len(), 1);
+        assert!(after.strict_source());
+        // A solved plan may carry the concrete planet even for a row
+        // authored without a location. Preserve its ID and relative location.
+        let home = metatorio_core::PlanColumn::placed(original, Some(Location::planet("nauvis")));
+        let result = install_plan(&mut state, project, factory, vec![home, added.into()]);
+        assert_eq!(
+            factory_rows(&state, project, factory).factory_entry(0),
+            before.factory_entry(0)
+        );
+        assert!(!result.changed);
+        assert!(result.commands.is_empty());
+        let old: crate::PlanningPreferences = serde_json::from_str("{}").unwrap();
+        assert!(!old.preserve_existing_mechanics);
+    }
+
+    /// 自动规划回写：替换机制**并**把工厂标记为严格供给；三态行为都要对——
+    /// - 机制不同 → 换列表 + 补标记（同一次 finish：一次发布和重算）；
+    /// - 机制等价但未严格供给 → **不动机制列表**（保住机制 id，前端选择态不失效），
+    ///   只补标记（仍要落盘 + 重解，因为求解语义变了）；
+    /// - 机制等价且已严格供给 → `changed = false`、无副作用命令（调用方可直接重解）。
+    #[test]
+    fn auto_plan_writeback_forces_strict_source() {
+        let (mut state, project, factory) = state_with_factory();
+        let recipe = MechanicKind::Recipe
+            .default_activity()
+            .expect("recipe 机制可用");
+        assert!(
+            !factory_rows(&state, project, factory).strict_source(),
+            "前置：默认不是严格供给"
+        );
+
+        // 1) 机制不同：换列表 + 补标记，只有一次 revision bump。
+        let before = state.session.revision;
+        let outcome = install_plan(&mut state, project, factory, vec![recipe.clone()]);
+        assert!(outcome.changed);
+        assert_eq!(
+            state.session.revision,
+            before + 1,
+            "标记与列表应在同一次 finish 里落盘"
+        );
+        assert!(
+            factory_rows(&state, project, factory).strict_source(),
+            "自动规划回写必须把工厂标记为严格供给"
+        );
+        assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
+            project,
+            target: factory
+        }));
+
+        // 2) 机制等价 + 已严格供给：无变化、无副作用命令。
+        let without = factory_rows(&state, project, factory).len();
+        let home =
+            metatorio_core::PlanColumn::placed(recipe.clone(), Some(Location::planet("nauvis")));
+        let outcome = install_plan(&mut state, project, factory, vec![home]);
+        assert!(!outcome.changed, "计划与标记都没变时不应报 changed");
+        assert!(outcome.commands.is_empty(), "{:?}", outcome.commands);
+
+        // 3) 机制等价但标记为假：只补标记，机制 id 保持不变。
+        state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::ScopeAction::SetStrictSource { strict: false },
+            ))
+            .unwrap();
+        let ids_before = row_ids(factory_rows(&state, project, factory));
+        let outcome = install_plan(&mut state, project, factory, vec![recipe]);
+        assert!(outcome.changed, "只补标记也要落盘并重解（求解语义变了）");
+        assert!(factory_rows(&state, project, factory).strict_source());
+        let ids_after = row_ids(factory_rows(&state, project, factory));
+        assert_eq!(
+            ids_before, ids_after,
+            "计划未变时不该重新分配机制 id（会让前端选择态失效）"
+        );
+        assert_eq!(factory_rows(&state, project, factory).len(), without);
+    }
+
+    /// 清理回写：按用量删减/重排，同样走 reducer 收尾。
+    #[test]
+    fn cleanup_writeback_removes_and_reorders_by_usage() {
+        let (mut state, project, factory) = state_with_factory();
+        for _ in 0..4 {
+            state
+                .dispatch(AppMessage::edit(
+                    project,
+                    factory,
+                    crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                ))
+                .unwrap();
+        }
+        let ids = row_ids(factory_rows(&state, project, factory));
+
+        // 判据是「用量恰为 0」：
+        // - ids[0] 给 1e-12（极小但非零）→ 精确解里它在用，必须**保留**；
+        // - ids[3] 没有记录（视为 0）→ 删掉。
+        let mut used = HashMap::new();
+        used.insert(ids[2], 10.0);
+        used.insert(ids[1], 1.0);
+        used.insert(ids[0], 1e-12);
+
+        let before = state.session.revision;
+        let outcome = state
+            .apply_cleanup_retaining(
+                project,
+                factory,
+                CleanupAction::RemoveUnused,
+                &used,
+                &[],
+                None,
+            )
+            .unwrap();
+        assert_eq!(state.session.revision, before + 1);
+        let remaining = row_ids(factory_rows(&state, project, factory));
+        assert_eq!(
+            remaining,
+            vec![ids[0], ids[1], ids[2]],
+            "只应删掉用量为 0 的机制"
+        );
+        assert!(outcome.commands.contains(&RuntimeCommand::Recompute {
+            project,
+            target: factory
+        }));
+
+        let outcome = state
+            .apply_cleanup_retaining(
+                project,
+                factory,
+                CleanupAction::SortBySolutionRate,
+                &used,
+                &[],
+                None,
+            )
+            .unwrap();
+        assert!(outcome.changed);
+        let reordered = row_ids(factory_rows(&state, project, factory));
+        assert_eq!(reordered, vec![ids[2], ids[1], ids[0]], "应按用量降序重排");
+    }
+
+    #[test]
+    fn close_project_removes_it_from_the_workspace() {
+        let (mut state, project, _factory) = state_with_factory();
+        let outcome = state.close_project(project).unwrap();
+        assert!(outcome.changed);
+        assert!(state.read_project(project).is_none(), "项目应已被移除");
+        assert!(
+            outcome.commands.is_empty(),
+            "关闭项目不再产生副作用命令：{:?}",
+            outcome.commands
+        );
+    }
+
+    /// 新建对象必须回传 id，调用方（尤其 MCP agent）不必再读一次文档。
+    #[test]
+    fn created_ids_are_reported_for_new_objects() {
+        let (mut state, project, factory) = state_with_factory();
+
+        let outcome = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
+            .unwrap();
+        assert_eq!(outcome.created.mechanics.len(), 1);
+        let mechanic = outcome.created.mechanics[0];
+
+        let outcome = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                ScopeAction::Target(TargetAction::add(
+                    DualVar::item(IdWithQuality::new("iron-plate", "normal")),
+                    1.0,
+                )),
+            ))
+            .unwrap();
+        assert_eq!(outcome.created.targets.len(), 1);
+
+        let outcome = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                ScopeAction::ExternalInput(ExternalInputAction::add(
+                    DualVar::item(IdWithQuality::new("iron-ore", "normal")),
+                    1.0,
+                )),
+            ))
+            .unwrap();
+        assert_eq!(outcome.created.external_inputs.len(), 1);
+
+        // 克隆机制：报告新的机制 id（与源不同）。
+        let outcome = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::ScopeAction::MechanicList(MechanicListAction::Clone { mechanic }),
+            ))
+            .unwrap();
+        assert_eq!(outcome.created.mechanics.len(), 1);
+        assert_ne!(outcome.created.mechanics[0], mechanic);
+
+        // 改名不新建任何对象。
+        let outcome = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::ScopeAction::SetName {
+                    name: "renamed".to_string(),
+                },
+            ))
+            .unwrap();
+        assert!(outcome.created.is_empty(), "{:?}", outcome.created);
+
+        // 新建项目与工厂。
+        let outcome = state
+            .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+                name: "p2".to_string(),
+            }))
+            .unwrap();
+        assert_eq!(outcome.created.projects.len(), 1);
+        let second = outcome.created.projects[0];
+        let outcome = state
+            .dispatch(AppMessage::Project {
+                project: second,
+                action: ProjectAction::AddFactory {
+                    name: "f".to_string(),
+                },
+            })
+            .unwrap();
+        assert!(outcome.created.single_factory().is_some());
+    }
+
+    #[test]
+    fn document_message_changes_state_and_schedules_side_effects() {
+        let (mut state, project, factory) = state_with_factory();
+        let result = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
+            .unwrap();
+        assert!(result.changed);
+        assert!(result.commands.contains(&RuntimeCommand::Recompute {
+            project,
+            target: factory
+        }));
+        assert_eq!(factory_rows(&state, project, factory).len(), 1);
+    }
+
+    #[test]
+    fn offline_target_keeps_its_quality_and_only_requests_real_work() {
+        let (mut state, project, factory) = state_with_factory();
+        let result = state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                ScopeAction::Target(TargetAction::add(
+                    DualVar::item(IdWithQuality::new("iron-plate", "uncommon")),
+                    1.0,
+                )),
+            ))
+            .unwrap();
+        assert_eq!(
+            factory_rows(&state, project, factory).target(0).0,
+            &metatorio_core::resource::Resource::from(DualVar::item(IdWithQuality::new(
+                "iron-plate",
+                "uncommon"
+            )))
+        );
+        assert_eq!(
+            result.commands,
+            [RuntimeCommand::Recompute {
+                project,
+                target: factory
+            },]
+        );
+    }
+
+    #[test]
+    fn enumerated_module_removal_requires_exact_quality_match() {
+        // 用户报告 bug：添加带品质的枚举插件后永远删不掉。根因是前端
+        // removeEnumeratedModule 硬编码 quality="normal"，与存储的
+        // IdWithQuality 精确匹配失败。本测试固化 runtime 语义：
+        // RemoveEnumeratedModule 按完整 IdWithQuality 匹配（用 normal
+        // 删 legendary 必须失败，用同品质删除必须成功）。
+        let (mut state, project, _factory) = state_with_factory();
+        let legendary = IdWithQuality::new("efficiency-module-3", "legendary");
+        let normal = IdWithQuality::new("efficiency-module-3", "normal");
+        let planning = |state: &mut RuntimeState, action| {
+            state
+                .dispatch(AppMessage::Settings {
+                    target: None,
+                    project,
+                    action: crate::SettingAction::Planning(action),
+                })
+                .unwrap()
+        };
+        let modules = |state: &RuntimeState| {
+            state
+                .read_project(project)
+                .unwrap()
+                .setting::<fields::EnumerateModules>()
+                .unwrap()
+                .clone()
+        };
+
+        // 添加带品质的插件（applyBestModules 用主品质添加的场景）
+        assert!(
+            planning(
+                &mut state,
+                PlanningAction::AddEnumeratedModule {
+                    module: legendary.clone(),
+                }
+            )
+            .changed
+        );
+        assert!(modules(&state).contains(&legendary));
+        // 重复添加同品质被拒
+        assert!(
+            !planning(
+                &mut state,
+                PlanningAction::AddEnumeratedModule {
+                    module: legendary.clone(),
+                }
+            )
+            .changed
+        );
+
+        // 前端旧逻辑：用 normal 删除 → 精确匹配失败，删不掉
+        assert!(
+            !planning(
+                &mut state,
+                PlanningAction::RemoveEnumeratedModule {
+                    module: normal.clone(),
+                }
+            )
+            .changed
+        );
+        assert!(
+            modules(&state).contains(&legendary),
+            "normal 品质删除不应影响 legendary 条目"
+        );
+
+        // 修复后的前端：用完整品质删除 → 成功
+        assert!(
+            planning(
+                &mut state,
+                PlanningAction::RemoveEnumeratedModule {
+                    module: legendary.clone(),
+                }
+            )
+            .changed
+        );
+        assert!(!modules(&state).contains(&legendary));
+    }
+
+    #[test]
+    fn wrong_mechanic_action_is_rejected_without_mutating_the_document() {
+        let (mut state, project, factory) = state_with_factory();
+        state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::NewMechanic::new(MechanicKind::Mining).at(None),
+            ))
+            .unwrap();
+        let mechanic = factory_rows(&state, project, factory).row(0).id;
+        let before = state.read_snapshot();
+        let error = state.dispatch(AppMessage::edit(
+            project,
+            factory,
+            crate::ScopeAction::Mechanic {
+                mechanic,
+                action: MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new(
+                    "iron-plate",
+                    "normal",
+                ))),
+            },
+        ));
+        assert!(matches!(error, Err(RuntimeError::InvalidOperation(_))));
+        assert_eq!(
+            state.read_snapshot().export_document(),
+            before.export_document()
+        );
+        assert_eq!(state.session.revision, before.revision());
+        assert!(before.is_current(&state));
+    }
+
+    #[test]
+    fn target_and_module_actions_use_stable_ids_and_validate_indices() {
+        let (mut state, project, factory) = state_with_factory();
+        state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                ScopeAction::Target(TargetAction::add(DualVar::electricity(), 100.0)),
+            ))
+            .unwrap();
+        let target = factory_rows(&state, project, factory).target_id(0).unwrap();
+        state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                ScopeAction::Target(TargetAction::SetAmount {
+                    target,
+                    amount: 200.0,
+                }),
+            ))
+            .unwrap();
+        let edited = factory_rows(&state, project, factory);
+        assert_eq!(edited.target_id(0), Some(target));
+        assert_eq!(
+            edited.target(0),
+            (
+                &metatorio_core::resource::Resource::from(DualVar::electricity()),
+                200.0
+            )
+        );
+
+        state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
+            .unwrap();
+        let mechanic = factory_rows(&state, project, factory).row(0).id;
+        state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::ScopeAction::Mechanic {
+                    mechanic,
+                    action: MechanicAction::Module(ModuleAction::SetModuleSlot {
+                        slot: 0,
+                        module: Some(IdWithQuality::new("speed-module-1", "normal")),
+                    }),
+                },
+            ))
+            .unwrap();
+        let config = recipe_modules(factory_rows(&state, project, factory));
+        assert_eq!(config.modules.len(), 1);
+        assert_eq!(config.modules[0].id, "speed-module-1");
+
+        let error = state.dispatch(AppMessage::edit(
+            project,
+            factory,
+            crate::ScopeAction::Mechanic {
+                mechanic,
+                action: MechanicAction::Module(ModuleAction::RemoveBeacon { beacon: 1 }),
+            },
+        ));
+        assert!(matches!(error, Err(RuntimeError::InvalidValue(_))));
+    }
+
+    #[test]
+    fn beacon_groups_are_addressed_individually_even_with_the_same_model_and_grade() {
+        let (mut state, project, factory) = state_with_factory();
+        state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
+            .unwrap();
+        let mechanic = factory_rows(&state, project, factory).row(0).id;
+        let module = |action: ModuleAction| {
+            AppMessage::edit(
+                project,
+                factory,
+                crate::ScopeAction::Mechanic {
+                    mechanic,
+                    action: MechanicAction::Module(action),
+                },
+            )
+        };
+
+        // 空 id 拒绝
+        let error = state.dispatch(module(ModuleAction::AddBeacon {
+            beacon: IdWithQuality::default(),
+        }));
+        assert!(matches!(error, Err(RuntimeError::InvalidValue(_))));
+
+        // 合法添加：默认 count=1 / share=1.0
+        state
+            .dispatch(module(ModuleAction::AddBeacon {
+                beacon: IdWithQuality::new("beacon", "normal"),
+            }))
+            .unwrap();
+        let config = recipe_modules(factory_rows(&state, project, factory));
+        assert_eq!(config.beacons.len(), 1);
+        assert_eq!(config.beacons[0].count, 1);
+        assert_eq!(config.beacons[0].share, 1.0);
+
+        for quality in ["normal", "uncommon"] {
+            state
+                .dispatch(module(ModuleAction::AddBeacon {
+                    beacon: IdWithQuality::new("beacon", quality),
+                }))
+                .unwrap();
+        }
+        state
+            .dispatch(module(ModuleAction::SetBeaconShare {
+                beacon: 1,
+                share: 3.,
+            }))
+            .unwrap();
+        for quality in ["rare", "normal"] {
+            state
+                .dispatch(module(ModuleAction::SetBeacon {
+                    beacon: 2,
+                    value: IdWithQuality::new("beacon", quality),
+                }))
+                .unwrap();
+        }
+        let towers = &recipe_modules(factory_rows(&state, project, factory)).beacons;
+        assert_eq!(towers.len(), 3);
+        assert!(
+            towers
+                .iter()
+                .all(|b| b.beacon == IdWithQuality::from("beacon"))
+        );
+        assert_eq!(
+            towers.iter().map(|b| b.share).collect::<Vec<_>>(),
+            [1., 3., 1.]
+        );
+        state
+            .dispatch(module(ModuleAction::SetBeacon {
+                beacon: 1,
+                value: IdWithQuality::new("another-beacon", "normal"),
+            }))
+            .unwrap();
+        let towers = &recipe_modules(factory_rows(&state, project, factory)).beacons;
+        assert_eq!(towers[1].share, 3.);
+        assert_eq!(towers[1].beacon.id, "another-beacon");
+        assert_eq!(towers[0], towers[2]);
+    }
+
+    #[test]
+    fn fluid_fuel_and_fluid_heat_actions_validate_kind_and_value() {
+        let (mut state, project, factory) = state_with_factory();
+        let add_mechanic = |state: &mut RuntimeState, kind: MechanicKind| {
+            state
+                .dispatch(AppMessage::edit(
+                    project,
+                    factory,
+                    crate::NewMechanic::new(kind).at(None),
+                ))
+                .unwrap();
+            let rows = factory_rows(state, project, factory);
+            rows.row(rows.len() - 1).id
+        };
+        let act = |state: &mut RuntimeState, mechanic, action: MechanicAction| {
+            state.dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::ScopeAction::Mechanic { mechanic, action },
+            ))
+        };
+
+        let mechanic = add_mechanic(&mut state, MechanicKind::FluidFuel);
+        // 流体燃料只选流体：热值由流体本身决定，没有可编辑温度
+        act(
+            &mut state,
+            mechanic,
+            MechanicAction::Select(SelectionEdit::Fluid("rocket-fuel".to_string())),
+        )
+        .unwrap();
+        let fuel = factory_rows(&state, project, factory).row(0).content;
+        assert_eq!(fuel.kind, MechanicKind::FluidFuel);
+        assert_eq!(fuel.fluid.unwrap(), "rocket-fuel");
+
+        // 空流体拒绝
+        let mechanic = add_mechanic(&mut state, MechanicKind::FluidHeat);
+        let error = act(
+            &mut state,
+            mechanic,
+            MechanicAction::Select(SelectionEdit::Fluid(String::new())),
+        );
+        assert!(matches!(error, Err(RuntimeError::InvalidValue(_))));
+
+        // The same fluid role works on both rows. An absent item role must fail.
+        act(
+            &mut state,
+            mechanic,
+            MechanicAction::Select(SelectionEdit::Fluid("steam".into())),
+        )
+        .unwrap();
+        let error = act(
+            &mut state,
+            mechanic,
+            MechanicAction::Select(SelectionEdit::Item("coal".into())),
+        );
+        assert!(matches!(error, Err(RuntimeError::InvalidOperation(_))));
+    }
+
+    #[test]
+    fn solar_actions_set_panel_and_accumulator() {
+        let (mut state, project, factory) = state_with_factory();
+        state
+            .dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::NewMechanic::new(MechanicKind::Solar).at(None),
+            ))
+            .unwrap();
+        let mechanic = factory_rows(&state, project, factory).row(0).id;
+        let act = |state: &mut RuntimeState, action: MechanicAction| {
+            state.dispatch(AppMessage::edit(
+                project,
+                factory,
+                crate::ScopeAction::Mechanic { mechanic, action },
+            ))
+        };
+        act(
+            &mut state,
+            MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
+                "solar-panel",
+                "normal",
+            ))),
+        )
+        .unwrap();
+        act(
+            &mut state,
+            MechanicAction::Select(SelectionEdit::Accumulator(IdWithQuality::new(
+                "accumulator",
+                "normal",
+            ))),
+        )
+        .unwrap();
+        let solar = factory_rows(&state, project, factory).row(0).content;
+        assert_eq!(solar.kind, MechanicKind::Solar);
+        assert_eq!(solar.machine.unwrap().id, "solar-panel");
+        assert_eq!(solar.accumulator.unwrap().id, "accumulator");
+
+        // Even offline, a reactor-only role must not be added to a solar row.
+        let before = state.read_snapshot();
+        let error = act(&mut state, MechanicAction::SetNeighbours(Some(3)));
+        assert!(before.is_current(&state));
+        assert!(matches!(error, Err(RuntimeError::InvalidOperation(_))));
+    }
+
+    #[test]
+    fn default_location_cannot_silently_merge_an_explicit_quote() {
+        let (mut state, project, factory) = state_with_factory();
+        let edit = |operation| AppMessage::edit(project, factory, operation);
+        let paid = metatorio_core::resource::Resource::new(
+            Location::planet("vulcanus"),
+            DualVar::electricity(),
+        );
+        for (resource, amount) in [(DualVar::electricity().into(), 1.), (paid.clone(), 3.)] {
+            state
+                .dispatch(edit(ScopeAction::ExternalInput(ExternalInputAction::add(
+                    resource, amount,
+                ))))
+                .unwrap();
+        }
+        let before = state.read_snapshot();
+        let move_site = || {
+            edit(ScopeAction::Context(FactoryContextAction::SetPlanet {
+                planet: Some("vulcanus".into()),
+            }))
+        };
+        let error = crate::Diagnostic::from(state.dispatch(move_site()).unwrap_err());
+        assert_eq!(error.code, "duplicate-external-price");
+        assert!(before.is_current(&state));
+        let row = factory_rows(&state, project, factory)
+            .external_input_id(1)
+            .unwrap();
+        state
+            .dispatch(edit(ScopeAction::ExternalInput(
+                ExternalInputAction::Remove { input: row },
+            )))
+            .unwrap();
+        state.dispatch(move_site()).unwrap();
+        let active = factory_rows(&state, project, factory);
+        assert_eq!(active.external_input(0).0.location, None);
+        assert_eq!(
+            active.factory_environment().default_location(),
+            paid.location
+        );
+        let command = RuntimeCommand::Recompute {
+            project,
+            target: factory,
+        };
+        assert!(state.undo().unwrap().commands.contains(&command));
+        assert!(state.undo().unwrap().commands.contains(&command));
+        assert_eq!(
+            factory_rows(&state, project, factory).external_input(1),
+            (&paid, 3.)
+        );
+        assert!(state.redo().unwrap().commands.contains(&command));
+        assert!(state.redo().unwrap().commands.contains(&command));
+        assert_eq!(
+            factory_rows(&state, project, factory)
+                .factory_environment()
+                .default_location(),
+            paid.location
+        );
+    }
+
+    #[test]
+    fn factory_numbers_are_local_to_their_project() {
+        let (mut state, project, _) = state_with_factory();
+        let add = || AppMessage::Project {
+            project,
+            action: ProjectAction::AddFactory {
+                name: "temp".into(),
+            },
+        };
+        let discarded = state
+            .dispatch(add())
+            .unwrap()
+            .created
+            .single_factory()
+            .unwrap();
+        state.undo().unwrap();
+
+        let shared = FactoryId(200);
+        let owners = [(ProjectId(100), "f1"), (ProjectId(101), "f2")];
+        let projects = owners
+            .into_iter()
+            .map(|(id, name)| ProjectDocument {
+                id,
+                scopes: vec![FactoryDocument {
+                    id: shared,
+                    name: name.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect();
+        state
+            .import_projects(AppDocument::from_projects(projects))
+            .unwrap();
+        for (owner, name) in owners {
+            assert_eq!(factory_rows(&state, owner, shared).name(), name);
+        }
+        let fresh = state
+            .dispatch(add())
+            .unwrap()
+            .created
+            .single_factory()
+            .unwrap();
+        assert_ne!(fresh, discarded);
+        assert_ne!(fresh, shared);
+    }
+}

@@ -246,7 +246,7 @@ impl RouteIndex {
 fn physical(
     store: &metatorio_data::store::PrototypeStore,
     mechanic: &PlanColumn,
-    costs: &crate::document::OrbitalTransportCosts,
+    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
     lifts: &crate::solve::rockets::Lifts,
 ) -> (metatorio_solver::Sparse<Resource>, f64) {
     let game = metatorio_core::GameState::default();
@@ -263,8 +263,8 @@ fn physical(
 
 #[test]
 fn signed_sparse_pricing_matches_every_route_exactly_once() {
-    use crate::document::OrbitalTransportCosts;
     use metatorio_data::store::PrototypeStore;
+    use metatorio_factorio_project::document::OrbitalTransportCosts;
     let store = PrototypeStore::load(&serde_json::json!({
         "planet":{"a":{},"b":{}},
         "item":{"sample":{"weight":1000,"stack_size":50,"spoil_ticks":100}},
@@ -279,7 +279,10 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
     };
     let planets = [Location::planet("a"), Location::planet("b")];
     let qualities = ["normal".to_owned(), "rare".to_owned()];
-    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::FactoryFrame::default());
+    let lifts = crate::solve::rockets::Lifts::compile(
+        &store,
+        &metatorio_factorio_project::FactoryFrame::default(),
+    );
     let mut pool = RouteIndex::new(
         &store,
         planets.iter().cloned().map(OrbitalLink::shared).collect(),
@@ -324,13 +327,16 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
         data["item"][format!("part-{i}")] = serde_json::json!({"weight":1000,"stack_size":1});
     }
     let store = PrototypeStore::load(&data).unwrap();
-    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::FactoryFrame::default());
+    let lifts = crate::solve::rockets::Lifts::compile(
+        &store,
+        &metatorio_factorio_project::FactoryFrame::default(),
+    );
     let site = Location::planet("test");
     let mut pool = RouteIndex::new(
         &store,
         vec![OrbitalLink::shared(site.clone())],
         &["normal".into(), "rare".into()],
-        crate::document::OrbitalTransportCosts {
+        metatorio_factorio_project::document::OrbitalTransportCosts {
             rocket_export_per_kg: 1.,
             orbital_drop_per_stack: 1.,
             ..Default::default()
@@ -393,14 +399,17 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
         }
     }))
     .unwrap();
-    let costs = crate::document::OrbitalTransportCosts {
+    let costs = metatorio_factorio_project::document::OrbitalTransportCosts {
         rocket_export_per_kg: 1.7,
         ..Default::default()
     };
     let a = Location::planet("a");
     let b = Location::planet("b");
     let qualities = ["normal".to_owned(), "rare".to_owned()];
-    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::FactoryFrame::default());
+    let lifts = crate::solve::rockets::Lifts::compile(
+        &store,
+        &metatorio_factorio_project::FactoryFrame::default(),
+    );
     let mut pool = RouteIndex::new(
         &store,
         vec![

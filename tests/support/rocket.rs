@@ -1,11 +1,14 @@
 //! Two rocket grades and matching ambient and placed orders.
 
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{
     DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location, RecipeMechanic,
 };
-use metatorio_runtime::analysis::PlanColumn;
-use metatorio_runtime::*;
+use metatorio_factorio_project::{
+    ExternalInput, ExternalInputId, FlowTarget, MechanicId, ProductionEntry, ProjectDocument,
+    TargetId,
+};
 use serde_json::{Value, json};
 
 use super::paired;

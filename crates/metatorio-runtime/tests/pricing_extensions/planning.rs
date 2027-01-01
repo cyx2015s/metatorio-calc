@@ -1,9 +1,9 @@
 //! External planners get no write handle. Choose physical configurations
 //! in one batch, subject to the game's own eligibility and persisted limits.
 use super::*;
-use metatorio_runtime::ExternalInput;
+use metatorio_factorio_project::ExternalInput;
 
-use metatorio_runtime::ScopeAction;
+use metatorio_factorio_project::ScopeAction;
 use metatorio_runtime::column_gen::solve_autoplan_column_gen;
 use metatorio_runtime::solve::planning::{Job, Planner, Planning, Verified};
 
@@ -343,7 +343,7 @@ fn rejected_before_master(rt: &Runtime, reason: &str) {
         solve_autoplan_column_gen(&f, |_, _| panic!("unexpected master")).unwrap_err(),
         solve_autoplan_column_gen(&u, |_, _| panic!("unexpected master")).unwrap_err(),
     ] {
-        let refusal = metatorio_runtime::Diagnostic::from(error);
+        let refusal = metatorio_factorio_project::Diagnostic::from(error);
         assert!(refusal.reason.is_none(), "provider checks precede the LP");
         assert!(refusal.message.contains(reason), "{refusal:?}");
     }

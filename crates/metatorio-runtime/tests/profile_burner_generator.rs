@@ -2,7 +2,11 @@
 //! when its machine is replaced with a different force's burner prototype.
 use metatorio_core::{DualVar, GeneratorMechanic, IdWithQuality, LocalActivity};
 use metatorio_data::profile::{context_id, prepare};
-use metatorio_runtime::SelectionEdit;
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, FactoryId, HistoryAction, MechanicAction, MechanicId, MechanicKind,
+    NewMechanic, RuntimeState, ScopeAction, TemperatureEdit,
+};
 use metatorio_runtime::*;
 use serde_json::json;
 

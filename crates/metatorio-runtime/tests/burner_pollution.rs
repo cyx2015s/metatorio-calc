@@ -14,18 +14,20 @@ use burner::*;
 #[path = "burner_pollution/generated.rs"]
 mod generated;
 
+use metatorio_core::Resource;
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{Accessible, DualVar, Fuel, IdWithQuality, LocalActivity, RecipeMechanic};
 use metatorio_data::{
     profile,
     store::{PrototypeGroup, PrototypeStore},
 };
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     AppDocument, Diagnostic, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
     FlowTarget, LpSolver, MechanicId, MechanicKind, Milestone, ProductionEntry, ProjectDocument,
-    ProjectId, Runtime, SolveResult, SolveStatus, TargetId,
-    analysis::{Budget, Indicator, Resource},
+    ProjectId, TargetId,
+    budget::{Budget, Indicator},
 };
+use metatorio_runtime::{Runtime, SolveResult, SolveStatus};
 use serde_json::json;
 
 #[path = "burner_pollution/loads.rs"]
@@ -261,9 +263,8 @@ fn py_vonix_dermal_uses_actual_biomass_emissions_on_nauvis() {
 }
 
 use metatorio_core::{ItemFuelMechanic, Location};
-use metatorio_runtime::analysis::{
-    AnalysisQuery, AnalysisResult, LinearIndicator, LinearTerm, Measure,
-};
+use metatorio_factorio_project::budget::{LinearIndicator, LinearTerm, Measure};
+use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
 
 fn anonymous(id: u64, limit: f64, wood: bool) -> FactoryDocument {
     let mut f = line(id, limit, wood, true);
@@ -690,7 +691,7 @@ fn an_internal_balance_cannot_be_requested_by_a_project_or_external_client() {
     assert!(serde_json::from_value::<DualVar>(json!({"Internal":1})).is_err());
 }
 
-use metatorio_runtime::{TargetExpression, TargetExpressionId, TargetTerm, TargetTermId};
+use metatorio_factorio_project::{TargetExpression, TargetExpressionId, TargetTerm, TargetTermId};
 
 /// B is the signed category export in units of a 75 kW machine. Y is
 /// an independent purchase. Positive and negative B must both be tried;

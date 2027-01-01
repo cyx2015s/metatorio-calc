@@ -2,11 +2,13 @@
 //! heuristic, never a rule for physically deleting an operation. Both
 //! scopes use the same balance keys. Only a cargo pool adds transfer edges.
 use super::{LocationPricing, RouteIndex};
-use crate::{flow::FlowView, id::MechanicId, solve::ExpandedVarId};
+use crate::solve::ExpandedVarId;
 #[cfg(test)]
 use metatorio_core::DualVar;
+use metatorio_core::resource::FlowView;
 use metatorio_core::{LocalActivity, Location, Resource};
 use metatorio_data::store::PrototypeGroup;
+use metatorio_factorio_project::id::MechanicId;
 use metatorio_production::BalanceModel;
 use metatorio_production::IndexKey;
 use metatorio_solver::{AIndexMap, AIndexSet};
@@ -30,7 +32,7 @@ fn node(key: &Resource) -> Option<Node<'_>> {
 // A self-propagating field has no purchase column for its initial seed.
 // Mark its material outputs as roots in the heuristic only.
 fn is_crop(row: &LocalActivity) -> bool {
-    row.kind() == crate::MechanicKind::Plant
+    row.kind() == metatorio_factorio_project::MechanicKind::Plant
 }
 
 fn classifier<'a, V: IndexKey>(
@@ -165,7 +167,7 @@ fn defer<G>(
 pub(super) fn universe(
     problem: &mut BalanceModel<Resource, ExpandedVarId>,
     locations: &mut [LocationPricing],
-    rows: &[crate::document::ProductionEntry],
+    rows: &[metatorio_factorio_project::document::ProductionEntry],
     links: Vec<(MechanicId, (usize, usize))>,
     cargo: &RouteIndex,
 ) {
@@ -547,7 +549,10 @@ mod tests {
             .into(),
             &["normal".into()],
             Default::default(),
-            &crate::solve::rockets::Lifts::compile(&store, &crate::FactoryFrame::default()),
+            &crate::solve::rockets::Lifts::compile(
+                &store,
+                &metatorio_factorio_project::FactoryFrame::default(),
+            ),
         );
         let mk_steel = (PrototypeGroup::Item, "steel-plate");
         let mk_barrel = (PrototypeGroup::Item, "cold-fluid-barrel");

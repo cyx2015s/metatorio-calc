@@ -2,7 +2,7 @@
 //! shipment, or target expression should be necessary to reconstruct it.
 use super::*;
 use metatorio_core::Resource;
-use metatorio_runtime::ScopeAction;
+use metatorio_factorio_project::ScopeAction;
 use metatorio_runtime::{
     SolveStatus,
     solve::{BoundaryRole, SolveDiagnostics},
@@ -39,7 +39,7 @@ fn located(action: ScopeAction) -> AppMessage {
     AppMessage::edit(PROJECT, UNIVERSE, action)
 }
 
-fn add_order<F: Into<metatorio_runtime::analysis::Resource>>(
+fn add_order<F: Into<metatorio_core::Resource>>(
     rt: &mut Runtime,
     edit: fn(ScopeAction) -> AppMessage,
     key: impl Fn(&str) -> F,

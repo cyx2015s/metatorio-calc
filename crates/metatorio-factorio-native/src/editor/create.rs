@@ -13,11 +13,11 @@ use metatorio_core::{
     IdWithQuality, Location, ProcessKey, Processes, mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    AppMessage, EditGuard, MechanicAction, MechanicId, MechanicReplacement, NewMechanic,
-    ScopeAction,
+use metatorio_factorio_project::{
+    AppMessage, MechanicAction, MechanicId, MechanicReplacement, NewMechanic, ScopeAction,
     editor::{Form, PrototypeRole, form, forms},
 };
+use metatorio_runtime::EditGuard;
 
 enum Choices {
     DraftOnly,
@@ -291,7 +291,7 @@ impl Panel {
         let mut new = NewMechanic::new(form.kind);
         if let Some(key) = &self.selected_key {
             new = new.with(MechanicAction::Select(
-                metatorio_runtime::SelectionEdit::Process(key.clone()),
+                metatorio_factorio_project::SelectionEdit::Process(key.clone()),
             ));
         }
         if let Some(peer) = &self.peer {
@@ -323,8 +323,9 @@ impl Panel {
                     if moved.is_some() {
                         self.location = moved;
                     }
-                    let MechanicAction::Select(metatorio_runtime::SelectionEdit::Process(key)) =
-                        &selection
+                    let MechanicAction::Select(metatorio_factorio_project::SelectionEdit::Process(
+                        key,
+                    )) = &selection
                     else {
                         return None;
                     };

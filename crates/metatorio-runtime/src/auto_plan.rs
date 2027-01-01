@@ -18,7 +18,7 @@ use metatorio_data::{
 
 /// 每个插件类别中「最好」的插件：`ModuleComponent.tier` 最大者。
 ///
-/// 供「使用最佳插件」（[`crate::message::PlanningAction::UseBestModules`]）填充
+/// 供「使用最佳插件」（[`metatorio_factorio_project::message::PlanningAction::UseBestModules`]）填充
 /// 枚举插件列表。规则刻意保持简单且确定：
 ///
 /// - **按当前可达性过滤**：不可达插件不进入枚举列表（否则自动规划会为实现
@@ -60,7 +60,7 @@ pub struct EnumerateOptions {
     pub alternative_count: Option<usize>,
     pub machine_preferences: Vec<IdWithQuality>,
     pub enumerate_modules: Vec<IdWithQuality>,
-    pub enumerate_beacons: Vec<crate::document::AutoBeaconPlan>,
+    pub enumerate_beacons: Vec<metatorio_factorio_project::document::AutoBeaconPlan>,
     /// 项目品质上限（等级索引）。
     pub quality_limit: usize,
     /// 机器/设备使用的品质等级（工厂主品质）。
@@ -861,11 +861,11 @@ fn can_install(
 /// before expanding machine combinations. Receiver limits apply per family.
 pub(crate) fn check_beacon_plan(
     store: &PrototypeStore,
-    plan: &crate::document::AutoBeaconPlan,
+    plan: &metatorio_factorio_project::document::AutoBeaconPlan,
     access: Option<&Accessibility>,
-) -> Result<(), crate::RuntimeError> {
+) -> Result<(), metatorio_factorio_project::RuntimeError> {
     let rows = &plan.module_config.beacons;
-    if plan.strategy == crate::BeaconLayoutStrategy::Custom {
+    if plan.strategy == metatorio_factorio_project::BeaconLayoutStrategy::Custom {
         metatorio_core::modules::check_beacons(store, rows)
     } else {
         // Old templates can carry placeholder counts/shares. Geometry
@@ -876,22 +876,24 @@ pub(crate) fn check_beacon_plan(
             _ => Err("自动布局只支持一行单塔配置".into()),
         }
     }
-    .map_err(crate::RuntimeError::InvalidValue)?;
+    .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?;
     // Saved preferences may predate a mod or force switch. Installed rows
     // tolerate absent prototypes for repair, but a new candidate must be
     // buildable as a whole. Do not price a partially populated tower.
-    crate::validate::validate_beacon_plan(store, plan)?;
+    metatorio_factorio_project::validate::validate_beacon_plan(store, plan)?;
     if let Some(access) = access
         && let Some((module, _)) = rows
             .iter()
-            .filter(|b| b.count > 0 || plan.strategy != crate::BeaconLayoutStrategy::Custom)
+            .filter(|b| {
+                b.count > 0
+                    || plan.strategy != metatorio_factorio_project::BeaconLayoutStrategy::Custom
+            })
             .flat_map(|b| &b.modules)
             .find(|(id, count)| *count > 0 && access.module_locked(&id.id))
     {
-        return Err(crate::RuntimeError::InvalidValue(format!(
-            "里程碑已锁定插件 {}",
-            module.id
-        )));
+        return Err(metatorio_factorio_project::RuntimeError::InvalidValue(
+            format!("里程碑已锁定插件 {}", module.id),
+        ));
     }
     Ok(())
 }
@@ -902,7 +904,7 @@ pub(crate) fn buildable_beacon_plans<'a>(
     options: &'a EnumerateOptions,
     environment: &SurfaceEnvironment,
     access: Option<&Accessibility>,
-) -> Vec<&'a crate::document::AutoBeaconPlan> {
+) -> Vec<&'a metatorio_factorio_project::document::AutoBeaconPlan> {
     options
         .enumerate_beacons
         .iter()
@@ -1065,12 +1067,12 @@ fn select_machines<'a>(
 /// Resolve geometry once per machine/recipe, before expanding quality and module combinations.
 pub(crate) fn beacon_variants(
     store: &PrototypeStore,
-    plans: &[&crate::document::AutoBeaconPlan],
+    plans: &[&metatorio_factorio_project::document::AutoBeaconPlan],
     machine: &str,
     recipe: Option<&RecipeComponent>,
     uses_beacons: bool,
 ) -> (Vec<Vec<metatorio_core::BeaconConfig>>, bool) {
-    use crate::beacon_strategy::{layout_footprint, resolve_auto_beacon_plan};
+    use metatorio_factorio_project::beacon_strategy::{layout_footprint, resolve_auto_beacon_plan};
 
     let mut variants = vec![Vec::new()];
     let mut missing_layout = false;
@@ -1081,7 +1083,7 @@ pub(crate) fn beacon_variants(
                     variants.push(config);
                 }
             } else if !missing_layout
-                && plan.strategy != crate::BeaconLayoutStrategy::Custom
+                && plan.strategy != metatorio_factorio_project::BeaconLayoutStrategy::Custom
                 && let Some(tower) = plan.module_config.beacons.first()
                 && [machine, tower.beacon.id.as_str()]
                     .into_iter()
@@ -1095,7 +1097,7 @@ pub(crate) fn beacon_variants(
 }
 
 pub mod candidates;
-pub(crate) mod existing;
+use metatorio_factorio_project::plan::existing;
 pub(crate) mod families;
 pub(crate) mod fluids;
 mod for_solve;
@@ -1196,7 +1198,7 @@ fn enumerate_simple(
     mut launches: Option<&mut launch::Batches<'_>>,
     out: &mut Vec<LocalActivity>,
 ) {
-    use crate::MechanicKind as Kind;
+    use metatorio_factorio_project::MechanicKind as Kind;
 
     let quality_range = options.quality_limit + 1;
     let ground = environment.site.allows_ground();
@@ -1510,9 +1512,9 @@ pub fn recipe_unlocked(store: &PrototypeStore, accessible: &Accessibility, name:
 mod tests {
     use super::*;
 
-    use crate::document::AutoBeaconPlan;
     use metatorio_core::BeaconConfig;
     use metatorio_factorio_catalog::prototype::effective_recipe_categories;
+    use metatorio_factorio_project::document::AutoBeaconPlan;
 
     /// 用给定 dump 在当前表面枚举全部候选。
     fn enumerate_on(planet: Option<&str>, dump: &serde_json::Value) -> Vec<LocalActivity> {
@@ -1817,39 +1819,6 @@ mod tests {
         );
     }
 
-    /// 回写前的「结果没变」判定：忽略顺序，任何内容差异都算变。
-    #[test]
-    fn same_mechanics_ignores_order_and_detects_differences() {
-        let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
-        let game = metatorio_core::GameState::default();
-        let ctx = Context::new(&store, &game);
-        let same_mechanics = |existing: &[LocalActivity], planned: &[LocalActivity]| {
-            existing.len() == planned.len()
-                && existing::assignments(&ctx, existing.iter().map(Some), planned)
-                    .iter()
-                    .all(Option::is_some)
-        };
-        let recipe = |machine: &str| {
-            LocalActivity::recipe(metatorio_core::RecipeMechanic {
-                recipe: IdWithQuality::new("gear", "normal"),
-                machine: IdWithQuality::new(machine, "normal"),
-                module_config: ModuleConfig::default(),
-                fuel: None,
-            })
-        };
-        let assembler = recipe("assembler");
-        let furnace = recipe("furnace");
-        assert!(same_mechanics(
-            &[assembler.clone(), furnace.clone()],
-            &[furnace.clone(), assembler.clone()]
-        ));
-        assert!(!same_mechanics(
-            &[assembler.clone(), furnace],
-            &[assembler.clone()]
-        ));
-        assert!(!same_mechanics(&[assembler], &[recipe("furnace")]));
-    }
-
     #[test]
     fn effective_recipe_categories_defaults_to_crafting() {
         let recipe = RecipeComponent {
@@ -2113,7 +2082,7 @@ mod tests {
         let candidates = enumerate_on(None, &dump);
         let temperatures: Vec<Temperature> = candidates
             .iter()
-            .filter(|m| m.kind() == crate::MechanicKind::Generator)
+            .filter(|m| m.kind() == metatorio_factorio_project::MechanicKind::Generator)
             .filter_map(|m| *m.components().input.unwrap())
             .collect();
         assert!(
@@ -2156,7 +2125,7 @@ mod tests {
             }
             let temperatures: Vec<_> = enumerate_on(None, &dump)
                 .into_iter()
-                .filter(|m| m.kind() == crate::MechanicKind::Generator)
+                .filter(|m| m.kind() == metatorio_factorio_project::MechanicKind::Generator)
                 .filter_map(|m| *m.components().input.unwrap())
                 .collect();
             assert!(temperatures.contains(&100.into()));
@@ -2201,7 +2170,7 @@ mod tests {
         let candidates = enumerate_on(None, &dump);
         let pairs: Vec<(Option<Temperature>, Option<Temperature>)> = candidates
             .iter()
-            .filter(|m| m.kind() == crate::MechanicKind::Boiler)
+            .filter(|m| m.kind() == metatorio_factorio_project::MechanicKind::Boiler)
             .map(|m| {
                 let row = m.components();
                 (*row.input.unwrap(), *row.output.unwrap())
@@ -2248,7 +2217,7 @@ mod tests {
         let candidates = enumerate_on(None, &dump);
         let temperatures: Vec<Option<Temperature>> = candidates
             .iter()
-            .filter(|m| m.kind() == crate::MechanicKind::Generator)
+            .filter(|m| m.kind() == metatorio_factorio_project::MechanicKind::Generator)
             .map(|m| *m.components().input.unwrap())
             .collect();
         assert_eq!(

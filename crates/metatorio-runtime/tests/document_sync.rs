@@ -1,6 +1,14 @@
 //! Replay each delta against its captured editor snapshot and check wire roles independently.
 use metatorio_core::Resource;
-use metatorio_runtime::{state::read::ReadSnapshot, *};
+use metatorio_factorio_project::state::read::ReadSnapshot;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, DocumentSync, DocumentUpdate, ExternalInputAction, ExternalInputId,
+    ExternalPrice, FactoryContextAction, FactoryId, LpSolver, MechanicAction, MechanicId,
+    MechanicListAction, ModuleAction, NewTarget, ProjectAction, ProjectId, RuntimeCommand,
+    RuntimeState, ScopeAction, SettingAction, TargetAction, TargetExpressionAction,
+    TargetExpressionId, TargetId, TargetTermId, TimeScale, settings, state,
+};
+use metatorio_runtime::*;
 use serde_json::{Value, json};
 
 fn document(projects: Value) -> AppDocument {
@@ -507,11 +515,7 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
 #[test]
 fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
     use metatorio_core::{DualVar, IdWithQuality, Location};
-    fn exercise<F: Clone + Into<metatorio_runtime::analysis::Resource>>(
-        scope: FactoryId,
-        item: F,
-        power: F,
-    ) {
+    fn exercise<F: Clone + Into<metatorio_core::Resource>>(scope: FactoryId, item: F, power: F) {
         let mut s = scalar_state();
         let rows = s.read_scope(ProjectId(1), scope).unwrap();
         let repaired = rows.target_id(2).unwrap();
@@ -909,11 +913,11 @@ fn a_detached_write_cannot_change_a_patch_base() {
 
 #[derive(Clone, PartialEq)]
 struct Note(u32);
-impl metatorio_runtime::state::SessionComponent for Note {}
+impl metatorio_factorio_project::state::SessionComponent for Note {}
 
 #[test]
 fn inspection_controls_only_travel_with_full_documents() {
-    use metatorio_runtime::settings::{
+    use metatorio_factorio_project::settings::{
         Definition, InspectionRegistry, SettingField, SettingImpact,
     };
 
@@ -1353,7 +1357,7 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         AppMessage::edit(
             ProjectId(1),
             FactoryId(2),
-            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                 budgets: budgets(),
                 expected: None,
             }),
@@ -1364,7 +1368,7 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         AppMessage::edit(
             ProjectId(1),
             FactoryId(3),
-            ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
+            ScopeAction::SetBudgets(metatorio_factorio_project::BudgetEdit {
                 budgets: budgets(),
                 expected: None,
             }),

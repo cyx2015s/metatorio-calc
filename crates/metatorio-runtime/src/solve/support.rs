@@ -3,11 +3,11 @@
 //! for unspent energy. Removing that row can change the feasible set.
 
 use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
-use crate::analysis::PlanColumn;
-use crate::document::ProductionEntry;
-use crate::flow::{FlowView, Resource};
-use crate::id::MechanicId;
+use metatorio_core::PlanColumn;
 use metatorio_core::dual_var::role as port;
+use metatorio_core::resource::{FlowView, Resource};
+use metatorio_factorio_project::document::ProductionEntry;
+use metatorio_factorio_project::id::MechanicId;
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, Sparse as Flow};
 

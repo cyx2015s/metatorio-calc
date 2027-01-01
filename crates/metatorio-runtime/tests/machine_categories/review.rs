@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_runtime::FactoryId;
+use metatorio_factorio_project::FactoryId;
 
 fn fixture(target: FactoryId) -> Runtime {
     let mut rt = runtime(recipe("preset", "plain"), true);
@@ -19,7 +19,7 @@ fn fixture(target: FactoryId) -> Runtime {
     .map(|(id, m, r)| ProductionEntry {
         id: MechanicId(id),
         enabled: id != 24,
-        mechanic: analysis::PlanColumn::placed(
+        mechanic: metatorio_core::PlanColumn::placed(
             serde_json::from_value(recipe(m, r)).unwrap(),
             site.clone(),
         ),

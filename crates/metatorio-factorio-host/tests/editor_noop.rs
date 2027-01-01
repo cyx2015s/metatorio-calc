@@ -1,12 +1,10 @@
 //! A third-party editor can dispatch several valid commands in one proposal.
 //! History belongs to the final native document, not to the intermediate writes.
 use ecs_app::App;
+use metatorio_factorio_project::settings::{SettingField, fields};
+use metatorio_factorio_project::{AppMessage, ScopeAction};
 use metatorio_games::{Capability, Editor, Games, Provider, Selected, Service};
-use metatorio_runtime::settings::{SettingField, fields};
-use metatorio_runtime::{
-    AppMessage, ScopeAction,
-    factorio::{self, Project, ScopeDraft},
-};
+use metatorio_runtime::factorio::{self, Project, ScopeDraft};
 use metatorio_workspace::{
     Companion, DocumentHost,
     GameDocumentEdit::{self, Apply, Redo, Undo},

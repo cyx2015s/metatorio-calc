@@ -2,8 +2,8 @@
 //! workspace ticket, including undo availability and save conflicts.
 use crate::session::{Dialog, Session};
 use egui::{Context, Ui};
+use metatorio_factorio_project::{AppMessage, ApplicationAction, HistoryAction, ProjectId};
 use metatorio_game_native::{Editor, History, Interaction};
-use metatorio_runtime::{AppMessage, ApplicationAction, HistoryAction, ProjectId};
 use metatorio_workspace::{DocumentHost, GameDocumentTicket, TabId};
 use std::{path::PathBuf, sync::Arc};
 

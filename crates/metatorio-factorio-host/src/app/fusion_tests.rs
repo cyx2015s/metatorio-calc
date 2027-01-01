@@ -32,16 +32,15 @@ async fn fusion_catalog_details_suggestions_and_quality_facts() {
             .unwrap()
             .into_suggestions()
             .iter()
-            .any(
-                |s| s.preset.kind == metatorio_runtime::MechanicKind::FusionGenerator.into()
-                    && s.preset
-                        .fields
-                        .contains(&metatorio_runtime::MechanicAction::Select(
-                            metatorio_runtime::SelectionEdit::Machine(
-                                metatorio_core::IdWithQuality::from("g")
-                            )
-                        ))
-            )
+            .any(|s| s.preset.kind
+                == metatorio_factorio_project::MechanicKind::FusionGenerator.into()
+                && s.preset
+                    .fields
+                    .contains(&metatorio_factorio_project::MechanicAction::Select(
+                        metatorio_factorio_project::SelectionEdit::Machine(
+                            metatorio_core::IdWithQuality::from("g")
+                        )
+                    )))
     );
     let reactor = prototype_detail(
         &state,
@@ -72,7 +71,7 @@ async fn fusion_catalog_details_suggestions_and_quality_facts() {
             .any(|s| s.key == "fusion-fuel-power" && (s.value - 160e6).abs() < 1e-5)
     );
     assert_eq!(
-        metatorio_runtime::state::mechanic_quality_level(
+        metatorio_factorio_project::state::mechanic_quality_level(
             &["normal".into(), "rare".into()],
             &LocalActivity::fusion_generator(metatorio_core::FusionGeneratorMechanic {
                 generator: IdWithQuality::new("g", "rare"),

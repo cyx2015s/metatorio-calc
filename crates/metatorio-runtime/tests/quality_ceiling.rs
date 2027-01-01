@@ -4,8 +4,15 @@ use metatorio_core::{
     Accessible, DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic, Resource,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::settings::{SettingField as _, fields};
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::settings::{SettingField as _, fields};
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, CleanupAction, DispatchResult, DocumentSync, DocumentUpdate,
+    ExternalInput, ExternalInputAction, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
+    HistoryAction, MechanicAction, MechanicId, MechanicListAction, Milestone, PlanningAction,
+    ProductionEntry, ProjectAction, ProjectDocument, ProjectId, ProjectSettings, RuntimeCommand,
+    RuntimeError, ScopeAction, SettingAction, TargetAction, TargetId, TimeScale, document,
+};
 use metatorio_runtime::*;
 use serde_json::json;
 
@@ -84,7 +91,7 @@ fn disabled_row(id: u64, quality: &str, orbit: bool) -> ProductionEntry {
     ProductionEntry {
         id: MechanicId(id),
         enabled: false,
-        mechanic: analysis::PlanColumn::placed(activity, orbit.then(Location::space)),
+        mechanic: metatorio_core::PlanColumn::placed(activity, orbit.then(Location::space)),
     }
 }
 

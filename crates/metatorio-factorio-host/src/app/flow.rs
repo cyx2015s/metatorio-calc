@@ -2,19 +2,20 @@
 //! never its expansion: two rows may require different interpolation ends.
 use super::{FactorioEditor, ensure_context_for_project_offlock, with_runtime};
 use metatorio_core::mechanic::{ComponentValues, MechanicComponents};
+use metatorio_core::resource::Resource;
 use metatorio_factorio_catalog::prototype::DeviceControls;
-use metatorio_runtime::editor::PreviewRows;
-pub use metatorio_runtime::editor::{MechanicColumn, MechanicPreview};
-#[cfg(test)]
-use metatorio_runtime::universe;
-use metatorio_runtime::{
-    AppMessage, Diagnostic, EditGuard, MechanicId, ProjectId, ProjectSnapshot, ScopeAction,
+use metatorio_factorio_project::editor::PreviewRows;
+pub use metatorio_factorio_project::editor::{MechanicColumn, MechanicPreview};
+use metatorio_factorio_project::{
+    AppMessage, Diagnostic, MechanicId, ProjectId, ScopeAction,
     editor::{ProcessSite, UnitExpansion},
-    flow::Resource,
-    solve::SettingsTask,
     state::read::{ReadRow, ReadScope},
 };
-use metatorio_runtime::{FactoryId, InputVersion, validate};
+use metatorio_factorio_project::{FactoryId, validate};
+use metatorio_runtime::InputVersion;
+#[cfg(test)]
+use metatorio_runtime::universe;
+use metatorio_runtime::{EditGuard, ProjectSnapshot, solve::SettingsTask};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -87,7 +88,7 @@ pub async fn natural_sources(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, serde::Serialize)]
 pub struct ProcessPreview {
-    pub site: metatorio_runtime::editor::ProcessSite,
+    pub site: metatorio_factorio_project::editor::ProcessSite,
     pub machine: Option<metatorio_core::IdWithQuality>,
     pub net: Vec<(Resource, f64)>,
     pub returns: Vec<(Resource, f64, f64)>,
@@ -132,7 +133,7 @@ pub async fn preview_local_edit(
     host: &Arc<FactorioEditor>,
     message: AppMessage,
     expected: EditGuard,
-) -> Result<metatorio_runtime::state::read::LocalEditPreview, Diagnostic> {
+) -> Result<metatorio_factorio_project::state::read::LocalEditPreview, Diagnostic> {
     ensure_context_for_project_offlock(host, expected.project)
         .await
         .map_err(|reason| Diagnostic::new("context-unavailable", reason))?;
@@ -173,7 +174,7 @@ pub async fn preview_local_edit(
 pub enum PickerTarget {
     Row(MechanicId),
     Template {
-        template: metatorio_runtime::NewMechanic,
+        template: metatorio_factorio_project::NewMechanic,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         location: Option<metatorio_core::Location>,
     },
@@ -346,7 +347,7 @@ pub(crate) async fn focus_row(
 pub(crate) async fn focus_template(
     state: &FactorioEditor,
     task: SettingsTask,
-    template: metatorio_runtime::NewMechanic,
+    template: metatorio_factorio_project::NewMechanic,
     location: Option<metatorio_core::Location>,
 ) -> Result<ProductionPreview, String> {
     preview_rows(state, task, move |scope, page, store| {
@@ -369,7 +370,7 @@ pub(crate) async fn focus_template(
 pub async fn preview_template(
     host: &Arc<FactorioEditor>,
     request: PreviewRequest,
-    template: metatorio_runtime::NewMechanic,
+    template: metatorio_factorio_project::NewMechanic,
     location: Option<metatorio_core::Location>,
 ) -> Result<ProductionPreview, String> {
     let task = request.pin_template(host).await?;

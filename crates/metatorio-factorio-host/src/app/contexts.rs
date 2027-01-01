@@ -373,7 +373,10 @@ pub(crate) fn context_list(state: &FactorioEditor) -> ContextList {
 ///
 /// 抽成纯函数是为了可单测：GUI 命令与消息层共用同一条守卫，避免 agent 走
 /// dispatch 时绕过「先解除关联」的限制。
-pub(crate) fn context_referenced(state: &metatorio_runtime::RuntimeState, id: &str) -> bool {
+pub(crate) fn context_referenced(
+    state: &metatorio_factorio_project::RuntimeState,
+    id: &str,
+) -> bool {
     state
         .project_bindings()
         .any(|(_, binding)| binding == Some(id))

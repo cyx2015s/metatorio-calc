@@ -1,5 +1,5 @@
 use super::*;
-use crate::{FactoryFrame, MechanicEntry, MechanicId, MechanicKind};
+use metatorio_factorio_project::{FactoryFrame, MechanicEntry, MechanicId, MechanicKind};
 
 #[test]
 fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {

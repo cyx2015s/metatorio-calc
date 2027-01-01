@@ -3,7 +3,8 @@
 //! conflict cannot turn a valid committed solution into a missing solution.
 use super::{CommandOutcome, FactorioEditor, FactoryId, ProjectId, STALE_PLAN, production};
 use crate::solve_jobs::SolveKey;
-use metatorio_runtime::{Diagnostic, EditGuard, ScopedSolution};
+use metatorio_factorio_project::Diagnostic;
+use metatorio_runtime::{EditGuard, ScopedSolution};
 use std::sync::Arc;
 use tokio::sync::watch;
 

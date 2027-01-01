@@ -8,10 +8,10 @@ use crate::{
 use egui::Context;
 use metatorio_activity_native::ProcessPanel;
 use metatorio_factorio_host::app::{self, FactorioEditor};
-use metatorio_runtime::{
-    AppMessage, Diagnostic, EditGuard, HistoryFocus, MachineReview, MechanicId, ProjectId, Runtime,
-    solve::WorkspaceId, state::read::ReadSnapshot,
+use metatorio_factorio_project::{
+    AppMessage, Diagnostic, HistoryFocus, MechanicId, ProjectId, state::read::ReadSnapshot,
 };
+use metatorio_runtime::{EditGuard, MachineReview, Runtime, solve::WorkspaceId};
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -561,7 +561,7 @@ impl Session {
 mod tests {
     use super::*;
     use crate::scenario;
-    use metatorio_runtime::{FactoryId, ProjectId, RuntimeState};
+    use metatorio_factorio_project::{FactoryId, ProjectId, RuntimeState};
 
     #[test]
     fn late_history_receipts_cannot_focus_the_same_id_in_a_new_workspace() {
@@ -587,7 +587,7 @@ mod tests {
                 Some(session.view.version),
                 AppMessage::History {
                     project: None,
-                    action: metatorio_runtime::HistoryAction::Undo,
+                    action: metatorio_factorio_project::HistoryAction::Undo,
                 },
             ))
             .unwrap();

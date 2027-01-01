@@ -4,15 +4,17 @@
 //! For a separate synthetic Lua model with explicit stocks see example/extensions/se-logistics.
 //! cargo run -p metatorio-runtime --example space_exploration -- <context directory> <output directory>
 
+use metatorio_core::Resource;
 use metatorio_core::{DualVar, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
     FactorySettings, FlowTarget, HistoryAction, ProjectDocument, ProjectId, ProjectSettings,
-    Runtime, SettingAction, SolveResult, SolveStatus, TargetId,
-    analysis::{AnalysisQuery, AnalysisResult, Indicator, PlanPoint, RecipeStatus, Resource},
-    settings::fields,
-    write_document_file,
+    SettingAction, TargetId, budget::Indicator, settings::fields, write_document_file,
+};
+use metatorio_runtime::{
+    Runtime, SolveResult, SolveStatus,
+    analysis::{AnalysisQuery, AnalysisResult, PlanPoint, RecipeStatus},
 };
 use serde_json::Value;
 use std::{env, fs, path::PathBuf};
@@ -487,7 +489,7 @@ fn verify_script_inputs(
     factory: FactoryId,
     output: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use metatorio_runtime::analysis::{Budget, LinearIndicator};
+    use metatorio_factorio_project::budget::{Budget, LinearIndicator};
     let metric = LinearIndicator::parse(include_str!(
         "../../../example/extensions/se-script-inputs.json"
     ))?;
@@ -495,15 +497,17 @@ fn verify_script_inputs(
     runtime.dispatch(AppMessage::edit(
         ProjectId(1),
         factory,
-        metatorio_runtime::ScopeAction::SetBudgets(metatorio_runtime::BudgetEdit {
-            expected: Some(vec![]),
-            budgets: vec![Budget {
-                metric: Indicator::Linear(Box::new(metric)),
-                min: None,
-                max: Some(0.),
-                penalty: Some(100.),
-            }],
-        }),
+        metatorio_factorio_project::ScopeAction::SetBudgets(
+            metatorio_factorio_project::BudgetEdit {
+                expected: Some(vec![]),
+                budgets: vec![Budget {
+                    metric: Indicator::Linear(Box::new(metric)),
+                    min: None,
+                    max: Some(0.),
+                    penalty: Some(100.),
+                }],
+            },
+        ),
     ))?;
     let report = runtime.factory_snapshot(ProjectId(1), factory)?.analyze(
         false,

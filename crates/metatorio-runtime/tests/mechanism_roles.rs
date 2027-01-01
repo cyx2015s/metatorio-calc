@@ -3,14 +3,17 @@ use metatorio_core::{
     IdWithQuality, Location,
     process::{orbital_drop, orbital_export},
 };
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::{
-    state::{
-        SessionComponent,
-        mechanism::{FuelSlot, InstalledModules, Machine},
-    },
-    *,
+use metatorio_factorio_project::MechanicAction;
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::state::{
+    SessionComponent,
+    mechanism::{FuelSlot, InstalledModules, Machine},
 };
+use metatorio_factorio_project::{
+    AppMessage, FactoryId, MechanicId, MechanicKind, ModuleAction, NewMechanic, ProjectAction,
+    ProjectId, RuntimeState, ScopeAction, TemperatureEdit,
+};
+use metatorio_runtime::*;
 use serde_json::json;
 
 const PROJECT: ProjectId = ProjectId(1);
@@ -663,7 +666,7 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
 
 #[test]
 fn replacing_a_machine_with_an_item_route_keeps_only_compatible_bindings() {
-    use metatorio_runtime::state::mechanism::Item;
+    use metatorio_factorio_project::state::mechanism::Item;
     let mut runtime = freight();
     let scope = UNIVERSE;
     let edit = |new: NewMechanic| AppMessage::edit(PROJECT, scope, new.replace(ROW));

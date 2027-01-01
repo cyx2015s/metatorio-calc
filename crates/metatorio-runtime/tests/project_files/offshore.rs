@@ -1,7 +1,7 @@
 //! Exercise the two checked project loaders, including the second pass over
 //! fields that the internally tagged record decoder may have buffered.
 use super::{Runtime, fs, sample, write_document_file};
-use metatorio_runtime::{ProjectImport, RuntimeError};
+use metatorio_factorio_project::{ProjectImport, RuntimeError};
 use serde_json::{Value, json};
 
 fn project(ordinary: Value, located: Value) -> Value {

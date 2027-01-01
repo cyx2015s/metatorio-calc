@@ -4,7 +4,8 @@ use super::{
     Arc, CallToolResult, Claimed, FactorioEditor, McpError, RequestClaim, RequestKind,
     RequestSource, claim_request_id, with_runtime,
 };
-use metatorio_runtime::{Diagnostic, Runtime, solve::WorkspaceId};
+use metatorio_factorio_project::Diagnostic;
+use metatorio_runtime::{Runtime, solve::WorkspaceId};
 use serde_json::{Value, json};
 
 pub(super) enum Admission {

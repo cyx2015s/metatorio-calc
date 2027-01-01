@@ -4,7 +4,14 @@
 mod edit_project;
 use edit_project::P;
 use metatorio_core::{BoilerMechanic, LocalActivity};
-use metatorio_runtime::state::read::ReadScope;
+use metatorio_factorio_project::state::read::ReadScope;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ApplicationAction, ExternalInput, ExternalInputAction,
+    ExternalInputId, FactoryDocument, FactoryId, FlowTarget, HistoryAction, MechanicAction,
+    MechanicId, MechanicListAction, ProductionEntry, ProjectAction, ProjectDocument, ProjectId,
+    ScopeAction, SettingAction, TargetAction, TargetExpression, TargetExpressionAction,
+    TargetExpressionId, TargetId, TargetTerm, TargetTermId, TemperatureEdit, TimeScale, settings,
+};
 use metatorio_runtime::*;
 use serde_json::json;
 
@@ -532,7 +539,7 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
 
 #[test]
 fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_results() {
-    use metatorio_runtime::settings::fields::PreserveExistingMechanics;
+    use metatorio_factorio_project::settings::fields::PreserveExistingMechanics;
     let mut r = fixture();
     r.install_context(
         "A".into(),

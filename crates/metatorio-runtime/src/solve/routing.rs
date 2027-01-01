@@ -3,7 +3,7 @@
 //! directed matching: exchanging through a public balance would lose identity.
 //! Nothing in this file changes the production LP or teaches it about a game.
 use super::{ExpandedVarId, RuntimeError, combustion, rockets};
-use crate::flow::{FlowView, Resource};
+use metatorio_core::resource::{FlowView, Resource};
 use metatorio_core::{DualVar, PrototypeWorld, dimensions::Balances};
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::{BalanceModel, ProductionSolution, TargetSpec};
@@ -113,7 +113,7 @@ impl Routing {
     ) -> Result<
         (
             ProductionSolution<Resource, ExpandedVarId>,
-            Vec<crate::analysis::BudgetUsage>,
+            Vec<metatorio_factorio_project::budget::BudgetUsage>,
         ),
         RuntimeError,
     > {

@@ -3,11 +3,14 @@
 use ecs_app::{App, order::Node};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeStore};
 use metatorio_factorio_catalog::{CatalogPass, CatalogPasses};
+use metatorio_factorio_project::{
+    AppDocument, FactoryId, ProjectId,
+    settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
+};
 use metatorio_games::{Capability, Game, Games, Preference, Provider, Service};
 use metatorio_runtime::{
-    AppDocument, FactoryId, ProjectId, Runtime,
+    Runtime,
     factorio::{self, ProjectLoader},
-    settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
 };
 use serde_json::json;
 use std::sync::Arc;

@@ -42,8 +42,8 @@ fn penalties_require_netting_even_for_one_overlapping_quality() {
     assert!(!separate_item_flows(&inputs, &outputs));
 }
 
-use crate::document::{AutoBeaconPlan, OrbitalTransportCosts};
 use metatorio_core::{AccessibilityOptions, GameState, compute_accessibility, expand::expand};
+use metatorio_factorio_project::document::{AutoBeaconPlan, OrbitalTransportCosts};
 use serde_json::json;
 
 fn fixture() -> (PrototypeStore, GameState, EnumerateOptions, Accessibility) {

@@ -5,7 +5,7 @@ use super::*;
 #[derive(Debug, Clone, Serialize)]
 pub struct FactorioSync {
     #[serde(flatten)]
-    pub snapshot: metatorio_runtime::DocumentSync,
+    pub snapshot: metatorio_factorio_project::DocumentSync,
     /// Read with project bindings, not from the independent context list.
     pub active_context: Option<String>,
     pub catalog_stamps: Vec<(String, CatalogStamp)>,

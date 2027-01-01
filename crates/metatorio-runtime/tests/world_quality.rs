@@ -2,6 +2,7 @@
 //! with independent quality chains to expose lower or formerly unknown names.
 #[path = "support/route.rs"]
 mod route;
+use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{
     BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Location, ModuleConfig, ProcessKey,
@@ -9,8 +10,14 @@ use metatorio_core::{
     process::{orbital_drop, orbital_export},
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::SelectionEdit;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_factorio_project::SelectionEdit;
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, ExpressionTerm, ExternalInput, ExternalInputAction, ExternalInputId,
+    ExternalPrice, FactoryDocument, FactoryId, FlowTarget, MechanicAction, MechanicId,
+    ProductionEntry, ProjectDocument, ProjectId, RuntimeState, ScopeAction, TargetAction,
+    TargetExpression, TargetExpressionAction, TargetExpressionId, TargetId, TargetTerm,
+    TargetTermId,
+};
 use metatorio_runtime::*;
 use serde_json::json;
 
@@ -197,7 +204,7 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
 
 #[test]
 fn orbital_items_and_locations_are_independent_world_components() {
-    use metatorio_runtime::state::mechanism::{self, Item};
+    use metatorio_factorio_project::state::mechanism::{self, Item};
     let mut u = FactoryDocument::default();
     u.mechanics.push(transport(5, orbital_export(), "rare"));
     u.mechanics.push(transport(6, orbital_drop(), "normal"));

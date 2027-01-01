@@ -17,13 +17,13 @@ use std::sync::Arc;
 use metatorio_core::{BeaconConfig, DualVar, IdWithQuality, ModuleConfig, dual_var::role as port};
 use metatorio_data::FluidComponent;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_runtime::document::AutoBeaconPlan;
-use metatorio_runtime::message::{
+use metatorio_factorio_project::document::AutoBeaconPlan;
+use metatorio_factorio_project::message::{
     AppMessage, ExternalInputAction, ExternalPrice, FactoryContextAction, NewTarget,
     PlanningAction, ScopeAction, SettingAction, TargetAction,
 };
-use metatorio_runtime::settings::fields;
-use metatorio_runtime::{FactoryId, ProjectId};
+use metatorio_factorio_project::settings::fields;
+use metatorio_factorio_project::{FactoryId, ProjectId};
 use planning::PlanningRead;
 use planning::solutions;
 use queries::{

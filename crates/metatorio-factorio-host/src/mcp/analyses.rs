@@ -43,8 +43,8 @@ pub(super) struct FrontierInspection {
 #[serde(deny_unknown_fields)]
 pub(super) struct Exchange {
     run_id: String,
-    project: metatorio_runtime::ProjectId,
-    factory: metatorio_runtime::FactoryId,
+    project: metatorio_factorio_project::ProjectId,
+    factory: metatorio_factorio_project::FactoryId,
     /// 原生模型与单向交换端口。推荐把预览的 revision 放到 expected_revision。
     input: crate::app::exchange::Input,
     /// 在其他工具中读取的工程编辑版本，传入后会在试算前核对。

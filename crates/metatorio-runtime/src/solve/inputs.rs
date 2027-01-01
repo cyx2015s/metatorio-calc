@@ -1,100 +1,28 @@
 //! Project activity and target rows into their actual solver representation.
-use crate::state::read::ReadRow;
-use crate::{
-    ExternalInput, FlowTarget, MechanicEntry, MechanicId, RuntimeError, TargetExpression,
-    TargetTerm,
-};
-use crate::{FactoryFrame, analysis::PlanColumn};
 use metatorio_core::Resource;
+use metatorio_factorio_project::{FactoryFrame, FlowTarget, RuntimeError, TargetExpression};
 use metatorio_production::IndexKey;
 use metatorio_production::{BalanceModel, TargetSpec};
 use metatorio_solver::{LpSolver, Sparse as Flow};
 use std::collections::HashMap;
-
-// File import repairs duplicate IDs, but a caller can supply a table directly.
-// The LP and reports address only enabled rows. A draft must never replace
-// a real column's cost, location or budget coefficients in this index.
-pub(crate) fn enabled_by_id<M>(
-    rows: &[MechanicEntry<M>],
-) -> Result<HashMap<MechanicId, &M>, RuntimeError> {
-    let mut index = HashMap::with_capacity(rows.len());
-    for row in rows {
-        let (id, enabled, row) = (row.id, row.enabled, &row.mechanic);
-        if enabled && index.insert(id, row).is_some() {
-            return Err(RuntimeError::InvalidValue(format!(
-                "启用的机制编号 #{} 重复，无法唯一对应求解用量和预算，请为这些机制分配不同编号",
-                id.0
-            )));
-        }
-    }
-    Ok(index)
+/// Compile the shared order side once, before adding physical columns.
+/// Direct RHS slots precede expression slots in both edit caches.
+pub(crate) fn balances<R: IndexKey>(
+    frame: &FactoryFrame,
+    solver: LpSolver,
+    sources: Flow<Resource>,
+) -> Result<BalanceModel<Resource, R>, RuntimeError> {
+    let mut model = BalanceModel::from_targets(targets(&frame.targets));
+    append_expressions(&mut model.target, &frame.target_expressions)?;
+    model.sources = sources;
+    model.strict_source = frame.strict_source;
+    model.strict_sink = frame.strict_sink;
+    model.solver = solver;
+    Ok(model)
 }
-
-/// Borrow the exact same balance support from a World table or a detached
-/// solve frame. A zero direct order is an equality. A zero coefficient is
-/// editable but cannot introduce a location, quality or conversion grade.
-pub(crate) fn balance_keys<'a, F: 'a>(
-    inputs: impl Iterator<Item = &'a ExternalInput<F>>,
-    orders: impl Iterator<Item = &'a FlowTarget<F>>,
-    terms: impl Iterator<Item = &'a TargetTerm<F>>,
-) -> impl Iterator<Item = &'a F> {
-    inputs
-        .map(|p| &p.flow)
-        .chain(orders.map(|t| &t.flow))
-        .chain(terms.filter_map(TargetTerm::active_flow))
-}
-
-impl FactoryFrame {
-    /// Borrow the same row view as the live World. No projection back to
-    /// document or reconstruction of component values during planning.
-    pub(crate) fn enabled_rows(&self) -> impl Iterator<Item = ReadRow<'_>> {
-        self.mechanics
-            .iter()
-            .filter(|entry| entry.enabled)
-            .map(ReadRow::from)
-    }
-
-    pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &Resource> {
-        balance_keys(
-            self.external_inputs.iter(),
-            self.targets.iter(),
-            self.target_expressions.iter().flat_map(|e| &e.terms),
-        )
-    }
-
-    /// Direct orders in the exact coordinates used by a solve. Multiple
-    /// orders may cancel, but a net zero remains an explicit equality.
-    pub fn direct_targets(&self) -> Flow<Resource> {
-        targets(&self.targets)
-    }
-
-    /// Compile the shared order side once, before adding physical columns.
-    /// Direct RHS slots precede expression slots in both edit caches.
-    pub(crate) fn balances<R: IndexKey>(
-        &self,
-        solver: LpSolver,
-        direct: Flow<Resource>,
-        sources: Flow<Resource>,
-    ) -> Result<BalanceModel<Resource, R>, RuntimeError> {
-        let mut model = BalanceModel::from_targets(direct);
-        append_expressions(&mut model.target, &self.target_expressions)?;
-        model.sources = sources;
-        model.strict_source = self.strict_source;
-        model.strict_sink = self.strict_sink;
-        model.solver = solver;
-        Ok(model)
-    }
-
-    /// Materialize only enabled physical rows. Multiple active bindings
-    /// of one identifier would make load and budget attribution ambiguous.
-    pub fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &PlanColumn>, RuntimeError> {
-        enabled_by_id(&self.mechanics)
-    }
-}
-
 /// Direct orders are additive. Preserve the first occurrence of each LP row
 /// (including a zero total), but never let a visual move change its amount.
-fn targets<F: IndexKey>(rows: &[FlowTarget<F>]) -> Flow<F> {
+pub(crate) fn targets<F: IndexKey>(rows: &[FlowTarget<F>]) -> Flow<F> {
     merged_targets(rows).0
 }
 
@@ -247,7 +175,7 @@ mod tests {
 
     #[test]
     fn expression_support_is_exact_and_duplicates_are_checked_before_sparsifying() {
-        let term = |flow: &'static str, coefficient| crate::TargetTerm {
+        let term = |flow: &'static str, coefficient| metatorio_factorio_project::TargetTerm {
             flow,
             coefficient,
             ..Default::default()

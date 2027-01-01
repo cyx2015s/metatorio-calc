@@ -2,12 +2,12 @@
 //! The host knows which physical rows are disabled at a site. The third-party
 //! ranker sees only eligible machines and cannot recover a discarded family.
 use super::*;
+use metatorio_core::PlanColumn;
 use metatorio_core::RecipeMechanic;
 use metatorio_core::Resource;
-use metatorio_runtime::ExternalInput;
-use metatorio_runtime::FactoryDocument;
-use metatorio_runtime::ProductionEntry;
-use metatorio_runtime::analysis::PlanColumn;
+use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_project::FactoryDocument;
+use metatorio_factorio_project::ProductionEntry;
 use metatorio_runtime::solve::PlanMethod;
 
 fn ranked(blocked: &str, pinned: bool, modules: bool) -> Runtime {

@@ -2,7 +2,7 @@
 //! round-trip through f64, so generic values are submitted as their JSON text.
 use super::{Scope, View};
 use egui::Ui;
-use metatorio_runtime::{
+use metatorio_factorio_project::{
     AppMessage, message::InspectionAction as Action, settings::InspectionEditor,
     state::read::ReadSettings,
 };
