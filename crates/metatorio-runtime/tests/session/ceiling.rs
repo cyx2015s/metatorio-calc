@@ -1,11 +1,12 @@
 //! The LP must not change after writing a high quality plan, or after
 //! an unrelated toggle happens to reconcile the same configuration.
-use metatorio_core::{
-    Accessible, DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic, Resource,
-};
+#[cfg(feature = "highs")]
+use metatorio_core::Resource;
+use metatorio_core::{Accessible, DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
+#[cfg(feature = "highs")]
 use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
@@ -13,11 +14,12 @@ use metatorio_factorio_model::{
 };
 use metatorio_factorio_project::settings::{SettingField as _, fields};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, CleanupAction, DispatchResult, DocumentSync, DocumentUpdate,
-    ExternalInputAction, FactoryDocument, HistoryAction, MechanicListAction, Milestone,
-    PlanningAction, ProjectAction, ProjectDocument, ProjectSettings, RuntimeCommand, ScopeAction,
-    SettingAction, TargetAction,
+    AppDocument, AppMessage, DispatchResult, DocumentSync, DocumentUpdate, FactoryDocument,
+    HistoryAction, MechanicListAction, Milestone, ProjectAction, ProjectDocument, ProjectSettings,
+    RuntimeCommand, ScopeAction, SettingAction, TargetAction,
 };
+#[cfg(feature = "highs")]
+use metatorio_factorio_project::{CleanupAction, ExternalInputAction, PlanningAction};
 use metatorio_runtime::*;
 use serde_json::json;
 

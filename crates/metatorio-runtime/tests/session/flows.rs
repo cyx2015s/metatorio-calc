@@ -1,9 +1,9 @@
 use super::*;
 use metatorio_core::{DualVar, Resource};
 use metatorio_factorio_model::{ExternalInputId, TargetExpressionId, TargetTermId};
-use metatorio_factorio_project::{
-    ExternalInputAction as Price, TargetAction, TargetExpressionAction as Formula,
-};
+#[cfg(feature = "highs")]
+use metatorio_factorio_project::TargetAction;
+use metatorio_factorio_project::{ExternalInputAction as Price, TargetExpressionAction as Formula};
 
 fn price(action: Price) -> AppMessage {
     AppMessage::edit(P, F, ScopeAction::ExternalInput(action))

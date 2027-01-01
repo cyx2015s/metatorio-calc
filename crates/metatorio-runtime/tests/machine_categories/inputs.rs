@@ -401,7 +401,7 @@ fn uranium_requires_a_drill_with_an_acid_inlet() {
         json!({"type":"mining","resource":"uranium-ore","machine":IdWithQuality::from(burner)});
     let mut doc = document(row, true);
     let uranium = DualVar::item("uranium-ore".into());
-    let (factory, universe) = crate::planner::paired(&mut doc.projects[0]);
+    let (factory, universe) = crate::order::tables(&mut doc.projects[0]);
     factory.targets[0].flow = uranium.clone().into();
     universe.targets[0].flow.flow = uranium.clone();
     doc.projects[0].planning.machine_preferences =

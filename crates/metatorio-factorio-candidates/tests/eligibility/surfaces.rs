@@ -6,8 +6,7 @@ use metatorio_factorio_candidates::{EnumerateOptions, enumerate_all};
 use metatorio_factorio_model::AutoBeaconPlan;
 use serde_json::{Value, json};
 
-#[path = "../../../../tests/support/factorio.rs"]
-mod factorio;
+use super::factorio;
 fn fixture() -> Value {
     let mut dump = json!({
         "item": {

@@ -612,7 +612,7 @@ fn duplicate_rows(enabled: bool, maximum: f64) -> Runtime {
     let mut rt = fixture();
     let mut doc = rt.state().read_snapshot().export_document();
     let p = &mut doc.projects[0];
-    let (f, u) = crate::planner::paired(p);
+    let (f, u) = crate::order::tables(p);
     for i in 0..2 {
         f.mechanics[i].id = MechanicId(0);
         u.mechanics[i].id = MechanicId(0);
@@ -750,7 +750,7 @@ fn repaired_aliases_have_the_same_solver_and_price_owners_on_both_entry_paths() 
     close(enabled.report.budgets[0].value, 0.); // only lean is active
     // Feed the same ambiguous input to the file importer, not a clean export.
     let mut raw = before.export_document();
-    let (factory, universe) = crate::planner::paired(&mut raw.projects[0]);
+    let (factory, universe) = crate::order::tables(&mut raw.projects[0]);
     factory.mechanics[1].id = MechanicId(0);
     universe.mechanics[1].id = MechanicId(0);
     rt.replace_workspace(RuntimeState::default()).unwrap();
