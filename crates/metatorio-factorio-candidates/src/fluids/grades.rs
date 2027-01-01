@@ -111,7 +111,6 @@ impl RemoteGrades {
         &mut self,
         store: &PrototypeStore,
         options: &EnumerateOptions,
-        accessibility: &Accessibility,
         source: equipment::Source<'_>,
     ) -> Result<(), String> {
         let here = source.inputs.placement.as_ref();
@@ -125,14 +124,8 @@ impl RemoteGrades {
                 }
             }
         }
-        let (env, access) = point_environment(
-            store,
-            options,
-            Some(accessibility),
-            source.providers,
-            &source.inputs,
-        );
-        visit_processes(store, options, &env, &access, |point| {
+        let env = point_environment(store, options, source.providers, &source.inputs);
+        visit_processes(store, options, &env, |point| {
             self.observe(point.mode, here);
             Ok(())
         })

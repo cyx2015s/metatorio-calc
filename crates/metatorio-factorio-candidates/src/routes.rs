@@ -78,7 +78,6 @@ impl RouteIndex {
         let store = inputs.store;
         let effective = inputs.settings;
         let doc = inputs.frame();
-        let access = inputs.access;
         let mut hosts: AIndexMap<_, _> = sites
             .iter()
             .flatten()
@@ -113,7 +112,6 @@ impl RouteIndex {
                 }
                 crate::OperatingPoint { key, mode }.enabled(
                     store,
-                    Some(access),
                     &qualities,
                     options,
                     machines,

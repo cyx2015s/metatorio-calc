@@ -184,7 +184,6 @@ impl<'a> FactoryInputs<'a> {
         let effective = self.settings;
         let game = &self.game;
         EnumerateOptions {
-            heat_temperatures: Vec::new(),
             ignore_surface_conditions: effective.planning.ignore_surface_conditions,
             alternative_count: effective.planning.alternative_count,
             machine_preferences: effective.planning.machine_preferences.clone(),
@@ -347,7 +346,7 @@ impl CandidateSites<'_> {
                 metatorio_factorio_project::check_solve_cancelled()?;
                 let (_, options, source) = self.at(site.as_ref());
                 remote
-                    .collect(store, options, access, source)
+                    .collect(store, options, source)
                     .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?;
             }
             self.remote = remote;
@@ -457,7 +456,6 @@ impl FactoryInputs<'_> {
         let store = self.store;
         let effective = self.settings;
         let universe_doc = self.frame();
-        let accessibility = self.access;
         let recipes_only = enumeration.recipes_only();
         use metatorio_factorio_project::document::ProductionEntry;
         metatorio_factorio_project::validate::frame_profile(
@@ -485,7 +483,6 @@ impl FactoryInputs<'_> {
                 store,
                 &context,
                 options,
-                Some(accessibility),
                 enumeration,
                 local,
                 location.as_ref(),

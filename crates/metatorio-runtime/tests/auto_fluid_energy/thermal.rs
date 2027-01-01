@@ -28,11 +28,10 @@ fn recipe_quotes_keep_the_same_boiler_grades_as_full_candidates() {
         planet: Some("nauvis".into()),
         surface: None,
         ignore_surface_conditions: false,
-        heat_temperatures: vec![],
         accessibility: None,
     };
     for quote in [false, true] {
-        let all = enumerate_with_coverage(&store, &ctx, &options, None, quote);
+        let all = enumerate_with_coverage(&store, &ctx, &options, quote);
         let points: Vec<_> = all
             .mechanics
             .iter()

@@ -153,7 +153,6 @@ impl<'a> Parameters<'a> {
         let store = self.inputs.store;
         let project = self.inputs.settings;
         let frame = self.inputs.frame();
-        let progress = self.inputs.access;
         let game = self.inputs.environment(host);
         let ctx = Context::new(store, &game);
         let mut local = LocalInputs::at(
@@ -176,8 +175,7 @@ impl<'a> Parameters<'a> {
                 }
             }
         }
-        let (mut environment, access) =
-            point_environment(store, options, Some(progress), providers, &local);
+        let mut environment = point_environment(store, options, providers, &local);
         let mut machines = HashMap::new();
         for installation in host
             .and_then(|s| self.connected.remove(s))
@@ -186,10 +184,9 @@ impl<'a> Parameters<'a> {
         {
             metatorio_tasks::check_cancelled()?;
             let point = installation.point;
-            if access.processes.allows(point.key)
+            if environment.processes.allows(point.key)
                 && point.enabled(
                     store,
-                    Some(progress),
                     &environment.automatic_qualities,
                     options,
                     &mut machines,
@@ -199,7 +196,7 @@ impl<'a> Parameters<'a> {
                 self.register(installation, &mut local, remote)?;
             }
         }
-        visit_host(store, options, &environment, &access, |point| {
+        visit_host(store, options, &environment, |point| {
             let mode = point.mode;
             if mode.inlet().is_some() {
                 return self.register(
@@ -235,18 +232,11 @@ impl<'a> Parameters<'a> {
             // recipe productivity and the site's actual equipment filters.
             let mut enumeration = Enumeration::for_solve();
             let mut devices = Vec::new();
-            enumerate_tiles(
-                store,
-                &ctx,
-                options,
-                &mut environment,
-                &access,
-                &mut devices,
-            )?;
+            enumerate_tiles(store, &ctx, options, &mut environment, &mut devices)?;
             local.observe_retained(&ctx)?;
             local.observe_materials(&ctx, &devices)?;
             enumerate_energy(store, &ctx, options, &environment, &local, &mut devices);
-            let fuels = fluids::FuelSites::collect(store, options, Some(progress), &environment);
+            let fuels = fluids::FuelSites::collect(store, options, &environment);
             fuels.bind(
                 &ctx,
                 options,
@@ -255,14 +245,9 @@ impl<'a> Parameters<'a> {
                 &mut local,
                 &mut enumeration,
             )?;
-            families::visit_families(
-                store,
-                &ctx,
-                options,
-                &environment,
-                Some(progress),
-                |family| enumeration.probe_grades(&ctx, &family, &mut local),
-            )?;
+            families::visit_families(store, &ctx, options, &environment, |family| {
+                enumeration.probe_grades(&ctx, &family, &mut local)
+            })?;
             for (name, t) in local.process_grades() {
                 self.offer(&Resource {
                     location: host.cloned(),

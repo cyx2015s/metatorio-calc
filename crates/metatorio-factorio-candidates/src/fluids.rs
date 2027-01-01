@@ -384,14 +384,12 @@ impl FuelCatalog {
 /// measurements. Sensible-heat inlets additionally need the local outlets.
 pub(super) struct FuelSites<'a> {
     all: Vec<(&'a str, &'a FluidEnergySource)>,
-    access: Option<&'a Accessibility>,
 }
 
 impl<'a> FuelSites<'a> {
     pub(super) fn collect(
         store: &'a PrototypeStore,
         options: &EnumerateOptions,
-        access: Option<&'a Accessibility>,
         environment: &SurfaceEnvironment,
     ) -> Self {
         let all = store
@@ -402,7 +400,7 @@ impl<'a> FuelSites<'a> {
                     .then_some((r.identity().name.as_str(), source))
             })
             .collect();
-        Self { all, access }
+        Self { all }
     }
 
     pub(super) fn thermal(&self) -> bool {
@@ -462,7 +460,7 @@ impl<'a> FuelSites<'a> {
             }
             // Family probes use the same positive, enabled witnesses as
             // pricing. The number of possible temperature grades is finite.
-            families::visit_families(store, ctx, options, environment, self.access, |family| {
+            families::visit_families(store, ctx, options, environment, |family| {
                 enumeration.probe_grades(ctx, &family, inputs)
             })?;
             metatorio_tasks::check_cancelled()?;

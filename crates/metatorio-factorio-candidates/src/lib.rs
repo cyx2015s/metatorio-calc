@@ -76,10 +76,8 @@ pub struct EnumerateOptions {
     pub surface: Option<String>,
     /// 仅放宽候选枚举。保留所在星球、轨道和实际供需边界。
     pub ignore_surface_conditions: bool,
-    /// Extra grades for standalone callers. A document supplies its own local balances.
-    pub heat_temperatures: Vec<f64>,
-    /// 项目可达性（机器候选按此过滤：不可达机器不枚举）。
-    /// `None` = 不做机器可达性过滤（测试/无项目可达性时）。
+    /// A single progression view gates equipment, ingredients, qualities,
+    /// technology and scripted modes. A standalone physical census may omit it.
     pub accessibility: Option<metatorio_core::Accessibility>,
 }
 
@@ -204,14 +202,13 @@ pub fn enumerate_all(
     ctx: &Context,
     options: &EnumerateOptions,
 ) -> Vec<LocalActivity> {
-    enumerate_with_coverage(store, ctx, options, None, false).mechanics
+    enumerate_with_coverage(store, ctx, options, false).mechanics
 }
 
 pub fn enumerate_with_coverage(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
-    accessibility: Option<&Accessibility>,
     recipes_only: bool,
 ) -> CandidateSet {
     // The public enumeration entry can receive a default GameState or a
@@ -231,7 +228,6 @@ pub fn enumerate_with_coverage(
         store,
         ctx,
         options,
-        accessibility,
         &mut Enumeration::physical_rows(recipes_only),
         Default::default(),
         None,
@@ -243,25 +239,17 @@ pub(crate) fn enumerate_with_inputs(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
-    accessibility: Option<&Accessibility>,
     enumeration: &mut Enumeration,
     source: equipment::Source<'_>,
     location: Option<&metatorio_core::Location>,
 ) -> Result<CandidateSet, String> {
     let recipes_only = enumeration.recipes_only();
-    let (environment, fixed, mut local, mut pool) = prepare_candidates(
-        store,
-        ctx,
-        options,
-        accessibility,
-        enumeration,
-        source,
-        |_| Ok(false),
-    )?;
+    let (environment, fixed, mut local, mut pool) =
+        prepare_candidates(store, ctx, options, enumeration, source, |_| Ok(false))?;
     let mut set = CandidateSet::default();
     enumeration.exclude_recipes(local.disabled(), location);
     set.coverage.skipped_locked_recipes =
-        families::visit_families(store, ctx, options, &environment, accessibility, |family| {
+        families::visit_families(store, ctx, options, &environment, |family| {
             if !recipes_only || matches!(family.operation, families::Operation::Recipe { .. }) {
                 family.record_machines(&mut set.coverage);
                 if let Enumeration::Index(index) = enumeration {
@@ -303,7 +291,6 @@ pub fn prepare_candidates<'a, 's: 'a>(
     store: &'s PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
-    accessibility: Option<&Accessibility>,
     enumeration: &mut Enumeration,
     source: equipment::Source<'a>,
     mut defer: impl FnMut(OperatingPoint<'s>) -> Result<bool, String>,
@@ -313,12 +300,11 @@ pub fn prepare_candidates<'a, 's: 'a>(
         mut inputs,
         selections,
     } = source;
-    let (mut environment, access) =
-        point_environment(store, options, accessibility, providers, &inputs);
+    let mut environment = point_environment(store, options, providers, &inputs);
     if environment.logistics_only() {
         let mut fixed = vec![];
         if !enumeration.recipes_only() {
-            visit_processes(store, options, &environment, &access, |point| {
+            visit_processes(store, options, &environment, |point| {
                 if !defer(point)? {
                     fixed.push(point.materialize());
                 }
@@ -331,7 +317,7 @@ pub fn prepare_candidates<'a, 's: 'a>(
     // A pinned user outlet may have no corresponding prototype temperature.
     // It must be visible before building the fixed columns or quoting recipes.
     inputs.observe_retained(ctx)?;
-    let fuels = fluids::FuelSites::collect(store, options, accessibility, &environment);
+    let fuels = fluids::FuelSites::collect(store, options, &environment);
     let mut fixed = Vec::new();
     let quote = enumeration.recipes_only();
     // A quote returns no fixed columns, but a thermal recipe needs the
@@ -357,7 +343,7 @@ pub fn prepare_candidates<'a, 's: 'a>(
         );
         environment.fixed_aliases = batches.map_or(0, |b| b.aliases);
         let energy_position = fixed.len();
-        visit_processes(store, options, &environment, &access, |point| {
+        visit_processes(store, options, &environment, |point| {
             if quote {
                 // Recipe quotes need the operating point's fluid temperatures,
                 // but never place this device in a candidate model.
@@ -367,8 +353,7 @@ pub fn prepare_candidates<'a, 's: 'a>(
             }
             Ok(())
         })?;
-        let disposals =
-            enumerate_tiles(store, ctx, options, &mut environment, &access, &mut fixed)?;
+        let disposals = enumerate_tiles(store, ctx, options, &mut environment, &mut fixed)?;
         inputs.observe_materials(ctx, &fixed)?;
         // These instances have already contributed their bound grades at
         // every endpoint. Keep their full parameter identity in both plans.
@@ -412,27 +397,16 @@ pub fn prepare_candidates<'a, 's: 'a>(
     Ok((environment, fixed, inputs, selections))
 }
 
-fn point_environment<'a: 'q, 'q>(
+fn point_environment<'a>(
     store: &'a PrototypeStore,
-    options: &'q EnumerateOptions,
-    accessibility: Option<&'q Accessibility>,
+    options: &EnumerateOptions,
     providers: equipment::Providers<'a>,
     inputs: &fluids::LocalInputs<'a>,
-) -> (SurfaceEnvironment<'a>, ProcessAccess<'q>) {
-    let processes = providers.processes.clone();
+) -> SurfaceEnvironment<'a> {
     let mut environment = SurfaceEnvironment::new(store, options, providers);
     environment.exclusions = inputs.exclusions.clone();
     environment.placement = inputs.placement.clone();
-    let access = ProcessAccess {
-        processes,
-        progression: accessibility.or(options.accessibility.as_ref()),
-    };
-    (environment, access)
-}
-
-struct ProcessAccess<'a> {
-    processes: process_filters::Selection<'a>,
-    progression: Option<&'a Accessibility>,
+    environment
 }
 
 /// A catalog-bound pair. Preserve both references until a physical row
@@ -449,13 +423,15 @@ impl<'a> OperatingPoint<'a> {
     pub(crate) fn enabled<'b>(
         self,
         store: &PrototypeStore,
-        access: Option<&Accessibility>,
         qualities: &[String],
         options: &EnumerateOptions,
         installed: &mut std::collections::HashMap<(&'a str, Option<&'a str>), bool>,
         site: impl FnOnce() -> &'b metatorio_core::planet::BuildSite<'b>,
     ) -> bool {
-        if !access.is_none_or(|progress| self.mode.discovered(store, progress))
+        if !options
+            .accessibility
+            .as_ref()
+            .is_none_or(|progress| self.mode.discovered(store, progress))
             || !self
                 .mode
                 .grades()
@@ -484,10 +460,9 @@ fn visit_processes<'s>(
     store: &'s PrototypeStore,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
-    access: &ProcessAccess<'_>,
     mut visit: impl FnMut(OperatingPoint<'s>) -> Result<(), String>,
 ) -> Result<(), String> {
-    visit_host(store, options, environment, access, |point| {
+    visit_host(store, options, environment, |point| {
         if point.mode.inlet().is_none() {
             visit(point)?;
         }
@@ -499,13 +474,12 @@ fn visit_host<'s>(
     store: &'s PrototypeStore,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
-    access: &ProcessAccess<'_>,
     mut visit: impl FnMut(OperatingPoint<'s>) -> Result<(), String>,
 ) -> Result<(), String> {
     // Only placement and the entity unlock are constant across modes of
     // the same device on the same tile. Borrow the keys for this site only.
     let mut available = std::collections::HashMap::new();
-    for (key, mode) in access
+    for (key, mode) in environment
         .processes
         .modes(store, environment.placement.as_ref())?
     {
@@ -516,7 +490,6 @@ fn visit_host<'s>(
             && (mode.inlet().is_some() || !environment.exclusions.blocks_process(key))
             && point.enabled(
                 store,
-                access.progression,
                 &environment.automatic_qualities,
                 options,
                 &mut available,
@@ -537,7 +510,6 @@ fn enumerate_tiles<'a>(
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &mut SurfaceEnvironment,
-    access: &ProcessAccess<'_>,
     out: &mut Vec<LocalActivity>,
 ) -> Result<metatorio_sparse::AIndexSet<&'a str>, String> {
     if !environment.site.permits_any_tile() {
@@ -566,8 +538,7 @@ fn enumerate_tiles<'a>(
             _ => {}
         }
         for family in processes.alternatives(name) {
-            let (machines, omitted) =
-                pick_intake(ctx, record, options, environment, &family, access)?;
+            let (machines, omitted) = pick_intake(ctx, record, options, environment, &family)?;
             environment.fixed_search.record(&record.name, omitted);
             for machine in machines {
                 let (key, _) = family
@@ -593,15 +564,15 @@ fn pick_intake<'a>(
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     family: &metatorio_core::process::Alternatives<'_>,
-    access: &ProcessAccess<'_>,
 ) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
     let major = quality_at(ctx, options.major_quality);
     let rate = |id: &str, grade: &str| {
         let (key, mode) = family.get(id, grade)?;
-        (access.processes.allows(key)
+        (environment.processes.allows(key)
             && !environment.exclusions.blocks_process(key)
-            && access
-                .progression
+            && options
+                .accessibility
+                .as_ref()
                 .is_none_or(|p| mode.discovered(ctx.prototype, p)))
         .then_some(mode.intake_rate()?)
     };
@@ -728,6 +699,7 @@ pub struct SurfaceEnvironment<'a> {
     generator: &'a dyn equipment::Generator,
     variants: Option<Box<equipment::AtSite<'a>>>,
     exclusions: existing::Exclusions<'a>,
+    processes: process_filters::Selection<'a>,
     fuels: fluids::FuelCatalog,
     machine_preferences: Vec<IdWithQuality>,
     // Discovery needs a real unlock. A primary grade, pin or equipment
@@ -795,6 +767,7 @@ impl<'a> SurfaceEnvironment<'a> {
             options.ignore_surface_conditions,
         );
         env.generator = providers.generator;
+        env.processes = providers.processes;
         env.automatic_qualities = automatic_qualities(store, options);
         env.preferred_qualities =
             allowed_qualities(store, options, Accessibility::allows_preferred_quality);
@@ -821,6 +794,7 @@ impl<'a> SurfaceEnvironment<'a> {
             generator: &equipment::Ranked,
             variants: None,
             exclusions: Default::default(),
+            processes: Default::default(),
             fuels: Default::default(),
             machine_preferences: Vec::new(),
             automatic_qualities: Vec::new(),
@@ -1266,8 +1240,7 @@ fn enumerate_energy<'a>(
     out: &mut Vec<LocalActivity>,
 ) -> solar::Devices<'a> {
     let energy_start = out.len();
-    let mut heat_temperatures = options.heat_temperatures.clone();
-    heat_temperatures.extend_from_slice(&inputs.heat_temperatures);
+    let mut heat_temperatures = inputs.heat_temperatures.clone();
     let fluid_temperatures = store.fluid_temperatures_with_reactors(&ctx.game.reactor_neighbours);
     let major_quality = quality_name(ctx, options.major_quality);
     let major_allowed = environment.preferred_qualities.contains(&major_quality);
@@ -1414,48 +1387,6 @@ fn enumerate_energy<'a>(
     solar
 }
 
-/// 判定一个候选机制在当前项目可达性下是否可用。
-/// 配方和独立工作点按解锁条件过滤；其它机制（采矿/发电/太阳能等）的
-/// 机器可达性已在 `enumerate_*` 里按机器实体过滤。
-pub fn mechanic_accessible(
-    store: &PrototypeStore,
-    accessible: &Accessibility,
-    mechanic: &LocalActivity,
-) -> bool {
-    let work = mechanic.references();
-    if let Some(key) = work.process {
-        return key
-            .get(store)
-            .is_ok_and(|mode| mode.discovered(store, accessible));
-    }
-    work.recipe
-        .is_none_or(|work| recipe_unlocked(store, accessible, &work.id))
-}
-
-/// 旧版先展开后过滤的对照实现。实际规划在展开前按配方检查一次。
-#[cfg(all(test, feature = "highs"))]
-pub(crate) fn filter_accessible_candidates(
-    store: &PrototypeStore,
-    accessible: &Accessibility,
-    mut candidates: Vec<LocalActivity>,
-) -> (Vec<LocalActivity>, usize) {
-    let original_len = candidates.len();
-    let mut recipes = std::collections::HashMap::<String, bool>::new();
-    candidates.retain(|candidate| {
-        let Some(recipe) = candidate.references().recipe else {
-            return mechanic_accessible(store, accessible, candidate);
-        };
-        if let Some(answer) = recipes.get(&recipe.id) {
-            return *answer;
-        }
-        let answer = mechanic_accessible(store, accessible, candidate);
-        recipes.insert(recipe.id.clone(), answer);
-        answer
-    });
-    let dropped = original_len - candidates.len();
-    (candidates, dropped)
-}
-
 /// 配方是否已解锁：`enabled`、任一 `unlock-recipe` 科技可达，**或** 某个
 /// 以它为 `fixed_recipe` 的建筑可达（解锁建筑即解锁其固定配方，py 的
 /// bioport→guano 等 hidden+enabled=false 配方属此类）。
@@ -1493,7 +1424,6 @@ mod tests {
         let game = metatorio_core::GameState::default();
         let ctx = metatorio_core::Context::new(&store, &game);
         let options = EnumerateOptions {
-            heat_temperatures: Vec::new(),
             ignore_surface_conditions: false,
             alternative_count: Some(3),
             machine_preferences: Vec::new(),
@@ -1698,7 +1628,6 @@ mod tests {
         let options =
             |planet: Option<&str>, surface: Option<&str>, beacons: Vec<AutoBeaconPlan>| {
                 EnumerateOptions {
-                    heat_temperatures: Vec::new(),
                     ignore_surface_conditions: false,
                     alternative_count: Some(3),
                     machine_preferences: Vec::new(),
@@ -1905,7 +1834,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_candidate_filter_preserves_variants_order_and_changed_milestones() {
+    fn milestones_gate_equipment_and_entire_recipe_families() {
         let store = PrototypeStore::load(&serde_json::json!({
             "recipe": {
                 "enabled": {"type":"recipe","name":"enabled","enabled":true,"category":"basic","allow_speed":true},
@@ -1927,77 +1856,55 @@ mod tests {
             }
         }))
         .unwrap();
-        let mut candidates = Vec::new();
-        for (index, name) in ["enabled", "blocked", "locked", "enabled", "blocked"]
-            .into_iter()
-            .enumerate()
-        {
-            candidates.push(LocalActivity::recipe(metatorio_core::RecipeMechanic {
-                recipe: IdWithQuality::new(name, if index < 3 { "normal" } else { "legendary" }),
-                machine: IdWithQuality::new(format!("machine-{index}"), "normal"),
-                module_config: ModuleConfig {
-                    modules: vec![IdWithQuality::new("module", "legendary"); index],
-                    beacons: vec![],
-                },
-                fuel: None,
-            }));
-        }
-        candidates.insert(
-            1,
-            LocalActivity::solar(metatorio_core::SolarMechanic {
-                solar_panel: IdWithQuality::new("panel", "normal"),
-                accumulator: IdWithQuality::new("accumulator", "normal"),
-            }),
-        );
-        for options in [
-            metatorio_core::AccessibilityOptions {
-                forced_inaccessible: [Accessible::recipe("blocked".into())].into_iter().collect(),
-                ..Default::default()
-            },
-            metatorio_core::AccessibilityOptions {
+        let game = metatorio_core::GameState::default();
+        let ctx = Context::new(&store, &game);
+        let mut planning = EnumerateOptions {
+            ignore_surface_conditions: false,
+            alternative_count: Some(3),
+            machine_preferences: Vec::new(),
+            enumerate_modules: ["speed", "faster"]
+                .map(|id| IdWithQuality::new(id, "normal"))
+                .to_vec(),
+            enumerate_beacons: Vec::new(),
+            quality_limit: 0,
+            major_quality: 0,
+            planet: None,
+            surface: None,
+            accessibility: None,
+        };
+        let all = metatorio_core::compute_accessibility(
+            &store,
+            &metatorio_core::AccessibilityOptions {
                 all_accessible: true,
                 ..Default::default()
             },
-        ] {
-            let accessibility = metatorio_core::compute_accessibility(&store, &options);
-            let expected: Vec<_> = candidates
-                .iter()
-                .filter(|m| mechanic_accessible(&store, &accessibility, m))
-                .cloned()
-                .collect();
-            let (actual, dropped) =
-                filter_accessible_candidates(&store, &accessibility, candidates.clone());
-            assert_eq!(actual, expected);
-            assert_eq!(dropped, candidates.len() - expected.len());
-
-            // Compare actual variants, in order, with the previous eager algorithm.
-            // A locked high-slot machine must not taint an otherwise exact search.
-            let game = metatorio_core::GameState::default();
-            let ctx = Context::new(&store, &game);
-            let planning = EnumerateOptions {
-                heat_temperatures: Vec::new(),
-                ignore_surface_conditions: false,
-                alternative_count: Some(3),
-                machine_preferences: Vec::new(),
-                enumerate_modules: ["speed", "faster"]
-                    .map(|id| IdWithQuality::new(id, "normal"))
-                    .to_vec(),
-                enumerate_beacons: Vec::new(),
-                quality_limit: 0,
-                major_quality: 0,
-                planet: None,
-                surface: None,
-                accessibility: None,
-            };
-            let raw = enumerate_all(&store, &ctx, &planning);
-            assert_eq!(recipe_machines(&raw, "enabled").len(), 6);
-            // Choosing 0 to 30 modules of two kinds gives C(32, 2).
-            assert_eq!(recipe_machines(&raw, "blocked").len(), 496);
-            let (reference, _) = filter_accessible_candidates(&store, &accessibility, raw);
-            let actual =
-                enumerate_with_coverage(&store, &ctx, &planning, Some(&accessibility), false);
-            assert_eq!(actual.mechanics, reference);
-        }
+        );
+        planning.accessibility = Some(all);
+        let raw = enumerate_all(&store, &ctx, &planning);
+        assert_eq!(recipe_machines(&raw, "enabled").len(), 6);
+        assert_eq!(recipe_machines(&raw, "blocked").len(), 496);
+        planning.accessibility = Some(metatorio_core::compute_accessibility(
+            &store,
+            &metatorio_core::AccessibilityOptions {
+                forced_inaccessible: [
+                    Accessible::recipe("blocked".into()),
+                    Accessible::entity("standard".into()),
+                ]
+                .into_iter()
+                .collect(),
+                forced_accessible: [
+                    Accessible::entity("many-slots".into()),
+                    Accessible::recipe("enabled".into()),
+                ]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+        ));
+        let gated = enumerate_with_coverage(&store, &ctx, &planning, false);
+        assert!(recipe_machines(&gated.mechanics, "blocked").is_empty());
+        assert!(recipe_machines(&gated.mechanics, "enabled").is_empty());
+        assert!(gated.coverage.skipped_locked_recipes > 0);
     }
 
     /// 发电机必须在**原型声明过的可行温度**上枚举，而不是被钉死在

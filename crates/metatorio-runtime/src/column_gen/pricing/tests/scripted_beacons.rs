@@ -16,7 +16,7 @@ fn rejected_scripted_module_still_attenuates_the_player_beacon_in_both_phases() 
 fn with_scripted_beacon(
     machine: &str,
     configure: impl FnOnce(&mut serde_json::Value),
-) -> (PrototypeStore, GameState, EnumerateOptions, Accessibility) {
+) -> (PrototypeStore, GameState, EnumerateOptions) {
     fixture_with(|data| {
         data["module"]["boost"] = json!({"category":"speed","tier":1,"effect":{"speed":0.25}});
         data["module"]["bonus"] = json!({
@@ -44,7 +44,7 @@ fn with_scripted_beacon(
 }
 
 fn check_scripted_beacon(restrict: Option<&str>) {
-    let (store, mut game, mut options, access) = with_scripted_beacon("grid", |data| {
+    let (store, mut game, mut options) = with_scripted_beacon("grid", |data| {
         data["beacon"]["tower"] = json!({
             "distribution_effectivity":1,"module_slots":1,"allowed_effects":["speed"],
             "beacon_counter":"total","profile":[1,0.5],
@@ -85,7 +85,7 @@ fn check_scripted_beacon(restrict: Option<&str>) {
         ..Default::default()
     }];
     let ctx = Context::new(&store, &game);
-    let set = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
+    let set = enumerate_seed_and_groups(&store, &ctx, &options, Default::default());
     let rare = DualVar::item(IdWithQuality::new("plate", "rare"));
     // Half of 1.25 plates per craft are rare when the module is admitted.
     // Rejection also removes the +25% consumption penalty. Both machines
@@ -182,7 +182,7 @@ fn private_tower_changes_the_drill_shortlist_and_the_price_of_the_remaining_load
         (true, "drill", 0.875, 1.3125, 150_000.),
         (false, "ordinary", 0.78125, 0.9765625, 120_000.),
     ] {
-        let (store, mut game, mut options, access) = with_scripted_beacon("drill", |data| {
+        let (store, mut game, mut options) = with_scripted_beacon("drill", |data| {
             let drill = &mut data["mining-drill"]["drill"];
             drill["collision_box"] = json!([[-0.5, -0.5], [0.5, 0.5]]);
             drill["maximum_input_temperature"] = json!(50);
@@ -221,7 +221,7 @@ fn private_tower_changes_the_drill_shortlist_and_the_price_of_the_remaining_load
         assert_eq!(column.flow[&item_var("ore")], ore);
         assert_eq!(column.flow[&DualVar::electricity()], -watts);
 
-        let set = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
+        let set = enumerate_seed_and_groups(&store, &ctx, &options, Default::default());
         let group = set
             .groups
             .iter()

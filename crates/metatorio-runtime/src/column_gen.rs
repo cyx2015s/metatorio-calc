@@ -465,7 +465,6 @@ pub(crate) fn plan_universe_selected(
     let store = inputs.store;
     let effective = inputs.settings;
     let universe_doc = inputs.frame();
-    let accessibility = inputs.access;
     let budgets = &universe_doc.budgets;
     metatorio_factorio_project::check_solve_cancelled()?;
     let t_enum = Instant::now();
@@ -521,7 +520,6 @@ pub(crate) fn plan_universe_selected(
                 store,
                 &ctx,
                 options,
-                accessibility,
                 local,
                 &mut cache,
                 pricing::Site {

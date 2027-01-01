@@ -17,8 +17,8 @@ use metatorio_core::expand::{
 use metatorio_core::mechanic::module_effect;
 use metatorio_core::quality::calc_quality_distribution;
 use metatorio_core::{
-    Accessibility, Context, DualVar, IdWithQuality, LocalActivity, Location, ModuleConfig,
-    Resource, dimensions::Dimensions,
+    Context, DualVar, IdWithQuality, LocalActivity, Location, ModuleConfig, Resource,
+    dimensions::Dimensions,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_data::types::{Effect, EnergySource};
@@ -374,22 +374,16 @@ pub(super) fn enumerate_cached<'s>(
     store: &'s PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
-    accessibility: &Accessibility,
     source: Source<'_>,
     cache: &mut EffectCache,
     site: Site<'_>,
 ) -> Result<SeedSet<'s>, String> {
     let mut probe = metatorio_factorio_candidates::Enumeration::for_solve();
     let mut pending = modes::Pending::new(&site, source.local());
-    let (environment, mut seeds, mut local, mut pool) = prepare_candidates(
-        store,
-        ctx,
-        options,
-        Some(accessibility),
-        &mut probe,
-        source,
-        |point| pending.defer(point, ctx, site.location),
-    )?;
+    let (environment, mut seeds, mut local, mut pool) =
+        prepare_candidates(store, ctx, options, &mut probe, source, |point| {
+            pending.defer(point, ctx, site.location)
+        })?;
     let mut groups = Vec::new();
     let delayed = pending.finish(&mut groups);
     let mut recipe_seed_links = Vec::new();
@@ -415,13 +409,8 @@ pub(super) fn enumerate_cached<'s>(
     raw_full_candidates = raw_full_candidates.saturating_add(seeds.len());
     total_unique_candidates += seeds.len();
 
-    coverage.skipped_locked_recipes = visit_families(
-        store,
-        ctx,
-        options,
-        &environment,
-        Some(accessibility),
-        |family| {
+    coverage.skipped_locked_recipes =
+        visit_families(store, ctx, options, &environment, |family| {
             if unavailable.is_some() {
                 return;
             }
@@ -616,8 +605,7 @@ pub(super) fn enumerate_cached<'s>(
                     }
                 }
             });
-        },
-    )?;
+        })?;
 
     let before = seeds.len();
     if !environment.logistics_only() {

@@ -244,11 +244,10 @@ fn recipe_points(rt: &Runtime, quote: bool) -> Vec<Option<Temperature>> {
         planet: Some("nauvis".into()),
         surface: None,
         ignore_surface_conditions: true,
-        heat_temperatures: vec![],
         accessibility: None,
     };
-    let rows = enumerate_with_coverage(store, &Context::new(store, &game), &options, None, quote)
-        .mechanics;
+    let rows =
+        enumerate_with_coverage(store, &Context::new(store, &game), &options, quote).mechanics;
     if quote {
         assert!(rows.iter().all(|r| r.kind() == MechanicKind::Recipe));
     }

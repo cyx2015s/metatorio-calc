@@ -212,7 +212,6 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
     let game = inputs.base_game_state();
     let ctx = Context::new(&inputs.store, &game);
     let options = EnumerateOptions {
-        heat_temperatures: Vec::new(),
         ignore_surface_conditions: false,
         alternative_count: Some(1),
         machine_preferences: vec![],

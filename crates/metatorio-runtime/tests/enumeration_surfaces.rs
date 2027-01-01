@@ -82,7 +82,6 @@ fn fixture() -> Value {
 
 fn options(planet: Option<&str>, surface: Option<&str>) -> EnumerateOptions {
     EnumerateOptions {
-        heat_temperatures: Vec::new(),
         ignore_surface_conditions: false,
         alternative_count: Some(1),
         machine_preferences: vec![],
@@ -1256,7 +1255,6 @@ fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
             &store,
             &Context::new(&store, &game),
             opts,
-            None,
             false,
         );
         let machines: Vec<_> = set

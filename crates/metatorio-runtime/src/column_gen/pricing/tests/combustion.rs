@@ -3,7 +3,7 @@ use metatorio_factorio_project::{FactoryFrame, MechanicEntry, MechanicId, Mechan
 
 #[test]
 fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
-    let (store, game, mut options, access) = fixture_with(|data| {
+    let (store, game, mut options) = fixture_with(|data| {
         data["item"]["dirty"] = json!({
             "fuel_categories":["chemical"], "fuel_value":"1MJ", "fuel_emissions_multiplier":2.
         });
@@ -29,7 +29,6 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
             &store,
             &ctx,
             &options,
-            &access,
             Source::standalone(LocalInputs::at(&store, doc, None, true)),
             &mut EffectCache(0),
             Site {

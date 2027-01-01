@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
-    let (store, game, mut options, access) = fixture_with(|data| {
+    let (store, game, mut options) = fixture_with(|data| {
         // A quality bonus adds a fourth physical slot on this machine.
         data["quality"]["rare"]["crafting_machine_module_slots_bonus"] = json!(1);
         data["assembling-machine"]["grid"]["quality_affects_module_slots"] = json!(true);
@@ -16,7 +16,6 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
         &store,
         &ctx,
         &options,
-        &access,
         Default::default(),
         &mut EffectCache(0),
         Site::default(),
@@ -132,7 +131,7 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
 #[test]
 fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
     use metatorio_factorio_project::{FactoryFrame, MechanicEntry, id::MechanicId};
-    let (store, game, mut options, access) = fixture_with(|data| {
+    let (store, game, mut options) = fixture_with(|data| {
         data["module"]["alt"] = data["module"]["efficiency"].clone();
         data["assembling-machine"]["grid"]["module_slots"] = json!(2);
     });
@@ -164,7 +163,6 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
             &store,
             &ctx,
             &options,
-            &access,
             Source::standalone(LocalInputs::at(&store, &f, None, true)),
             &mut EffectCache(budget),
             Site::default(),
@@ -197,7 +195,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
 
 #[test]
 fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
-    let (store, mut game, mut options, access) = fixture_with(|data| {
+    let (store, mut game, mut options) = fixture_with(|data| {
         data["recipe"] = json!({"grid":{
             "category":"grid","enabled":true,"energy_required":1,
             "allow_productivity":true,"maximum_productivity":1,"allow_speed":true,
@@ -223,7 +221,7 @@ fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
         .collect();
     options.enumerate_beacons.clear();
     let ctx = Context::new(&store, &game);
-    let mut group = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default())
+    let mut group = enumerate_seed_and_groups(&store, &ctx, &options, Default::default())
         .groups
         .into_iter()
         .find(|g| g.machine().is_some_and(|m| m.id == "grid"))
@@ -288,7 +286,7 @@ fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
 
 #[test]
 fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
-    let (store, mut game, mut options, access) = fixture_with(|data| {
+    let (store, mut game, mut options) = fixture_with(|data| {
         data["resource"] = json!({});
         data["recipe"] = json!({"grid":{
             "category":"grid","enabled":true,"energy_required":1,"allow_quality":true,
@@ -335,7 +333,6 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
             &store,
             &ctx,
             &options,
-            &access,
             Default::default(),
             &mut EffectCache(cache),
             Site::default(),
@@ -390,7 +387,7 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
 #[test]
 fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
     use metatorio_factorio_project::{FactoryFrame, MechanicEntry, id::MechanicId};
-    let (store, mut game, mut options, access) = fixture_with(|data| {
+    let (store, mut game, mut options) = fixture_with(|data| {
         data["resource"] = json!({});
         data["recipe"] = json!({"grid":data["recipe"]["grid"].clone()});
         data["assembling-machine"]["grid"]["module_slots"] = json!(12);
@@ -429,7 +426,6 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
                 &store,
                 &ctx,
                 &options,
-                &access,
                 Source::standalone(LocalInputs::at(&store, &f, None, true)),
                 &mut EffectCache(bound),
                 Site::default(),

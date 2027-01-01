@@ -225,7 +225,6 @@ pub fn visit_families<'a>(
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &'a SurfaceEnvironment,
-    accessibility: Option<&Accessibility>,
     mut visit: impl FnMut(Family<'_>),
 ) -> Result<usize, String> {
     if environment.logistics_only() {
@@ -233,14 +232,12 @@ pub fn visit_families<'a>(
     }
     let mut skipped = 0;
     let major_quality = quality_name(ctx, options.major_quality);
-    // Equipment has its own optional access input on raw enumerators. Low-level
-    // pricing can also supply only the graph used for checking recipe unlocks.
-    let equipment = options.accessibility.as_ref().or(accessibility);
-    let plans = buildable_beacon_plans(store, options, environment, equipment);
+    let accessibility = options.accessibility.as_ref();
+    let plans = buildable_beacon_plans(store, options, environment, accessibility);
     let modules: Vec<_> = options
         .enumerate_modules
         .iter()
-        .filter(|id| equipment.is_none_or(|a| !a.module_locked(&id.id)))
+        .filter(|id| accessibility.is_none_or(|a| !a.module_locked(&id.id)))
         .filter_map(|id| Some((id, store.item(&id.id)?.component::<ModuleComponent>()?)))
         .collect();
     let family = |name: &'a str, machine: IdWithQuality, operation: Operation<'a>, qualities| {

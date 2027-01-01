@@ -9,14 +9,12 @@ fn enumerate_seed_and_groups<'s>(
     store: &'s PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
-    accessibility: &Accessibility,
     inputs: LocalInputs<'_>,
 ) -> SeedSet<'s> {
     enumerate_cached(
         store,
         ctx,
         options,
-        accessibility,
         Source::standalone(inputs),
         &mut EffectCache::default(),
         Site::default(),
@@ -46,7 +44,7 @@ use metatorio_core::{AccessibilityOptions, GameState, compute_accessibility, exp
 use metatorio_factorio_project::document::{AutoBeaconPlan, OrbitalTransportCosts};
 use serde_json::json;
 
-fn fixture() -> (PrototypeStore, GameState, EnumerateOptions, Accessibility) {
+fn fixture() -> (PrototypeStore, GameState, EnumerateOptions) {
     fixture_with(|_| {})
 }
 
@@ -55,7 +53,7 @@ fn ranged_catalyst_gross_ports_net_column_and_pricing_match_hand_calculation() {
     // Reduced se-vitamelange-extract + kr-advanced-chemical-plant. Keep the
     // returned ingredients, recipe time, speed and receiver bonus. One speed
     // module creates a delayed column without changing the per-craft yields.
-    let (store, mut game, mut options, access) = fixture_with(|data| {
+    let (store, mut game, mut options) = fixture_with(|data| {
         data["item"]["extract"] = json!({});
         data["item"]["spice"] = json!({});
         data["module"]["fast"] = json!({"category":"fast","tier":1,"effect":{"speed":1.}});
@@ -87,7 +85,7 @@ fn ranged_catalyst_gross_ports_net_column_and_pricing_match_hand_calculation() {
     options.enumerate_beacons.clear();
     options.major_quality = 0;
     let ctx = Context::new(&store, &game);
-    let seed = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
+    let seed = enumerate_seed_and_groups(&store, &ctx, &options, Default::default());
     for (id, returned) in [("extract", true), ("distinct", false)] {
         let group = seed
             .groups
@@ -164,7 +162,7 @@ fn cancellations_must_not_hide_the_only_improving_column() {
     // All input coefficients and duals have exact binary representations.
     // In source order the scalar dot product used to round
     // 2^54 - 1 - 2^54 to 0 and reject the whole group.
-    let (store, mut game, mut options, access) = fixture_with(|data| {
+    let (store, mut game, mut options) = fixture_with(|data| {
         data["item"]["wire"] = json!({});
         data["module"]["fast"] = json!({"category":"fast", "tier":1, "effect":{"speed":1.}});
         data["assembling-machine"]["grid"] = json!({
@@ -187,7 +185,7 @@ fn cancellations_must_not_hide_the_only_improving_column() {
     options.enumerate_beacons.clear();
     options.major_quality = 0;
     let ctx = Context::new(&store, &game);
-    let group = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default())
+    let group = enumerate_seed_and_groups(&store, &ctx, &options, Default::default())
         .groups
         .into_iter()
         .find(|g| {
@@ -282,7 +280,7 @@ fn cancellations_must_not_hide_the_only_improving_column() {
 
 fn fixture_with(
     configure: impl FnOnce(&mut serde_json::Value),
-) -> (PrototypeStore, GameState, EnumerateOptions, Accessibility) {
+) -> (PrototypeStore, GameState, EnumerateOptions) {
     let mut data = json!({
         "quality":{
             "normal":{"order":"a", "level":0, "next":"rare", "next_probability":1., "chain_probability":0.17},
@@ -410,16 +408,15 @@ fn fixture_with(
         }],
         planet: None,
         surface: None,
-        heat_temperatures: vec![],
         ignore_surface_conditions: true,
-        accessibility: Some(access.clone()),
+        accessibility: Some(access),
     };
-    (store, game, options, access)
+    (store, game, options)
 }
 
 #[test]
 fn a_downgraded_output_can_be_the_only_priced_provider() {
-    let (store, game, options, access) = fixture_with(|data| {
+    let (store, game, options) = fixture_with(|data| {
         data["quality"]["rare"]["previous_probability"] = json!(1.);
         data["recipe"]["grid"]["results"][0]
             .as_object_mut()
@@ -432,7 +429,7 @@ fn a_downgraded_output_can_be_the_only_priced_provider() {
         });
     });
     let ctx = Context::new(&store, &game);
-    let mut group = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default())
+    let mut group = enumerate_seed_and_groups(&store, &ctx, &options, Default::default())
         .groups
         .into_iter()
         .find(|g| {
@@ -476,9 +473,9 @@ fn a_downgraded_output_can_be_the_only_priced_provider() {
 
 #[test]
 fn fuels_share_module_templates_but_never_column_identity_or_prices() {
-    let (store, game, options, access) = fixture();
+    let (store, game, options) = fixture();
     let ctx = Context::new(&store, &game);
-    let set = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
+    let set = enumerate_seed_and_groups(&store, &ctx, &options, Default::default());
     let mut groups: Vec<_> = set
         .groups
         .into_iter()
@@ -552,7 +549,7 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
 
 #[test]
 fn all_columns_and_signed_dependencies_cover_full_expansion() {
-    let (store, game, options, access) = fixture();
+    let (store, game, options) = fixture();
     let ctx = Context::new(&store, &game);
     let SeedSet {
         seeds,
@@ -560,7 +557,7 @@ fn all_columns_and_signed_dependencies_cover_full_expansion() {
         raw_full_candidates: raw,
         total_unique_candidates: unique,
         ..
-    } = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
+    } = enumerate_seed_and_groups(&store, &ctx, &options, Default::default());
     let full = metatorio_factorio_candidates::enumerate_all(&store, &ctx, &options);
     assert_eq!(raw, full.len());
     let seeded: HashSet<_> = expand(seeds.iter().enumerate(), &ctx)
@@ -630,10 +627,9 @@ fn all_columns_and_signed_dependencies_cover_full_expansion() {
 
 #[test]
 fn worker_observes_cancellation_and_no_partial_scan_is_accepted() {
-    let (store, game, options, access) = fixture();
+    let (store, game, options) = fixture();
     let ctx = Context::new(&store, &game);
-    let mut groups =
-        enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default()).groups;
+    let mut groups = enumerate_seed_and_groups(&store, &ctx, &options, Default::default()).groups;
     let costs = OrbitalTransportCosts::default();
     let duals = [(item_var("plate"), 1e6)].into_iter().collect();
     let token = control::CancellationToken::default();
@@ -673,7 +669,7 @@ fn worker_observes_cancellation_and_no_partial_scan_is_accepted() {
 
 #[test]
 fn reduced_costs_match_direct_matrix_products_in_both_phases() {
-    let (store, game, options, access) = fixture();
+    let (store, game, options) = fixture();
     let ctx = Context::new(&store, &game);
     for penalty in [0., 0.57] {
         let costs = OrbitalTransportCosts {
@@ -681,7 +677,7 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
             ..Default::default()
         };
         let mut groups =
-            enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default()).groups;
+            enumerate_seed_and_groups(&store, &ctx, &options, Default::default()).groups;
         reserve_pricing_slots(groups.iter_mut());
         let mut scalar = 0;
         let mut expanded = 0;
