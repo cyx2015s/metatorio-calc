@@ -355,7 +355,7 @@ async fn discover_and_select_whole_operating_points_without_recommendations() {
         assert!(set("late").await.is_err());
     }
     let rt = mcp.host.test_runtime().lock().unwrap();
-    for scope in [FactoryId(2), metatorio_factorio_project::FactoryId(6)] {
+    for scope in [FactoryId(2), metatorio_factorio_model::FactoryId(6)] {
         let row = rt
             .state()
             .read_scope(ProjectId(1), scope)

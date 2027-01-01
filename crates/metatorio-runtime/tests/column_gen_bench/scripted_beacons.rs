@@ -1,13 +1,14 @@
 use super::*;
 use metatorio_core::Resource;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{AccessibilityOptions, compute_accessibility};
 use metatorio_data::profile;
 use metatorio_factorio_candidates::best_modules;
-use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_model::ExternalInput;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::FlowTarget;
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::FlowTarget;
-use metatorio_factorio_project::{MechanicKind, settings::fields::EnumerateBeacons};
+use metatorio_factorio_project::settings::fields::EnumerateBeacons;
 use metatorio_runtime::solve::factory_candidates;
 use serde_json::json;
 

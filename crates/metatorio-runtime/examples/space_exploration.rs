@@ -7,10 +7,12 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, ProjectId, TargetId, budget::Indicator,
+};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
-    FactorySettings, FlowTarget, HistoryAction, ProjectDocument, ProjectId, ProjectSettings,
-    SettingAction, TargetId, budget::Indicator, settings::fields, write_document_file,
+    AppDocument, AppMessage, FactoryDocument, FactorySettings, HistoryAction, ProjectDocument,
+    ProjectSettings, SettingAction, settings::fields, write_document_file,
 };
 use metatorio_runtime::{
     Runtime, SolveResult, SolveStatus,
@@ -489,7 +491,7 @@ fn verify_script_inputs(
     factory: FactoryId,
     output: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use metatorio_factorio_project::budget::{Budget, LinearIndicator};
+    use metatorio_factorio_model::budget::{Budget, LinearIndicator};
     let metric = LinearIndicator::parse(include_str!(
         "../../../example/extensions/se-script-inputs.json"
     ))?;

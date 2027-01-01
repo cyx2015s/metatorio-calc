@@ -4,6 +4,7 @@ mod edit_project;
 #[path = "support/route.rs"]
 mod route;
 use edit_project::{F, P};
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     Context, DualVar, Fuel, GameState, LocalActivity, Location, ReactorMechanic,
     expand::expand_components,
@@ -11,10 +12,12 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::TemperatureEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, TargetId,
+};
 use metatorio_factorio_project::state::read::{ReadScope, ReadSnapshot};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryId, FlowTarget, HistoryAction,
-    MechanicId, MechanicKind, ProductionEntry, RuntimeState, ScopeAction, TargetId, validate,
+    AppDocument, AppMessage, HistoryAction, RuntimeState, ScopeAction, validate,
 };
 use metatorio_runtime::*;
 use serde_json::{Value, json};

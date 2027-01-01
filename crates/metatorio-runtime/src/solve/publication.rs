@@ -107,7 +107,7 @@ impl FactorySnapshot {
     pub fn publish(
         &self,
         runtime: &mut Runtime,
-        rows: &[impl metatorio_factorio_project::plan::PlanEntry],
+        rows: &[impl metatorio_factorio_model::plan::PlanEntry],
     ) -> Result<DispatchResult, RuntimeError> {
         if !self.current(runtime) {
             return Err(RuntimeError::InvalidOperation(
@@ -231,7 +231,7 @@ impl FactorySnapshot {
     pub(crate) fn prepare_frontier<'a>(
         &'a self,
         edit: metatorio_factorio_project::BudgetEdit,
-        rows: Option<&'a [metatorio_factorio_project::plan::PlanUsage]>,
+        rows: Option<&'a [metatorio_factorio_model::plan::PlanUsage]>,
     ) -> Result<
         impl FnOnce(&mut Runtime) -> Result<DispatchResult, RuntimeError> + use<'a>,
         RuntimeError,

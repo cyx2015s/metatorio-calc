@@ -4,12 +4,10 @@ use metatorio_core::{
     Temperature, dual_var::role as port,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::{FactoryId, MechanicId, ProductionEntry, ProjectId};
 use metatorio_factorio_network::{FactoryGraph, extract_factory_graph, partition};
 use metatorio_factorio_output::Settlement;
-use metatorio_factorio_project::{
-    AppDocument, FactoryDocument, FactoryId, MechanicId, ProductionEntry, ProjectDocument,
-    ProjectId,
-};
+use metatorio_factorio_project::{AppDocument, FactoryDocument, ProjectDocument};
 use metatorio_network::{FlowEdge, Graph, Node, Role, SplitCostConfig, fafp_ns_partition};
 use metatorio_runtime::{
     FactorySnapshot, Runtime, ScopedSolution, SolveResult, SolveStatus,
@@ -942,15 +940,14 @@ fn disabled_alias_cannot_relabel_the_active_graph_node() {
 #[cfg(feature = "highs")]
 #[test]
 fn a_tiled_processor_still_receives_the_real_intake_shipment() {
+    use metatorio_core::mechanic::MechanicKind;
     use metatorio_core::{
         Process, ProcessKey,
         process::{Declaration, offshore},
     };
     use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
     use metatorio_factorio_catalog::processes;
-    use metatorio_factorio_project::{
-        AppMessage, ApplicationAction, MechanicKind, ScopeAction, TargetAction,
-    };
+    use metatorio_factorio_project::{AppMessage, ApplicationAction, ScopeAction, TargetAction};
     use metatorio_games::{Games, Provider};
     use metatorio_runtime::factorio;
 

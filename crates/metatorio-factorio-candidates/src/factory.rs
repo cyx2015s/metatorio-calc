@@ -13,8 +13,8 @@ use metatorio_core::{
     dual_var::role as port,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_factorio_project::{
-    FactoryEnvironment, FactoryFrame, MechanicId, ProjectId, ResolvedSettings, RuntimeError,
+use metatorio_factorio_model::{
+    FactoryEnvironment, FactoryFrame, MechanicId, ProjectId, RuntimeError,
     budget::{Budget, Indicator, Measure},
     check_solve_cancelled,
 };
@@ -78,7 +78,7 @@ impl<'a> MeasuredGrades<'a> {
 pub struct FactoryInputs<'a> {
     pub project: ProjectId,
     pub store: &'a PrototypeStore,
-    pub settings: &'a ResolvedSettings,
+    pub rules: metatorio_factorio_model::FactoryRules<'a>,
     pub access: &'a Accessibility,
     pub game: GameState,
     games: &'a Games,
@@ -91,7 +91,7 @@ impl<'a> FactoryInputs<'a> {
         project: ProjectId,
         games: &'a Games,
         store: &'a PrototypeStore,
-        settings: &'a ResolvedSettings,
+        rules: metatorio_factorio_model::FactoryRules<'a>,
         frame: &'a FactoryFrame,
         access: &'a Accessibility,
         game: GameState,
@@ -100,7 +100,7 @@ impl<'a> FactoryInputs<'a> {
             project,
             games,
             store,
-            settings,
+            rules,
             access,
             game,
             frame: frame.bound(),
@@ -118,12 +118,10 @@ impl<'a> FactoryInputs<'a> {
     }
     pub fn plan_frame(
         &self,
-        rows: metatorio_factorio_project::document::MechanicRows<
-            metatorio_factorio_project::ProductionEntry,
-        >,
+        rows: metatorio_factorio_model::MechanicRows<metatorio_factorio_model::ProductionEntry>,
     ) -> FactoryFrame {
         self.frame
-            .planned(rows, self.settings.planning.preserve_existing_mechanics)
+            .planned(rows, self.rules.planning.preserve_existing_mechanics)
     }
 
     /// Prepare exactly the same site set, grades and product domains for
@@ -138,22 +136,16 @@ impl<'a> FactoryInputs<'a> {
         measured: MeasuredGrades<'s>,
         recipes_only: bool,
     ) -> Result<Search<'s>, RuntimeError> {
-        let providers = equipment::selected(
-            self.games,
-            self.store,
-            &self.settings.planning.process_filters,
-        )?;
-        if let Some(links) = &self.settings.planning.orbital_links {
+        let providers =
+            equipment::selected(self.games, self.store, &self.rules.planning.process_filters)?;
+        if let Some(links) = &self.rules.planning.orbital_links {
             let store = self.store;
             for link in links {
-                metatorio_factorio_project::validate::validate_location(Some(store), &link.ground)?;
-                metatorio_factorio_project::validate::validate_location(
-                    Some(store),
-                    &link.platform,
-                )?;
+                metatorio_factorio_model::validate::validate_location(Some(store), &link.ground)?;
+                metatorio_factorio_model::validate::validate_location(Some(store), &link.platform)?;
                 link.view()
                     .check()
-                    .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?;
+                    .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?;
             }
         }
 
@@ -181,7 +173,7 @@ impl<'a> FactoryInputs<'a> {
     }
 
     fn options(&self) -> EnumerateOptions {
-        let effective = self.settings;
+        let effective = self.rules;
         let game = &self.game;
         EnumerateOptions {
             ignore_surface_conditions: effective.planning.ignore_surface_conditions,
@@ -190,7 +182,7 @@ impl<'a> FactoryInputs<'a> {
             enumerate_modules: effective.planning.enumerate_modules.clone(),
             enumerate_beacons: effective.planning.enumerate_beacons.clone(),
             quality_limit: game.max_quality,
-            major_quality: game.quality_level(&effective.settings.major_quality),
+            major_quality: game.quality_level(effective.major_quality),
             planet: None,
             surface: None,
             accessibility: Some(self.access.clone()),
@@ -242,11 +234,11 @@ impl CandidateSites<'_> {
     fn routes(
         &mut self,
         locations: &[Option<Location>],
-    ) -> Result<RouteIndex, metatorio_factorio_project::RuntimeError> {
+    ) -> Result<RouteIndex, metatorio_factorio_model::RuntimeError> {
         let index = RouteIndex::for_sites(self.inputs, locations, &self.options, |key| {
             self.providers.allows(key)
         })
-        .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?;
+        .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?;
         for term in index.fixed_materials() {
             self.remote.observe_bound(term);
         }
@@ -258,8 +250,8 @@ impl CandidateSites<'_> {
         &mut self,
         locations: &[Option<Location>],
         fixed: impl Iterator<Item = (&'a Resource, f64)>,
-    ) -> Result<(), metatorio_factorio_project::RuntimeError> {
-        use metatorio_factorio_project::RuntimeError::InvalidValue;
+    ) -> Result<(), metatorio_factorio_model::RuntimeError> {
+        use metatorio_factorio_model::RuntimeError::InvalidValue;
         if !metatorio_core::Processes::active(self.inputs.store).has_parameters() {
             return Ok(());
         }
@@ -268,7 +260,7 @@ impl CandidateSites<'_> {
             parameters.observe(term);
         }
         for site in locations {
-            metatorio_factorio_project::check_solve_cancelled()?;
+            metatorio_factorio_model::check_solve_cancelled()?;
             let location = site.as_ref();
             self.select_environment(location);
             parameters
@@ -287,9 +279,9 @@ impl CandidateSites<'_> {
 
     fn locations(
         &mut self,
-    ) -> Result<Vec<Option<Location>>, metatorio_factorio_project::RuntimeError> {
+    ) -> Result<Vec<Option<Location>>, metatorio_factorio_model::RuntimeError> {
         let store = self.inputs.store;
-        let effective = self.inputs.settings;
+        let effective = self.inputs.rules;
         let scope = self.inputs.frame();
         let access = self.inputs.access;
         let mut locations = metatorio_sparse::AIndexSet::default();
@@ -343,11 +335,11 @@ impl CandidateSites<'_> {
         if metatorio_core::Processes::active(store).has_remote_fluids() {
             let mut remote = RemoteGrades::default();
             for site in &locations {
-                metatorio_factorio_project::check_solve_cancelled()?;
+                metatorio_factorio_model::check_solve_cancelled()?;
                 let (_, options, source) = self.at(site.as_ref());
                 remote
                     .collect(store, options, source)
-                    .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?;
+                    .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?;
             }
             self.remote = remote;
         }
@@ -372,7 +364,7 @@ impl CandidateSites<'_> {
     ) -> (GameState, &EnumerateOptions, equipment::Source<'_>) {
         self.select_environment(location);
         let store = self.inputs.store;
-        let project = self.inputs.settings;
+        let project = self.inputs.rules;
         let universe = self.inputs.frame();
         let mut local = LocalInputs::at(
             store,
@@ -446,19 +438,13 @@ impl FactoryInputs<'_> {
         &self,
         measured: MeasuredGrades<'_>,
         enumeration: &mut Enumeration,
-    ) -> Result<
-        (
-            Vec<metatorio_factorio_project::ProductionEntry>,
-            Vec<String>,
-        ),
-        RuntimeError,
-    > {
+    ) -> Result<(Vec<metatorio_factorio_model::ProductionEntry>, Vec<String>), RuntimeError> {
         let store = self.store;
-        let effective = self.settings;
+        let effective = self.rules;
         let universe_doc = self.frame();
         let recipes_only = enumeration.recipes_only();
-        use metatorio_factorio_project::document::ProductionEntry;
-        metatorio_factorio_project::validate::frame_profile(
+        use metatorio_factorio_model::ProductionEntry;
+        metatorio_factorio_model::validate::profile::frame_profile(
             store,
             universe_doc,
             !recipes_only && effective.planning.preserve_existing_mechanics,
@@ -518,7 +504,7 @@ impl FactoryInputs<'_> {
         }
         if !recipes_only && effective.planning.preserve_existing_mechanics {
             let ctx = Context::new(store, &self.game);
-            for mechanic in metatorio_factorio_project::plan::existing::additional_located(
+            for mechanic in metatorio_factorio_model::plan::existing::additional_located(
                 &ctx,
                 universe_doc,
                 &entries,

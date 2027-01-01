@@ -1,9 +1,9 @@
 use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::{FusionGeneratorMechanic, GeneratorMechanic};
-use metatorio_factorio_project::ProductionEntry;
-use metatorio_factorio_project::TargetExpression;
-use metatorio_factorio_project::TargetTerm;
+use metatorio_factorio_model::ProductionEntry;
+use metatorio_factorio_model::TargetExpression;
+use metatorio_factorio_model::TargetTerm;
 
 fn turbine(fusion: bool) -> Value {
     let mut d = json!({

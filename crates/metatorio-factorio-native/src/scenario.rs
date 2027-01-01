@@ -6,10 +6,13 @@ use metatorio_core::{
     RecipeMechanic, Resource, Temperature,
 };
 use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, TemperatureEdit};
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
+    TargetId,
+};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
-    FactorySettings, FlowTarget, HistoryAction, MechanicId, MechanicListAction, ProductionEntry,
-    ProjectDocument, ProjectId, ProjectSettings, ScopeAction, TargetId,
+    AppDocument, AppMessage, FactoryDocument, FactorySettings, HistoryAction, MechanicListAction,
+    ProjectDocument, ProjectSettings, ScopeAction,
 };
 
 fn item(id: &str) -> IdWithQuality {

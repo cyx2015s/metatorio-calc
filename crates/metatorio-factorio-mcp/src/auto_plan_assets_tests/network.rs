@@ -2,7 +2,8 @@
 use super::*;
 use ecs_app::App;
 use metatorio_extensions::Extensions;
-use metatorio_factorio_project::{MechanicId, RuntimeState};
+use metatorio_factorio_model::MechanicId;
+use metatorio_factorio_project::RuntimeState;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::factorio::network::{
     FactoryClusterAnchor, FactoryClusterMember, FactoryClusterReport, FactoryClusterZone, Network,

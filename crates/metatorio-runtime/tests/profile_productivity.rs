@@ -1,7 +1,8 @@
 //! A technology may contain duplicate bonuses under the two possible names
 //! of a recipe. Only one name is live for this force.
 use metatorio_data::profile::{context_id, prepare};
-use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, SettingAction};
+use metatorio_factorio_model::{FactoryId, ProjectId};
+use metatorio_factorio_project::{AppMessage, SettingAction};
 use metatorio_runtime::{Runtime, productivity_view};
 use serde_json::json;
 

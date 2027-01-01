@@ -3,6 +3,7 @@
 use crate::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::{LocalActivity, Location, ProcessMechanic};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProductionEntry, ProjectId};
 use std::collections::HashMap;
 
 const P: ProjectId = ProjectId(1);

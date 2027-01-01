@@ -1,12 +1,24 @@
 //! Identity of a priced *external* resource. Conversion edges, overlapping
 //! temperature intervals and transport routes never make prices aliases.
 //! Only the historical ungraded Heat input maps to the HeatSupply LP row.
-use crate::{ExternalInput, ExternalPrice, RuntimeError};
+use metatorio_json::named_input;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalPrice {
+    #[serde(deserialize_with = "named_input")]
+    #[cfg_attr(feature="specta", specta(type = Resource))]
+    pub resource: Resource,
+    pub penalty: f64,
+}
+use crate::{ExternalInput, RuntimeError};
 use metatorio_core::resource::{FlowView, Resource};
 use metatorio_core::{DualVar, Location};
-use metatorio_solver::AIndexMap;
+use metatorio_sparse::AIndexMap;
 
-pub(crate) fn duplicate_price(message: String) -> RuntimeError {
+pub fn duplicate_price(message: String) -> RuntimeError {
     RuntimeError::Diagnostic(Box::new(crate::Diagnostic::new(
         "duplicate-external-price",
         message,
@@ -59,9 +71,9 @@ fn price_keys<'a>(
 /// the LP, even when the two values happen to agree.
 pub fn explicit_prices<'a>(
     rows: impl IntoIterator<Item = &'a ExternalInput<Resource>, IntoIter: ExactSizeIterator>,
-) -> Result<metatorio_solver::Sparse<Resource>, RuntimeError> {
+) -> Result<metatorio_sparse::Sparse<Resource>, RuntimeError> {
     let rows = rows.into_iter();
-    let mut prices = metatorio_solver::Sparse::default();
+    let mut prices = metatorio_sparse::Sparse::default();
     prices.reserve(rows.len());
     for row in rows {
         if !row.penalty.is_finite() || row.penalty < 0.0 {
@@ -89,7 +101,7 @@ pub fn explicit_prices<'a>(
 pub(crate) fn source_prices(
     quotes: &[ExternalInput<Resource>],
     natural: impl IntoIterator<Item = Resource>,
-) -> Result<metatorio_solver::Sparse<Resource>, RuntimeError> {
+) -> Result<metatorio_sparse::Sparse<Resource>, RuntimeError> {
     let mut prices = explicit_prices(quotes)?;
     for key in natural {
         prices.entry(key).or_insert(0.);
@@ -99,7 +111,7 @@ pub(crate) fn source_prices(
 
 /// Unlike Add, an explicit price edit may update an existing row. Keep its
 /// document ID, flow spelling, and position. New rows follow request order.
-pub(crate) fn price_edits<'a, K>(
+pub fn price_edits<'a, K>(
     rows: impl Iterator<Item = (K, &'a Resource)>,
     prices: &[ExternalPrice],
     default: Option<&Location>,

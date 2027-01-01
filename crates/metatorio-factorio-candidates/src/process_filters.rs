@@ -5,7 +5,7 @@ use bit_set::BitSet;
 use metatorio_core::{ProcessKey, Processes, process::FrozenProcess};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::processes::{ProcessCatalog, ProcessFilter};
-use metatorio_factorio_project::RuntimeError;
+use metatorio_factorio_model::RuntimeError;
 use std::sync::Arc;
 
 /// No index or mask in the unrestricted case. Otherwise all sites and
@@ -27,8 +27,7 @@ impl<'a> Selection<'a> {
         if filters.is_empty() {
             return Ok(Self::default());
         }
-        let mut selected =
-            metatorio_factorio_project::settings::process_filters::resolve(store, filters)?;
+        let mut selected = metatorio_factorio_model::process_filters::resolve(store, filters)?;
         let mut keep = BitSet::with_capacity(Processes::modes(store).len());
         for (index, source) in store
             .projection::<ProcessCatalog>()
@@ -37,7 +36,7 @@ impl<'a> Selection<'a> {
             .enumerate()
         {
             let mut include = |i| -> Result<(), RuntimeError> {
-                metatorio_factorio_project::check_solve_cancelled()?;
+                metatorio_factorio_model::check_solve_cancelled()?;
                 keep.insert(i);
                 Ok(())
             };

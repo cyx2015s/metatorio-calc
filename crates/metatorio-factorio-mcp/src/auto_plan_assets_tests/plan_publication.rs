@@ -1,7 +1,8 @@
 //! Force a real edit between publication and the read-only re-solve.
 //! The numerical job and the planner use independent per-factory queues.
 use super::*;
-use metatorio_factorio_project::{ScopeAction, SettingAction, SolveAction, TargetAction, TargetId};
+use metatorio_factorio_model::TargetId;
+use metatorio_factorio_project::{ScopeAction, SettingAction, SolveAction, TargetAction};
 use metatorio_runtime::Runtime;
 use std::sync::Mutex;
 

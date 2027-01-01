@@ -2,7 +2,7 @@
 //! no launch capacity for sale, and two physically different rocket grades.
 use super::{import, install, near, reopen, script, select_providers};
 use metatorio_factorio_catalog::processes::{DualVar, Location, Resource};
-use metatorio_factorio_project::{FactoryId, ProjectId};
+use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_games::Preference;
 use metatorio_runtime::{
     Runtime, ScopedSolution, SolveStatus, factorio::Project, solve::PlanMethod,

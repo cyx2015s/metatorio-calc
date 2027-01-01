@@ -69,8 +69,8 @@ tauri-plugin-process = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 
 [dev-dependencies]
+metatorio-factorio-model.workspace = true
 metatorio-factorio-host = { path = "../../crates/metatorio-factorio-host", default-features = false }
 tempfile = "3"
 specta-typescript = "=0.0.13"
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
-metatorio-factorio-project.workspace = true

@@ -3,14 +3,16 @@
 #[path = "support/edit_project.rs"]
 mod edit_project;
 use edit_project::P;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{NewMechanic, PrototypeRole};
+use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, DocumentUpdate, FactoryId, HistoryAction, MechanicKind,
-    PlanningAction, ScopeAction, SettingAction,
+    AppDocument, AppMessage, DocumentUpdate, HistoryAction, PlanningAction, ScopeAction,
+    SettingAction,
 };
 use metatorio_runtime::*;
 use serde_json::json;

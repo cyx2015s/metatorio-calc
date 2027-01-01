@@ -123,14 +123,14 @@ pub(crate) fn selected<'a>(
     games: &'a metatorio_games::Games,
     store: &'a metatorio_data::store::PrototypeStore,
     filters: &[metatorio_factorio_catalog::processes::ProcessFilter],
-) -> Result<Providers<'a>, metatorio_factorio_project::RuntimeError> {
+) -> Result<Providers<'a>, metatorio_factorio_model::RuntimeError> {
     let generator = games
         .select::<Candidates>(None)
-        .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?
+        .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?
         .provider;
     let variants = games
         .contributors::<Variants>()
-        .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?
+        .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?
         .into_iter()
         .map(|s| (s.id(), s.provider))
         .collect();

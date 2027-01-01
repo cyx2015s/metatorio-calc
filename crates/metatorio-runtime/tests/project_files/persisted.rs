@@ -2,15 +2,16 @@
 use super::{AppDocument, ProjectId, Runtime, fs, sample, write_document_file};
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     BeaconConfig, BoilerMechanic, DualVar, LocalActivity, Location, RecipeMechanic,
     dual_var::HeatTemperature,
 };
-use metatorio_factorio_project::{
-    AppMessage, BudgetEdit, FactoryId, MechanicId, MechanicKind, ProductionEntry, ProjectImport,
-    ScopeAction,
+use metatorio_factorio_model::{
+    FactoryId, MechanicId, ProductionEntry,
     budget::{Budget, Indicator},
 };
+use metatorio_factorio_project::{AppMessage, BudgetEdit, ProjectImport, ScopeAction};
 use serde_json::json;
 
 fn draft() -> AppDocument {
@@ -201,10 +202,8 @@ fn private_balance_rows_cannot_enter_through_offline_supply_budgets() {
 
 #[test]
 fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
-    use metatorio_factorio_project::{
-        HistoryAction,
-        budget::{LinearIndicator, LinearTerm, Measure},
-    };
+    use metatorio_factorio_model::budget::{LinearIndicator, LinearTerm, Measure};
+    use metatorio_factorio_project::HistoryAction;
     let local = FactoryId(2);
     let orbital = FactoryId(3);
     let quote = |location, flow| {

@@ -1,11 +1,8 @@
 //! Read-only, component-shaped publication for production editors.
 //! This boundary has no deserializer. Edits must use checked commands,
 //! including edits initiated by a host with an older component snapshot.
-pub use crate::MechanicKind;
-use crate::{
-    ExternalInput, FactoryId, FlowTarget, MechanicId, TargetExpressionId, TargetTerm,
-    document::ProjectContent, state::read::ReadRow, validate::MechanicPicker as Pick,
-};
+use crate::{document::ProjectContent, state::read::ReadRow, validate::MechanicPicker as Pick};
+pub use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     IdWithQuality, Location,
     dimensions::Dimensions,
@@ -14,6 +11,9 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeGroup as Group;
 use metatorio_factorio_catalog::preset::PrototypeRole;
 use metatorio_factorio_catalog::preset::{MechanicAction as Edit, SelectionEdit};
+use metatorio_factorio_model::{
+    ExternalInput, FactoryId, FlowTarget, MechanicId, TargetExpressionId, TargetTerm,
+};
 use serde::Serialize;
 
 mod preview;
@@ -35,7 +35,7 @@ pub struct EditorDocument {
 pub struct ProductionTable {
     pub id: FactoryId,
     pub name: String,
-    pub settings: crate::FactoryEnvironment,
+    pub settings: metatorio_factorio_model::FactoryEnvironment,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_location: Option<Location>,
     pub discover_sites: bool,
@@ -46,7 +46,7 @@ pub struct ProductionTable {
     pub strict_source: bool,
     pub strict_sink: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub budgets: Vec<crate::budget::Budget>,
+    pub budgets: Vec<metatorio_factorio_model::budget::Budget>,
     #[serde(skip_serializing_if = "crate::LocalSettings::is_empty")]
     pub overrides: crate::LocalSettings,
     #[serde(skip_serializing_if = "crate::settings::InspectionSettings::is_empty")]
@@ -99,15 +99,6 @@ impl ReadRow<'_> {
 /// A process selection determines which additional roles can be edited.
 pub fn required_selection(kind: MechanicKind) -> Option<PrototypeRole> {
     (kind == MechanicKind::Process).then_some(PrototypeRole::Process)
-}
-
-/// An analysis result has a selection, but is not yet a document entity.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Serialize)]
-pub struct PlanSelection {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub location: Option<Location>,
-    pub mechanic: ComponentValues,
 }
 
 // Presentation belongs to the game adapter. A host uses a selection's

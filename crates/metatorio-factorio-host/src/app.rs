@@ -21,8 +21,8 @@ use metatorio_factorio_catalog::prototype::{
     effective_recipe_categories, effective_resource_category, fluid_fuel_info, fluid_tags,
     item_fuel_info, item_tags,
 };
+use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_project::{
-    FactoryId, ProjectId,
     message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
     state::DispatchResult,
 };
@@ -96,7 +96,7 @@ pub(crate) fn with_runtime<T>(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectFileOpen {
-    pub notices: Vec<metatorio_factorio_project::Diagnostic>,
+    pub notices: Vec<metatorio_factorio_model::Diagnostic>,
     pub path: String,
     pub projects: Vec<ProjectId>,
     pub reused: bool,

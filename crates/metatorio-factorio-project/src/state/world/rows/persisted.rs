@@ -2,7 +2,8 @@
 //! Check the borrowed file payload before installing entities or replacing a
 //! file. Keep placeholders, disabled drafts and opaque inspector text intact.
 use super::*;
-use crate::{budget::Budget, document::annotations::RowBindings, validate::persisted_flow};
+use crate::document::annotations::RowBindings;
+use metatorio_factorio_model::{budget::Budget, validate::persisted_flow};
 
 impl ProjectDocument {
     pub(crate) fn validate_persisted(&self) -> Result<RowBindings, RuntimeError> {

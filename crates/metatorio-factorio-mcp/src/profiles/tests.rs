@@ -53,7 +53,7 @@ fn local_mcp(dir: &std::path::Path) -> FactoryTools {
 
 #[tokio::test]
 async fn both_scope_pages_warm_a_cold_catalog_before_issuing_the_edit_guard() {
-    use metatorio_factorio_project::ProjectId;
+    use metatorio_factorio_model::ProjectId;
     let dir = tempfile::tempdir().unwrap();
     let mcp = local_mcp(dir.path());
     let state = mcp.host.as_ref();
@@ -124,7 +124,7 @@ async fn missing_catalog_keeps_both_documents_readable_but_disables_dependent_to
         )
         .unwrap();
         r.remove_context("missing");
-        r.edit_guard(metatorio_factorio_project::ProjectId(1))
+        r.edit_guard(metatorio_factorio_model::ProjectId(1))
             .unwrap()
     };
     assert_ne!(offline.context_generation, 0);

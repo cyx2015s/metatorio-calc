@@ -221,8 +221,8 @@ impl Origins {
         solution: ProductionSolution<Resource, ExpandedVarId>,
         boundary: crate::boundary::Boundary<'_>,
         address: (
-            metatorio_factorio_project::ProjectId,
-            metatorio_factorio_project::FactoryId,
+            metatorio_factorio_model::ProjectId,
+            metatorio_factorio_model::FactoryId,
         ),
         solver: metatorio_solver::LpSolver,
         mut receipts: super::combustion::Receipts,

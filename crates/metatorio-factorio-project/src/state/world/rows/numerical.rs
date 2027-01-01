@@ -2,36 +2,36 @@
 //! A file ID can be reused. Check the frozen rows and current coefficients.
 use super::*;
 
-impl FactoryFrame {
-    pub fn world_values(&self, live: read::ReadScope<'_>) -> Option<Vec<f64>> {
-        let (w, id) = (live.w, live.id);
+impl read::ReadScope<'_> {
+    pub fn target_values_for(self, frame: &FactoryFrame) -> Option<Vec<f64>> {
+        let (w, id) = (self.w, self.id);
         if !w
             .get::<FrozenRows<ProductionEntry>>(id)?
-            .shares(&self.mechanics)
+            .shares(&frame.mechanics)
         {
             return None;
         }
-        if live.factory_environment() != &self.environment
-            || live.discover_sites() != self.discover_sites
-            || !self.budgets.is_empty()
-            || !live.budgets().is_empty()
-            || self.strict_source != live.strict_source()
-            || self.strict_sink != live.strict_sink()
-            || live.target_count() != self.targets.len()
-            || live.expression_count() != self.target_expressions.len()
-            || live.external_input_count() != self.external_inputs.len()
-            || !self.ordered_prices_match(live)
+        if self.factory_environment() != &frame.environment
+            || self.discover_sites() != frame.discover_sites
+            || !frame.budgets.is_empty()
+            || !self.budgets().is_empty()
+            || frame.strict_source != self.strict_source()
+            || frame.strict_sink != self.strict_sink()
+            || self.target_count() != frame.targets.len()
+            || self.expression_count() != frame.target_expressions.len()
+            || self.external_input_count() != frame.external_inputs.len()
+            || !self.ordered_prices_match(frame)
         {
             return None;
         }
-        let mut values = Vec::with_capacity(self.targets.len() + self.target_expressions.len());
-        for (e, t) in nodes::<TargetId>(w, id).zip(&self.targets) {
+        let mut values = Vec::with_capacity(frame.targets.len() + frame.target_expressions.len());
+        for (e, t) in nodes::<TargetId>(w, id).zip(&frame.targets) {
             if part::<Resource>(w, e) != &t.flow {
                 return None;
             }
             values.push(part::<Amount>(w, e).0);
         }
-        for (e, expr) in nodes::<TargetExpressionId>(w, id).zip(&self.target_expressions) {
+        for (e, expr) in nodes::<TargetExpressionId>(w, id).zip(&frame.target_expressions) {
             if !same_terms(w, e, &expr.terms) {
                 return None;
             }

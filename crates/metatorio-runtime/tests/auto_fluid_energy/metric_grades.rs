@@ -3,8 +3,8 @@
 use super::*;
 use metatorio_core::BoilerMechanic;
 use metatorio_core::PlanColumn;
-use metatorio_factorio_project::ProductionEntry;
-use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::ProductionEntry;
+use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
 
 fn fixture() -> Value {

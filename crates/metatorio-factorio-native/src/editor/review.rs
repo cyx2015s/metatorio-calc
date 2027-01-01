@@ -2,7 +2,8 @@
 //! the domain inspection, and commit only explicitly chosen stable IDs.
 use super::{ACCENT, Intent, Scope, View, WARN};
 use egui::{Button, Context, Label, RichText, ScrollArea, Ui};
-use metatorio_factorio_project::{AppMessage, MechanicId};
+use metatorio_factorio_model::MechanicId;
+use metatorio_factorio_project::AppMessage;
 use metatorio_runtime::{EditGuard, MachineReview};
 use std::collections::BTreeSet;
 

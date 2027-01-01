@@ -6,7 +6,7 @@ use metatorio_core::PlanColumn;
 mod edit_bench;
 mod inputs;
 use metatorio_factorio_candidates::FactoryInputs;
-use metatorio_factorio_project::frame::SourceSites;
+use metatorio_factorio_model::frame::SourceSites;
 
 use metatorio_core::mechanic::MechanicComponents;
 use metatorio_factorio_project::editor::{MechanicPreview, PreviewRows};
@@ -46,12 +46,12 @@ use serde::Serialize;
 
 use crate::solve::{ExpandedVarId, PhysicalProblem};
 use crate::solve::{SolveResult, SolveStatus, conversion::Origins};
-use metatorio_factorio_project::FactoryFrame;
+use metatorio_factorio_model::FactoryFrame;
+use metatorio_factorio_model::id::MechanicId;
+#[cfg(test)]
+use metatorio_factorio_model::id::{FactoryId, ProjectId};
 #[cfg(test)]
 use metatorio_factorio_project::document::{FactoryDocument, ProjectDocument};
-use metatorio_factorio_project::id::MechanicId;
-#[cfg(test)]
-use metatorio_factorio_project::id::{FactoryId, ProjectId};
 
 /// 只读预览与 LP 求解复用完全相同的逐机制展开实现。
 pub fn expand_located_mechanic(
@@ -66,10 +66,10 @@ pub fn expand_located_mechanic_with_costs(
     store: &PrototypeStore,
     base: &metatorio_core::GameState,
     mechanic: &PlanColumn,
-    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
+    costs: &metatorio_factorio_model::OrbitalTransportCosts,
 ) -> Result<Vec<(SolverFlow<Resource>, f64)>, String> {
     costs.validate()?;
-    metatorio_factorio_project::validate::check_profile_row(store, None, &mechanic.activity)
+    metatorio_factorio_model::validate::profile::check_profile_row(store, None, &mechanic.activity)
         .map_err(|e| e.to_string())?;
     let game = mechanic.location().map(|l| base.at(store, l));
     let expanded = column(
@@ -90,7 +90,7 @@ pub(crate) fn column(
     context: &Context<'_>,
     location: Option<&Location>,
     fields: MechanicComponents<'_>,
-    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
+    costs: &metatorio_factorio_model::OrbitalTransportCosts,
     lifts: Option<&metatorio_factorio_candidates::lifts::Lifts>,
 ) -> Result<Option<PhysicalColumn>, String> {
     let debit = |mass| lifts.map_or_else(DualVar::rocket_weight, |l| l.debit(mass).port());
@@ -130,26 +130,26 @@ fn preview_selected(inputs: &FactoryInputs<'_>) -> UniversePreview {
 /// complete problems and physical quote windows retain the original IDs.
 pub(crate) fn visit_universe_columns(
     inputs: &FactoryInputs<'_>,
-    rows: &[metatorio_factorio_project::ProductionEntry],
+    rows: &[metatorio_factorio_model::ProductionEntry],
     enumeration: &metatorio_factorio_candidates::Enumeration,
     mut emit: impl FnMut(
         MechanicId,
         &PlanColumn,
         SolverFlow<Resource>,
         f64,
-    ) -> Result<(), metatorio_factorio_project::RuntimeError>,
-) -> Result<(), metatorio_factorio_project::RuntimeError> {
+    ) -> Result<(), metatorio_factorio_model::RuntimeError>,
+) -> Result<(), metatorio_factorio_model::RuntimeError> {
     let store = inputs.store;
-    let project = inputs.settings;
-    let costs = &project.settings.orbital_transport_costs;
+    let project = inputs.rules;
+    let costs = &project.costs;
     costs
         .validate()
-        .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?;
+        .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?;
     let mut env_games = HashMap::new();
     let lifts = inputs.lifts();
     for entry in rows.iter().filter(|row| row.enabled) {
         if entry.id.0 % 256 == 0 {
-            metatorio_factorio_project::check_solve_cancelled()?;
+            metatorio_factorio_model::check_solve_cancelled()?;
         }
         let row = &entry.mechanic;
         let actual = enumeration.physical(entry.id, &row.activity);
@@ -162,7 +162,7 @@ pub(crate) fn visit_universe_columns(
             costs,
             Some(lifts),
         )
-        .map_err(metatorio_factorio_project::RuntimeError::InvalidValue)?;
+        .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?;
         if let Some((flow, cost)) = expanded {
             emit(entry.id, &entry.mechanic, flow, cost)?;
         }
@@ -184,24 +184,24 @@ pub(crate) struct RestrictedSites<'a> {
 pub(crate) fn build_universe_problem<'a>(
     inputs: &FactoryInputs<'_>,
     universe: &FactoryFrame,
-    metrics: impl IntoIterator<Item = &'a metatorio_factorio_project::budget::Indicator>,
+    metrics: impl IntoIterator<Item = &'a metatorio_factorio_model::budget::Indicator>,
     enumeration: &metatorio_factorio_candidates::Enumeration,
     restricted: Option<RestrictedSites<'_>>,
     mut origins: Option<&mut Origins>,
-) -> Result<PhysicalProblem, metatorio_factorio_project::RuntimeError> {
+) -> Result<PhysicalProblem, metatorio_factorio_model::RuntimeError> {
     let store = inputs.store;
-    let project = inputs.settings;
+    let project = inputs.rules;
     let source = inputs.frame();
     let accessibility = inputs.access;
     debug_assert_eq!(source.id, universe.id);
-    metatorio_factorio_project::validate::frame_profile(store, universe, false)?;
+    metatorio_factorio_model::validate::profile::frame_profile(store, universe, false)?;
     let sources = universe.source_prices(
         store,
         accessibility,
         metrics,
         restricted.as_ref().map_or(&[], |s| s.connections),
     )?;
-    let mut problem = crate::solve::inputs::balances(universe, project.settings.solver, sources)?;
+    let mut problem = crate::solve::inputs::balances(universe, project.solver, sources)?;
     let mut fuel = crate::solve::combustion::Inputs::default();
 
     visit_universe_columns(
@@ -217,7 +217,7 @@ pub(crate) fn build_universe_problem<'a>(
                 fuel.note(store, id, &row.activity);
             }
             problem.activities.activity(id, cost, flow).map_err(|_| {
-                metatorio_factorio_project::RuntimeError::InvalidValue(format!(
+                metatorio_factorio_model::RuntimeError::InvalidValue(format!(
                     "重复的工序编号 #{}",
                     mechanic.0
                 ))
@@ -248,7 +248,7 @@ pub(crate) fn build_universe_problem<'a>(
 pub(crate) fn solve_universe_probe(
     inputs: &FactoryInputs<'_>,
     universe: &FactoryFrame,
-) -> Result<SolveResult, metatorio_factorio_project::RuntimeError> {
+) -> Result<SolveResult, metatorio_factorio_model::RuntimeError> {
     solve_universe_inner(inputs, universe, None, None, None)
 }
 
@@ -263,7 +263,7 @@ pub(crate) struct PreparedUniverse {
 pub(crate) fn solve_for_calculation(
     inputs: &FactoryInputs<'_>,
     session: &metatorio_solver::EditSession,
-) -> Result<(SolveResult, Option<PreparedUniverse>), metatorio_factorio_project::RuntimeError> {
+) -> Result<(SolveResult, Option<PreparedUniverse>), metatorio_factorio_model::RuntimeError> {
     let mut model = None;
     let universe = inputs.frame();
     let result = solve_universe_inner(inputs, universe, Some(session), None, Some(&mut model))?;
@@ -278,10 +278,10 @@ pub(crate) fn solve_universe_inner(
     session: Option<&metatorio_solver::EditSession>,
     witnesses: Option<&mut Vec<MechanicId>>,
     output: Option<&mut Option<PreparedUniverse>>,
-) -> Result<SolveResult, metatorio_factorio_project::RuntimeError> {
+) -> Result<SolveResult, metatorio_factorio_model::RuntimeError> {
     let store = inputs.store;
-    let project = inputs.settings;
-    metatorio_factorio_project::check_solve_cancelled()?;
+    let project = inputs.rules;
+    metatorio_factorio_model::check_solve_cancelled()?;
     metatorio_factorio_project::validate::indicators(
         store,
         universe.budgets.iter().map(|b| &b.metric),
@@ -299,7 +299,7 @@ pub(crate) fn solve_universe_inner(
         .as_ref()
         .map(|_| crate::solve::support::ConversionSupport::collect(&problem, &routing.vent))
         .transpose()?;
-    metatorio_factorio_project::check_solve_cancelled()?;
+    metatorio_factorio_model::check_solve_cancelled()?;
     // Explicit fuel outlets can change sign with the target. Keep the
     // entire physical expansion and routing step for those rows.
     let output = output.filter(|_| witnesses.is_none() && !routing.active());
@@ -316,7 +316,7 @@ pub(crate) fn solve_universe_inner(
         session,
         output.as_ref().map(|_| &mut prepared),
     )?;
-    metatorio_factorio_project::check_solve_cancelled()?;
+    metatorio_factorio_model::check_solve_cancelled()?;
 
     let receipts = routing.decode(&mut solution)?;
     if witnesses.is_none()
@@ -341,7 +341,7 @@ pub(crate) fn solve_universe_inner(
         solution,
         boundary,
         (inputs.project, universe.id),
-        project.settings.solver,
+        project.solver,
         receipts,
     );
     if matches!(result.status, SolveStatus::Solved { .. }) {
@@ -381,7 +381,8 @@ pub(crate) mod tests {
 
     use super::*;
     use metatorio_core::{LocalActivity, RecipeMechanic};
-    use metatorio_factorio_project::document::{FlowTarget, ProductionEntry, ProjectSettings};
+    use metatorio_factorio_model::{FlowTarget, ProductionEntry};
+    use metatorio_factorio_project::document::ProjectSettings;
     use serde_json::json;
 
     fn item(name: &str) -> IdWithQuality {
@@ -456,24 +457,24 @@ pub(crate) mod tests {
             ]
             .into(),
             targets: vec![FlowTarget {
-                id: metatorio_factorio_project::id::TargetId(4),
+                id: metatorio_factorio_model::id::TargetId(4),
                 flow: Resource::new(Location::planet("nauvis"), DualVar::item(item("iron-ore"))),
                 amount: 1.0,
             }],
-            target_expressions: vec![metatorio_factorio_project::document::TargetExpression {
-                id: metatorio_factorio_project::id::TargetExpressionId(6),
+            target_expressions: vec![metatorio_factorio_model::TargetExpression {
+                id: metatorio_factorio_model::id::TargetExpressionId(6),
                 constant: 2.0,
                 terms: vec![
-                    metatorio_factorio_project::document::TargetTerm {
-                        id: metatorio_factorio_project::id::TargetTermId(7),
+                    metatorio_factorio_model::TargetTerm {
+                        id: metatorio_factorio_model::id::TargetTermId(7),
                         flow: Resource::new(
                             Location::planet("nauvis"),
                             DualVar::item(item("iron-ore")),
                         ),
                         coefficient: 1.0,
                     },
-                    metatorio_factorio_project::document::TargetTerm {
-                        id: metatorio_factorio_project::id::TargetTermId(8),
+                    metatorio_factorio_model::TargetTerm {
+                        id: metatorio_factorio_model::id::TargetTermId(8),
                         flow: Resource::new(Location::space(), DualVar::item(item("iron-ore"))),
                         coefficient: 1.0,
                     },
@@ -605,7 +606,7 @@ pub(crate) mod tests {
             ]
             .into(),
             targets: vec![FlowTarget {
-                id: metatorio_factorio_project::id::TargetId(5),
+                id: metatorio_factorio_model::id::TargetId(5),
                 flow: Resource::new(Location::space(), DualVar::item(item("iron-ore"))),
                 amount: 1.0,
             }],
@@ -675,7 +676,7 @@ pub(crate) mod tests {
             name: "source".into(),
             mechanics: Default::default(),
             targets: vec![FlowTarget {
-                id: metatorio_factorio_project::id::TargetId(5),
+                id: metatorio_factorio_model::id::TargetId(5),
                 flow: Resource::new(
                     Location::planet("nauvis"),
                     DualVar::item(item("iron-chunk")),
@@ -714,12 +715,12 @@ pub(crate) mod tests {
     #[test]
     fn vanilla_factory_auto_plan_iron_plate() {
         use crate::solve::Runtime;
+        use metatorio_factorio_model::FlowTarget;
+        use metatorio_factorio_model::id::FactoryId;
+        use metatorio_factorio_model::id::ProjectId;
         use metatorio_factorio_project::document::{
-            AppDocument, FactoryDocument, FactorySettings, FlowTarget, ProjectDocument,
-            ProjectSettings,
+            AppDocument, FactoryDocument, FactorySettings, ProjectDocument, ProjectSettings,
         };
-        use metatorio_factorio_project::id::FactoryId;
-        use metatorio_factorio_project::id::ProjectId;
 
         use metatorio_data::{RecipeComponent, types::Product};
 
@@ -731,7 +732,7 @@ pub(crate) mod tests {
                 ..FactorySettings::default()
             },
             targets: vec![FlowTarget {
-                id: metatorio_factorio_project::id::TargetId(3),
+                id: metatorio_factorio_model::id::TargetId(3),
                 flow: DualVar::item(item("iron-plate")).into(),
                 amount: 1.0,
             }],
@@ -817,7 +818,7 @@ pub(crate) mod tests {
             id: FactoryId(2),
             name: "iron".to_string(),
             targets: vec![FlowTarget {
-                id: metatorio_factorio_project::id::TargetId(3),
+                id: metatorio_factorio_model::id::TargetId(3),
                 flow: iron.clone(),
                 amount,
             }],
@@ -838,7 +839,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "full vanilla universe auto-plan (33k candidates); run with --release --ignored"]
     fn vanilla_auto_plan_finds_quantum_processor_without_target_location() {
-        use metatorio_factorio_project::document::{TargetExpression, TargetTerm};
+        use metatorio_factorio_model::{TargetExpression, TargetTerm};
 
         let quantum = item("quantum-processor");
         let result = plan_vanilla_universe(FactoryDocument {
@@ -846,11 +847,11 @@ pub(crate) mod tests {
             id: FactoryId(2),
             name: "vanilla quantum".to_string(),
             target_expressions: vec![TargetExpression {
-                id: metatorio_factorio_project::id::TargetExpressionId(3),
+                id: metatorio_factorio_model::id::TargetExpressionId(3),
                 constant: 1.0,
                 terms: vec![
                     TargetTerm {
-                        id: metatorio_factorio_project::id::TargetTermId(4),
+                        id: metatorio_factorio_model::id::TargetTermId(4),
                         flow: Resource::new(
                             Location::planet("aquilo"),
                             DualVar::item(quantum.clone()),
@@ -858,7 +859,7 @@ pub(crate) mod tests {
                         coefficient: 1.0,
                     },
                     TargetTerm {
-                        id: metatorio_factorio_project::id::TargetTermId(5),
+                        id: metatorio_factorio_model::id::TargetTermId(5),
                         flow: Resource::new(
                             Location::planet("nauvis"),
                             DualVar::item(quantum.clone()),

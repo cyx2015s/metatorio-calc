@@ -3,11 +3,12 @@ use super::*;
 use metatorio_core::resource::Resource;
 use metatorio_data::store::PrototypeGroup;
 mod numerical;
-use crate::FactoryFrame;
+use metatorio_factorio_model::FactoryFrame;
 mod persisted;
 pub(super) use persisted::check_numbers;
 mod transfer;
-use crate::document::{FactoryDocument, FrozenRows, ProductionEntry};
+use crate::document::FactoryDocument;
+use metatorio_factorio_model::{FrozenRows, ProductionEntry};
 use read::ReadRow;
 pub use transfer::ProjectDraft;
 
@@ -137,7 +138,7 @@ pub(in crate::state) struct Constraints {
     pub(in crate::state) discover_sites: bool,
     pub(in crate::state) strict_source: bool,
     pub(in crate::state) strict_sink: bool,
-    pub(in crate::state) budgets: Vec<crate::budget::Budget>,
+    pub(in crate::state) budgets: Vec<metatorio_factorio_model::budget::Budget>,
 }
 
 fn setup_project(
@@ -145,7 +146,7 @@ fn setup_project(
     id: Entity,
     rev: u64,
     settings: &crate::ProjectSettings,
-    planning: &crate::document::PlanningPreferences,
+    planning: &metatorio_factorio_model::PlanningPreferences,
     inspection: &InspectionSettings,
 ) {
     invalidate(w, id, rev);
@@ -220,7 +221,7 @@ impl Edit<'_> {
         w.insert(id, Constraints::default());
         w.insert(
             id,
-            crate::FactoryEnvironment {
+            metatorio_factorio_model::FactoryEnvironment {
                 planet: store
                     .is_none_or(|catalog| catalog.get(PrototypeGroup::Planet, "nauvis").is_some())
                     .then(|| "nauvis".into()),
@@ -303,33 +304,36 @@ impl Edit<'_> {
     }
 }
 
-impl FactoryFrame {
-    fn matches(&self, live: read::ReadScope<'_>) -> bool {
-        let (w, id) = (live.w, live.id);
-        if live.strict_source() != self.strict_source
-            || live.strict_sink() != self.strict_sink
-            || live.budgets() != self.budgets
-            || live.len() != self.mechanics.len()
-            || live.external_input_count() != self.external_inputs.len()
-            || live.target_count() != self.targets.len()
-            || live.expression_count() != self.target_expressions.len()
+impl read::ReadScope<'_> {
+    pub(crate) fn matches_source(self, frame: &FactoryFrame) -> bool {
+        let (w, id) = (self.w, self.id);
+        if self.key() != frame.id
+            || self.factory_environment() != &frame.environment
+            || self.discover_sites() != frame.discover_sites
+            || self.strict_source() != frame.strict_source
+            || self.strict_sink() != frame.strict_sink
+            || self.budgets() != frame.budgets
+            || self.len() != frame.mechanics.len()
+            || self.external_input_count() != frame.external_inputs.len()
+            || self.target_count() != frame.targets.len()
+            || self.expression_count() != frame.target_expressions.len()
         {
             return false;
         }
-        nodes::<TargetId>(w, id).zip(&self.targets).all(|(e, t)| {
+        nodes::<TargetId>(w, id).zip(&frame.targets).all(|(e, t)| {
             *part::<TargetId>(w, e) == t.id
                 && part::<Amount>(w, e).0 == t.amount
                 && part::<Resource>(w, e) == &t.flow
         }) && nodes::<TargetExpressionId>(w, id)
-            .zip(&self.target_expressions)
+            .zip(&frame.target_expressions)
             .all(|(e, expr)| {
                 *part::<TargetExpressionId>(w, e) == expr.id
                     && part::<Constant>(w, e).0 == expr.constant
                     && same_terms(w, e, &expr.terms)
             })
-            && self.same_prices(live)
-            && (part::<FrozenRows<ProductionEntry>>(w, id).shares(&self.mechanics)
-                || self.mechanics.iter().zip(live.rows()).all(|(m, row)| {
+            && self.same_prices(frame)
+            && (part::<FrozenRows<ProductionEntry>>(w, id).shares(&frame.mechanics)
+                || frame.mechanics.iter().zip(self.rows()).all(|(m, row)| {
                     m.id == row.id
                         && m.enabled == row.enabled
                         && m.mechanic.location() == row.location
@@ -339,20 +343,20 @@ impl FactoryFrame {
 
     // A cached matrix uses the original column order. A solve receipt may
     // outlive a display reorder, but each purchase still has to match once.
-    fn ordered_prices_match(&self, live: read::ReadScope<'_>) -> bool {
-        nodes::<ExternalInputId>(live.w, live.id)
-            .zip(&self.external_inputs)
-            .all(|(e, p)| *part::<ExternalInputId>(live.w, e) == p.id && same_price(live.w, e, p))
+    fn ordered_prices_match(self, frame: &FactoryFrame) -> bool {
+        nodes::<ExternalInputId>(self.w, self.id)
+            .zip(&frame.external_inputs)
+            .all(|(e, p)| *part::<ExternalInputId>(self.w, e) == p.id && same_price(self.w, e, p))
     }
 
-    fn same_prices(&self, live: read::ReadScope<'_>) -> bool {
-        if self.ordered_prices_match(live) {
+    fn same_prices(self, frame: &FactoryFrame) -> bool {
+        if self.ordered_prices_match(frame) {
             return true;
         }
-        let mut seen = vec![false; self.external_inputs.len()];
-        self.external_inputs.iter().all(|p| {
-            lookup(live.w, live.id, p.id).is_some_and(|(i, e)| {
-                !std::mem::replace(&mut seen[i], true) && same_price(live.w, e, p)
+        let mut seen = vec![false; frame.external_inputs.len()];
+        frame.external_inputs.iter().all(|p| {
+            lookup(self.w, self.id, p.id).is_some_and(|(i, e)| {
+                !std::mem::replace(&mut seen[i], true) && same_price(self.w, e, p)
             })
         })
     }
@@ -369,15 +373,6 @@ fn same_terms(w: &World, e: Entity, terms: &[TargetTerm<Resource>]) -> bool {
                 && part::<Coefficient>(w, t).0 == row.coefficient
                 && part::<Resource>(w, t) == &row.flow
         })
-}
-
-impl FactoryFrame {
-    pub(crate) fn matches_source(&self, live: read::ReadScope<'_>) -> bool {
-        live.key() == self.id
-            && live.factory_environment() == &self.environment
-            && live.discover_sites() == self.discover_sites
-            && self.matches(live)
-    }
 }
 
 fn inspectors(w: &World, project: Entity) -> Arc<InspectionRegistry> {
@@ -428,7 +423,7 @@ impl Node for FactoryDocument {
     }
     fn read(w: &World, id: Entity) -> Self {
         let c = part::<Constraints>(w, id);
-        let site = part::<crate::FactoryEnvironment>(w, id);
+        let site = part::<metatorio_factorio_model::FactoryEnvironment>(w, id);
         Self {
             id: *part(w, id),
             name: part::<Title>(w, id).0.clone(),

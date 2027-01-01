@@ -4,9 +4,10 @@
 //! serialized keys. The file scanner and callers with a decoded Value follow
 //! the same path, keeping only a single mechanism's projection at a time.
 use super::{AppDocument, RuntimeError, Value, unknown};
-use crate::{FactoryDocument, ProductionEntry, ProjectDocument};
+use crate::{FactoryDocument, ProjectDocument};
 use metatorio_core::PlanColumn;
 use metatorio_core::process::offshore;
+use metatorio_factorio_model::ProductionEntry;
 
 pub(super) fn check(doc: &AppDocument, input: &Value) -> Result<(), RuntimeError> {
     Node::Document(doc)

@@ -2,10 +2,13 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality, Location, dual_var::HeatTemperature};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::{
+    Diagnostic, ExternalInputId, ExternalPrice, FactoryId, ProjectId, TargetExpressionId, TargetId,
+    TargetTermId,
+};
 use metatorio_factorio_project::{
-    AppMessage, Diagnostic, ExpressionTerm, ExternalInputAction, ExternalInputId, ExternalPrice,
-    FactoryId, NewTarget, ProjectId, RuntimeState, ScopeAction, TargetAction,
-    TargetExpressionAction, TargetExpressionId, TargetId, TargetTermId,
+    AppMessage, ExpressionTerm, ExternalInputAction, NewTarget, RuntimeState, ScopeAction,
+    TargetAction, TargetExpressionAction,
 };
 use metatorio_runtime::*;
 use serde_json::json;

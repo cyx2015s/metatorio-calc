@@ -3,7 +3,7 @@
 use super::*;
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, Location};
-use metatorio_factorio_project::{FactoryId, MechanicId, ProjectId, budget::BudgetUsage};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId, budget::BudgetUsage};
 use metatorio_runtime::{
     MechanicSolution, ResourceBalance,
     analysis::SupplyUsage,

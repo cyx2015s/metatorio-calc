@@ -4,10 +4,12 @@
 //! is included in the timings. Use --release --no-default-features --features highs.
 use metatorio_core::{DualVar, LocalActivity, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
-    FlowTarget, MechanicId, ProductionEntry, ProjectDocument, ProjectId, ScopeAction, TargetAction,
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
     TargetId,
+};
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, FactoryDocument, ProjectDocument, ScopeAction, TargetAction,
 };
 use metatorio_runtime::*;
 use serde_json::json;

@@ -1,5 +1,6 @@
 //! A force decision removes production routes. Historical rows and budgets
 //! retain their original meaning until the user explicitly edits them.
+use metatorio_core::mechanic::MechanicKind;
 #[cfg(feature = "highs")]
 use metatorio_core::{
     AccessibilityOptions, Context, GameState, compute_accessibility, expand::expand_components,
@@ -11,16 +12,17 @@ use metatorio_data::{
 };
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId, RuntimeError};
 use metatorio_factorio_project::{
-    AppMessage, FactoryId, HistoryAction, LpSolver, MechanicId, MechanicKind, MechanicListAction,
-    ProjectId, RecipeProductivity, RuntimeError, RuntimeState, ScopeAction, SettingAction,
-    settings, validate,
+    AppMessage, HistoryAction, MechanicListAction, RecipeProductivity, RuntimeState, ScopeAction,
+    SettingAction, settings, validate,
 };
 use metatorio_runtime::*;
+use metatorio_solver::LpSolver;
 use serde_json::json;
 #[cfg(feature = "highs")]
 use {
-    metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
+    metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
     metatorio_runtime::analysis::AnalysisQuery,
 };
 

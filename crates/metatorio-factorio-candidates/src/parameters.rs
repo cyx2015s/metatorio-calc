@@ -151,7 +151,7 @@ impl<'a> Parameters<'a> {
         remote: &mut RemoteGrades,
     ) -> Result<(), String> {
         let store = self.inputs.store;
-        let project = self.inputs.settings;
+        let project = self.inputs.rules;
         let frame = self.inputs.frame();
         let game = self.inputs.environment(host);
         let ctx = Context::new(store, &game);

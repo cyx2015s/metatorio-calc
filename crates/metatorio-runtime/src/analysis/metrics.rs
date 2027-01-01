@@ -10,9 +10,9 @@ use metatorio_core::DualVar;
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{Location, mechanic::MechanicRefs};
 #[cfg(feature = "highs")]
-use metatorio_factorio_project::budget::Measure;
-use metatorio_factorio_project::budget::{Budget, Indicator};
-use metatorio_factorio_project::{FactoryFrame, MechanicId, ProductionEntry};
+use metatorio_factorio_model::budget::Measure;
+use metatorio_factorio_model::budget::{Budget, Indicator};
+use metatorio_factorio_model::{FactoryFrame, MechanicId, ProductionEntry};
 use metatorio_production::IndexKey;
 use metatorio_production::{
     BalanceModel, ProblemSize, ProductionSolution,
@@ -275,7 +275,7 @@ fn project_metric<'a, C: IndexKey>(
     model.try_metric(
         |id, spec| {
             if count.is_multiple_of(4096) {
-                metatorio_factorio_project::check_solve_cancelled()?;
+                metatorio_factorio_model::check_solve_cancelled()?;
             }
             count += 1;
             let origin = match native(id) {
@@ -354,7 +354,7 @@ fn solve<'a>(
             Ok((model.decode(solution), usage))
         }
         Err(e) => {
-            metatorio_factorio_project::check_solve_cancelled()?;
+            metatorio_factorio_model::check_solve_cancelled()?;
             let (no_provider, no_consumer) = model.into_missing_directions(&e);
             Ok((
                 ProductionSolution::NotSolved {

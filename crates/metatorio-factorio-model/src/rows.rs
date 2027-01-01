@@ -104,7 +104,7 @@ impl<T: Clone> IntoIterator for MechanicRows<T> {
 /// planning and file export) and a compact list for numerical solves. Hold
 /// weak references only. When every row is enabled both views share storage.
 #[derive(Clone)]
-pub(crate) struct FrozenRows<T>(Arc<std::sync::Mutex<Frozen<T>>>);
+pub struct FrozenRows<T>(Arc<std::sync::Mutex<Frozen<T>>>);
 
 struct Frozen<T> {
     all: std::sync::Weak<Vec<T>>,
@@ -120,13 +120,13 @@ impl<T> Default for FrozenRows<T> {
     }
 }
 impl<T> FrozenRows<T> {
-    pub(crate) fn shares(&self, rows: &MechanicRows<T>) -> bool {
+    pub fn shares(&self, rows: &MechanicRows<T>) -> bool {
         let slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let ptr = Arc::as_ptr(&rows.0);
         slot.all.as_ptr() == ptr || slot.active.as_ptr() == ptr
     }
 
-    pub(crate) fn view(
+    pub fn view(
         &self,
         active_only: bool,
         build: impl FnOnce() -> (Vec<T>, bool),
@@ -186,5 +186,26 @@ mod tests {
         all.retain(|_| false);
         assert!(all.is_empty());
         assert_eq!(copied.get(), 3);
+    }
+}
+
+/// One production decision, with its own identity and optional placement.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ProductionEntry {
+    pub id: crate::MechanicId,
+    pub enabled: bool,
+    pub mechanic: metatorio_core::PlanColumn,
+}
+impl Default for ProductionEntry {
+    fn default() -> Self {
+        Self {
+            id: Default::default(),
+            enabled: true,
+            mechanic: metatorio_core::mechanic::MechanicKind::Recipe
+                .default_activity()
+                .expect("recipe is supported")
+                .into(),
+        }
     }
 }

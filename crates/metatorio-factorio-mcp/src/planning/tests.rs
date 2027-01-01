@@ -1,10 +1,11 @@
 //! Index counts and differential checks for the component-shaped MCP payload.
 //! The reference serializes every row before trimming.
 use super::*;
-use metatorio_factorio_project::{
-    AppDocument, FactoryDocument, FactoryId, ProjectDocument, RuntimeState,
+use metatorio_factorio_model::{
+    FactoryId,
     budget::{Budget, Indicator},
 };
+use metatorio_factorio_project::{AppDocument, FactoryDocument, ProjectDocument, RuntimeState};
 
 fn example(n: usize) -> RuntimeState {
     let projects = serde_json::from_value(json!([{
@@ -207,7 +208,7 @@ fn settings_windows_keep_defaults_effective_and_local_collections_distinct() {
         assert_eq!(report.totals[path], total);
         assert!(report.truncated.iter().any(|p| p == path));
     }
-    for target in [FactoryId(2), metatorio_factorio_project::FactoryId(3)] {
+    for target in [FactoryId(2), metatorio_factorio_model::FactoryId(3)] {
         let scope = view.scope(id, target).unwrap();
         let mut report = PageReport::default();
         let settings = view.resolved_settings(id, Some(target)).unwrap();

@@ -2,8 +2,9 @@
 //! snapshot. Neither the row editor nor the document is a writable draft.
 use super::{ACCENT, Intent, Scope, View, WARN};
 use egui::{Align, Button, Color32, Context, Label, Layout, RichText, ScrollArea, Ui, vec2};
+use metatorio_factorio_model::Diagnostic;
 use metatorio_factorio_project::{
-    AppMessage, Diagnostic, ResolvedSettings, ScopeAction, SettingAction, SettingKey as Key,
+    AppMessage, ResolvedSettings, ScopeAction, SettingAction, SettingKey as Key,
     settings::{SettingField as _, fields},
 };
 use metatorio_runtime::{EditGuard, Runtime};

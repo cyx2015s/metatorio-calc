@@ -27,7 +27,8 @@ fn project() -> ProjectDocument {
 
 #[test]
 fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
-    use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, SettingAction};
+    use metatorio_factorio_model::{FactoryId, ProjectId};
+    use metatorio_factorio_project::{AppMessage, SettingAction};
     let p = ProjectId(1);
     let target = FactoryId(2);
     for field in fields::CATALOG {
@@ -433,7 +434,8 @@ fn a_wider_registry_cannot_mask_tracked_settings() {
 
 #[test]
 fn foreign_settings_are_rejected_before_an_import_starts() {
-    use metatorio_factorio_project::{AppDocument, RuntimeError, RuntimeState};
+    use metatorio_factorio_model::RuntimeError;
+    use metatorio_factorio_project::{AppDocument, RuntimeState};
 
     let mut provider = builtin_settings().clone();
     provider.register::<StressLimit>().unwrap();
@@ -474,7 +476,8 @@ fn foreign_settings_are_rejected_before_an_import_starts() {
 
 #[test]
 fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
-    use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, RuntimeState, ScopeAction};
+    use metatorio_factorio_model::{FactoryId, ProjectId};
+    use metatorio_factorio_project::{AppMessage, RuntimeState, ScopeAction};
     let mut state = RuntimeState::new(
         serde_json::from_value(json!({"projects":[{
             "id":1, "factories":[{"id":2}], "universes":[{"id":3}]
@@ -522,8 +525,9 @@ fn resetting_and_detaching_fields_reject_unregistered_keys_atomically() {
 
 #[test]
 fn offline_noop_preserves_the_link_but_explicit_equal_writes_pin_it() {
+    use metatorio_factorio_model::{FactoryId, ProjectId};
     use metatorio_factorio_project::{
-        AppMessage, FactoryId, PlanningAction, ProjectId, RuntimeState, ScopeAction, SettingAction,
+        AppMessage, PlanningAction, RuntimeState, ScopeAction, SettingAction,
     };
     let project = ProjectId(1);
     for target in [FactoryId(2), FactoryId(3)] {
@@ -591,8 +595,9 @@ fn offline_noop_preserves_the_link_but_explicit_equal_writes_pin_it() {
 
 #[test]
 fn offline_list_commands_obey_the_same_checks_before_changing_history() {
+    use metatorio_factorio_model::{FactoryId, ProjectId};
     use metatorio_factorio_project::{
-        AppMessage, FactoryId, PlanningAction, ProjectId, RuntimeState, ScopeAction, SettingAction,
+        AppMessage, PlanningAction, RuntimeState, ScopeAction, SettingAction,
     };
     let project = ProjectId(1);
     let mut state = RuntimeState::new(serde_json::from_value(json!({"projects":[{
@@ -614,7 +619,7 @@ fn offline_list_commands_obey_the_same_checks_before_changing_history() {
     state.undo().unwrap();
     let before = state.checkpoint();
     let view = state.read_snapshot();
-    let mut plan = metatorio_factorio_project::AutoBeaconPlan::default();
+    let mut plan = metatorio_factorio_model::AutoBeaconPlan::default();
     plan.module_config
         .beacons
         .push(metatorio_core::BeaconConfig {

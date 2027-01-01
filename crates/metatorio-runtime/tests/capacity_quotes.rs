@@ -7,12 +7,13 @@ mod order;
 use metatorio_core::{
     DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location, RecipeMechanic,
 };
+use metatorio_factorio_model::{ExternalInputId, MechanicId, TargetId};
 use metatorio_factorio_output::SolvedActivity;
-use metatorio_factorio_project::{ExternalInputId, LpSolver, MechanicId, TargetId};
 use metatorio_runtime::{
     analysis::{AnalysisQuery, AnalysisResult, PriceReport, RecipeStatus},
     *,
 };
+use metatorio_solver::LpSolver;
 use order::{F, P, U};
 use serde_json::json;
 

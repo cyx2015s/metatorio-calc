@@ -1,6 +1,7 @@
-use crate::{ProjectSettings, ResolvedSettings, RuntimeError};
+use crate::{ProjectSettings, ResolvedSettings};
 use metatorio_core::AccessibilityOptions;
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::RuntimeError;
 impl ResolvedSettings {
     pub fn accessibility_options(
         &self,

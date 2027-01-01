@@ -11,7 +11,7 @@ pub use publication::AnalysisRun;
 mod quotes;
 use metatorio_core::resource::FlowView;
 pub use metatorio_core::resource::Resource;
-use metatorio_factorio_project::budget::{Budget, BudgetUsage, Indicator};
+use metatorio_factorio_model::budget::{Budget, BudgetUsage, Indicator};
 pub(crate) use metrics::{solve_candidate_budgets, solve_document_budgets};
 pub use pricing::{
     BudgetPrice, PriceCoefficient, PriceReport, RecipePrice, RecipeStatus, ShadowPrice,
@@ -23,16 +23,16 @@ use crate::ExpandedVarId;
 use crate::Runtime;
 use crate::solve::FactorySnapshot;
 use metatorio_factorio_candidates::MeasuredGrades;
-use metatorio_factorio_project::check_solve_cancelled;
-use metatorio_factorio_project::plan::{Candidate, PlanColumn, PlanEntry, PlanUsage};
-use metatorio_factorio_project::{ProjectId, RuntimeError};
+use metatorio_factorio_model::check_solve_cancelled;
+use metatorio_factorio_model::plan::{Candidate, PlanColumn, PlanEntry, PlanUsage};
+use metatorio_factorio_model::{ProjectId, RuntimeError};
 use metatorio_production::analysis::{FrontierOptions, Model};
 use metatorio_solver::{LpSolution, lp_model::ResolutionError};
 use metrics::Columns;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -46,7 +46,7 @@ pub enum AnalysisQuery {
     Frontier {
         x: Indicator,
         y: Indicator,
-        #[serde(deserialize_with = "metatorio_factorio_project::budget::requested_budgets")]
+        #[serde(deserialize_with = "metatorio_factorio_model::budget::requested_budgets")]
         #[cfg_attr(feature = "specta", specta(type = Vec<Budget>))]
         budgets: Vec<Budget>,
         budget: usize,
@@ -300,7 +300,7 @@ impl FactorySnapshot {
             .flatten()
             .chain(limits.iter().map(|b| &b.metric));
         if axes.is_some() {
-            metatorio_factorio_project::budget::validate_definitions(metrics.clone())?;
+            metatorio_factorio_model::budget::validate_definitions(metrics.clone())?;
         }
         metatorio_factorio_project::validate::indicators(store, metrics.clone())?;
         let mut search = AnalysisSearch {
@@ -330,7 +330,7 @@ impl FactorySnapshot {
                 current
             };
             check_solve_cancelled()?;
-            let build = |doc: &metatorio_factorio_project::FactoryFrame| {
+            let build = |doc: &metatorio_factorio_model::FactoryFrame| {
                 crate::universe::build_universe_problem(
                     &inputs,
                     doc,

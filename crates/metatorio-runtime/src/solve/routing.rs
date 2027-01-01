@@ -113,7 +113,7 @@ impl Routing {
     ) -> Result<
         (
             ProductionSolution<Resource, ExpandedVarId>,
-            Vec<metatorio_factorio_project::budget::BudgetUsage>,
+            Vec<metatorio_factorio_model::budget::BudgetUsage>,
         ),
         RuntimeError,
     > {

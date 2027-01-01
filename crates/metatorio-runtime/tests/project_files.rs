@@ -1,7 +1,8 @@
 //! Boundaries shared by desktop and headless file operations.
+use metatorio_factorio_model::ProjectId;
 use metatorio_factorio_project::ScopeAction;
 use metatorio_factorio_project::{
-    AppDocument, ProjectDocument, ProjectId, RuntimeState, settings::fields, write_document_file,
+    AppDocument, ProjectDocument, RuntimeState, settings::fields, write_document_file,
 };
 use metatorio_runtime::Runtime;
 use std::fs;
@@ -255,7 +256,7 @@ fn raw_reader_handles_the_serde_nesting_limit_and_disjoint_key_scopes() {
 
 #[test]
 fn generic_flow_records_deserialize_external_types_without_a_runtime_trait() {
-    use metatorio_factorio_project::{FlowTarget, TargetExpression, TargetTerm};
+    use metatorio_factorio_model::{FlowTarget, TargetExpression, TargetTerm};
 
     #[derive(Default, serde::Deserialize)]
     struct Ore<'a>(&'a str);
@@ -667,9 +668,8 @@ fn high_project_ids_remain_distinct_across_close_undo_redo_and_reimport() {
 
 #[test]
 fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
-    use metatorio_factorio_project::{
-        AppMessage, FactoryId, ProjectImport, TargetExpressionAction, TargetExpressionId,
-    };
+    use metatorio_factorio_model::{FactoryId, TargetExpressionId};
+    use metatorio_factorio_project::{AppMessage, ProjectImport, TargetExpressionAction};
     let mut state = RuntimeState::default();
     let input = serde_json::json!({"projects":[{"id":1,"factories":[
         {"id":2,"target_expressions":[{"id":JS_MAX}]}
@@ -764,9 +764,11 @@ fn allocations_skip_reserved_ids_even_when_the_cursor_reaches_the_sparse_range()
 
 #[test]
 fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
+    use metatorio_factorio_model::{
+        ExternalInputId, FactoryId, RuntimeError, TargetExpressionId, TargetId, TargetTermId,
+    };
     use metatorio_factorio_project::{
-        AppMessage, ExpressionTerm, ExternalInputAction, ExternalInputId, FactoryId, RuntimeError,
-        TargetAction, TargetExpressionAction, TargetExpressionId, TargetId, TargetTermId,
+        AppMessage, ExpressionTerm, ExternalInputAction, TargetAction, TargetExpressionAction,
     };
     let mut state = RuntimeState::new(
         serde_json::from_str(r#"{"projects":[{"id":1,"factories":[{"id":2}]}]}"#).unwrap(),
@@ -850,11 +852,11 @@ fn trusted_in_memory_documents_keep_internal_ids_outside_the_file_contract() {
     );
     let mut state = RuntimeState::new(doc.clone()).unwrap();
     let factory = state
-        .read_scope(ProjectId(1), metatorio_factorio_project::FactoryId(2))
+        .read_scope(ProjectId(1), metatorio_factorio_model::FactoryId(2))
         .unwrap();
     assert_eq!(
         factory.row_id(0),
-        Some(metatorio_factorio_project::MechanicId(u64::MAX))
+        Some(metatorio_factorio_model::MechanicId(u64::MAX))
     );
     assert_eq!(state.read_snapshot().export_document(), doc);
     assert_eq!(state.allocate_id::<u64>(), 3);

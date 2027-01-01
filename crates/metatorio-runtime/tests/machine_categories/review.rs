@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
 
 fn fixture(target: FactoryId) -> Runtime {
     let mut rt = runtime(recipe("preset", "plain"), true);

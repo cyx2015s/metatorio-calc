@@ -1,7 +1,7 @@
 //! Real-context tests of the actual MCP handlers, including asynchronous writeback.
 //! No GUI, running game, network listener or user application directory is needed.
 use super::*;
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -632,7 +632,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     .unwrap();
     assert_eq!(
         undo.history.focus.unwrap().target,
-        Some(metatorio_factorio_project::FactoryId(2).into())
+        Some(metatorio_factorio_model::FactoryId(2).into())
     );
     let restored = metatorio_factorio_host::app::sync_document(&mcp.host, Some(delta.revision))
         .await
@@ -662,9 +662,8 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
 
 #[tokio::test]
 async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
-    use metatorio_factorio_project::{
-        AppDocument, HistoryAction, RuntimeState, budget::LinearIndicator,
-    };
+    use metatorio_factorio_model::budget::LinearIndicator;
+    use metatorio_factorio_project::{AppDocument, HistoryAction, RuntimeState};
 
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);

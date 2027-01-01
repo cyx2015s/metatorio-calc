@@ -7,11 +7,13 @@ use metatorio_factorio_catalog::processes::{
     Declaration, DimensionValue, Dimensions, Location, Process, Processes, Resource,
     compiled_provider,
 };
+use metatorio_factorio_model::{
+    Diagnostic, FactoryId, ProjectId, TargetId,
+    budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
+};
 use metatorio_factorio_project::editor::ProcessSearch;
 use metatorio_factorio_project::{
-    AppMessage, BudgetEdit, Diagnostic, FactoryId, ProjectId, ScopeAction, SettingAction,
-    SettingValue, TargetAction, TargetId,
-    budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
+    AppMessage, BudgetEdit, ScopeAction, SettingAction, SettingValue, TargetAction,
     settings::fields::AllAccessible,
 };
 use metatorio_games::{Preference, Provider};

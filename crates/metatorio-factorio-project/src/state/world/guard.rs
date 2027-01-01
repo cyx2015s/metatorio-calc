@@ -1,8 +1,8 @@
 //! Edit lifetimes belong to the entities. A reader pinning a frame may
 //! take a compact immutable snapshot of just the versions it can display.
 use super::*;
-use crate::Diagnostic;
 use crate::settings::{SettingField as _, fields};
+use metatorio_factorio_model::Diagnostic;
 
 /// Last publication that changed the numerical inputs of each live scope.
 /// A metadata edit or pure reorder keeps its previous solution. A round trip

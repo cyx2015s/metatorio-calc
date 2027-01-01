@@ -1,8 +1,9 @@
 //! A community editor needs only the Factorio reader and the game SDK.
 use ecs_app::App;
 use metatorio_factorio_insights::review::{self, IncludeDisabled, Review, ReviewNote, Status};
+use metatorio_factorio_model::MechanicId;
 use metatorio_factorio_project::{
-    AppMessage, MechanicId, MechanicListAction, ScopeAction, state::RowAnnotation,
+    AppMessage, MechanicListAction, ScopeAction, state::RowAnnotation,
 };
 use metatorio_games::{Editable, Games, Preference, Provider, Session, Writable};
 use metatorio_runtime::factorio::{self, Project};

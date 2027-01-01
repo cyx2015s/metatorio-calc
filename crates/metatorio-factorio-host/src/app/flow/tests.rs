@@ -4,7 +4,8 @@ use crate::app::DEMO_DUMP;
 use metatorio_core::{DualVar, IdWithQuality, Location, Resource};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::{MechanicAction, TemperatureEdit};
-use metatorio_factorio_project::{AppDocument, AppMessage, FactoryId, HistoryAction, ScopeAction};
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_project::{AppDocument, AppMessage, HistoryAction, ScopeAction};
 use metatorio_runtime::Runtime;
 use serde_json::{Value, json};
 
@@ -262,7 +263,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     // operating point is identical. The return loop survives both views.
     let before = host.runtime.lock().unwrap().state().checkpoint();
     let planned = metatorio_factorio_catalog::preset::NewMechanic::new(
-        metatorio_factorio_project::MechanicKind::Process,
+        metatorio_core::mechanic::MechanicKind::Process,
     )
     .with(metatorio_factorio_catalog::preset::MechanicAction::Select(
         metatorio_factorio_catalog::preset::SelectionEdit::Process(key("cycle")),
@@ -288,7 +289,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     );
     let peer = Location::orbit("cold").named("dock");
     let drop = metatorio_factorio_catalog::preset::NewMechanic::new(
-        metatorio_factorio_project::MechanicKind::Process,
+        metatorio_core::mechanic::MechanicKind::Process,
     )
     .with(MechanicAction::Select(
         metatorio_factorio_catalog::preset::SelectionEdit::Process(route),

@@ -2,17 +2,16 @@
 name = "metatorio-factorio-project"
 version = "0.1.0"
 edition = "2024"
-description = "Factorio project World, editing, file format and immutable planning inputs"
+description = "Factorio project World, editing and file format"
 license = "MIT"
 
 [features]
 specta = ["dep:specta", "metatorio-factorio-catalog/specta", "metatorio-core/specta",
-          "metatorio-solver/specta", "metatorio-factorio-output/specta", "metatorio-games/specta"]
+          "metatorio-solver/specta", "metatorio-factorio-model/specta", "metatorio-games/specta"]
 
 [dependencies]
-metatorio-factorio-output = { path = "../metatorio-factorio-output" }
+metatorio-factorio-model.workspace = true
 metatorio-ecs.workspace = true
-metatorio-tasks.workspace = true
 metatorio-factorio-catalog.workspace = true
 metatorio-core = { path = "../metatorio-core" }
 metatorio-data = { path = "../metatorio-data" }

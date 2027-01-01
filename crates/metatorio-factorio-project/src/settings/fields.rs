@@ -1,11 +1,10 @@
 //! Factorio projections. Each marker also identifies a world column, so
 //! two fields with the same payload type never share data.
 use super::{Binding, Definition, SettingField, SettingImpact, SettingKey};
-use crate::{
-    LpSolver,
-    document::{self, AutoBeaconPlan, InfiniteTechLevel, Milestone},
-};
+use crate::document::{self, InfiniteTechLevel, Milestone};
 use metatorio_core::IdWithQuality;
+use metatorio_factorio_model::AutoBeaconPlan;
+use metatorio_solver::LpSolver;
 use std::collections::{BTreeMap, HashSet};
 
 fn unique<'a, K: Eq + std::hash::Hash + 'a>(mut values: impl Iterator<Item = &'a K>) -> bool {
@@ -159,7 +158,7 @@ impl SettingField for ReactorNeighbours {
 
 pub struct OrbitalTransportCosts;
 impl SettingField for OrbitalTransportCosts {
-    type Value = document::OrbitalTransportCosts;
+    type Value = metatorio_factorio_model::OrbitalTransportCosts;
     const DEFINITION: Definition<Self::Value> = Definition::<Self::Value>::builtin(
         "orbital_transport_costs",
         "轨道运输与流速成本",

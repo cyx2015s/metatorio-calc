@@ -1,9 +1,8 @@
 //! In-memory editor fixtures share relative and orbital rows.
 use metatorio_core::PlanColumn;
 use metatorio_core::{LocalActivity, Location};
-use metatorio_factorio_project::{
-    FactoryDocument, FactoryId, MechanicId, ProductionEntry, ProjectDocument, ProjectId,
-};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProductionEntry, ProjectId};
+use metatorio_factorio_project::{FactoryDocument, ProjectDocument};
 
 pub const P: ProjectId = ProjectId(1);
 pub const F: FactoryId = FactoryId(2);

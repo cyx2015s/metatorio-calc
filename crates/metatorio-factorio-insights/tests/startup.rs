@@ -12,11 +12,12 @@ use metatorio_core::{
     RecipeMechanic, Resource, dual_var::role as port,
 };
 use metatorio_factorio_insights::startup;
-use metatorio_factorio_output::{FlowChannel, ResourceTransfer, Settlement, SolvedActivity};
-use metatorio_factorio_project::{
-    ExternalInputId, FlowTarget, MechanicId, ProjectDocument, TargetId,
+use metatorio_factorio_model::{
+    ExternalInputId, FlowTarget, MechanicId, TargetId,
     budget::{Budget, Indicator},
 };
+use metatorio_factorio_output::{FlowChannel, ResourceTransfer, Settlement, SolvedActivity};
+use metatorio_factorio_project::ProjectDocument;
 use metatorio_runtime::{Runtime, SolveStatus};
 use rocket::*;
 use serde_json::{Value, json};

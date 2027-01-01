@@ -1,7 +1,7 @@
 //! Inlet endpoints may fall between integer degrees. A productive
 //! burner still needs to draw oil within its declared interval.
 use super::*;
-use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_model::ProductionEntry;
 
 fn source(kind: &str, lower: f64, upper: f64) -> (Value, DualVar, f64) {
     let mut d = data();
@@ -279,7 +279,7 @@ fn chemical_selection_is_an_interval_until_a_temperature_is_set() {
         let check = |fields| {
             metatorio_factorio_project::validate::configured_components(
                 &store,
-                metatorio_factorio_project::MechanicId(7),
+                metatorio_factorio_model::MechanicId(7),
                 fields,
             )
         };

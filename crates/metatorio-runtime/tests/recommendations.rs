@@ -2,10 +2,10 @@
 //! recommender, its algorithms or a concrete solver backend.
 use ecs_app::App;
 use metatorio_core::DualVar;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_data::store::PrototypeGroup;
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, Suggestion};
-use metatorio_factorio_project::MechanicKind;
 use metatorio_games::{Games, Provider, Source};
 use metatorio_runtime::{
     Runtime, factorio,

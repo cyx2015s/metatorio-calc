@@ -5,7 +5,8 @@ use metatorio_core::{
 use metatorio_runtime::suggestion::{Recommendations, install_service};
 
 use metatorio_factorio_catalog::preset::TemperatureEdit;
-use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId};
+use metatorio_factorio_model::{FactoryId, ProjectId};
+use metatorio_factorio_project::AppMessage;
 use metatorio_games::{Games, Preference, Provider};
 use serde_json::json;
 use std::sync::Arc;

@@ -1,10 +1,10 @@
 //! A plan commits to the World before autosave. An external writer can veto
 //! the file replacement but cannot roll back or suppress the result.
 use super::{AppDocument, Arc, ProjectId, app, checked, host, observe, scenario};
-use metatorio_factorio_project::{
-    AppMessage, ExternalInput, FactoryId, FlowTarget, LpSolver, ScopeAction, SolveAction,
-};
+use metatorio_factorio_model::{ExternalInput, FactoryId, FlowTarget};
+use metatorio_factorio_project::{AppMessage, ScopeAction, SolveAction};
 use metatorio_runtime::SolveStatus;
+use metatorio_solver::LpSolver;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);

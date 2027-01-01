@@ -10,15 +10,17 @@ mod planner;
 mod sparse;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_model::{ExternalInputId, FactoryId, FlowTarget, MechanicId, TargetId};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInputAction, ExternalInputId, FactoryContextAction, FactoryId,
-    FlowTarget, LpSolver, MechanicId, ProjectDocument, ScopeAction, TargetId,
+    AppDocument, AppMessage, ExternalInputAction, FactoryContextAction, ProjectDocument,
+    ScopeAction,
 };
+use metatorio_solver::LpSolver;
 use planner::PlanMode;
 
 use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::budget::{Budget, Indicator};
+use metatorio_factorio_model::budget::{Budget, Indicator};
 use metatorio_runtime::*;
 use order::{F, P, U};
 use serde_json::{Value, json};

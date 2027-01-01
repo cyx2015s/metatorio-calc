@@ -2,18 +2,40 @@
 //! Old positional factories and universes have different field orders and
 //! defaults. They stop being different types before entering the World.
 use super::super::{
-    AnnotationRow, ExternalInput, FactoryDocument, FactorySettings, FlowTarget, MechanicEntry,
-    RowAnnotationKind, SavedRowAnnotation, TargetExpression, TargetTerm,
+    AnnotationRow, FactoryDocument, FactorySettings, RowAnnotationKind, SavedRowAnnotation,
 };
 use super::production::Placed;
-use crate::{ExternalInputId, FactoryId, MechanicId, budget::Budget};
 use metatorio_core::resource::Resource;
 use metatorio_core::{DualVar, Location};
+use metatorio_factorio_model::{ExternalInput, FlowTarget, TargetExpression, TargetTerm};
+use metatorio_factorio_model::{ExternalInputId, FactoryId, MechanicId, budget::Budget};
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, MapAccess},
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[derive(Deserialize)]
+#[serde(
+    default,
+    bound(deserialize = "M: Deserialize<'de>, LegacyRow<M>: Default")
+)]
+struct LegacyRow<M = metatorio_core::LocalActivity> {
+    id: MechanicId,
+    enabled: bool,
+    mechanic: M,
+}
+
+impl Default for LegacyRow {
+    fn default() -> Self {
+        let row = metatorio_factorio_model::ProductionEntry::default();
+        Self {
+            id: row.id,
+            enabled: row.enabled,
+            mechanic: row.mechanic.activity,
+        }
+    }
+}
 
 pub(super) type ArchivedIds = BTreeMap<usize, FactoryId>;
 
@@ -64,7 +86,7 @@ pub(super) struct Factory {
     targets: Vec<FlowTarget>,
     target_expressions: Vec<TargetExpression>,
     external_inputs: Vec<Price>,
-    mechanics: Vec<MechanicEntry>,
+    mechanics: Vec<LegacyRow>,
     strict_source: bool,
     strict_sink: bool,
     budgets: Vec<Budget>,
@@ -115,14 +137,16 @@ impl From<Coordinate> for Resource {
     }
 }
 
-impl Default for MechanicEntry<Placed> {
+impl Default for LegacyRow<Placed> {
     fn default() -> Self {
         Self {
             id: MechanicId::default(),
             enabled: true,
             mechanic: Placed {
                 column: metatorio_core::PlanColumn::placed(
-                    MechanicEntry::<metatorio_core::LocalActivity>::default().mechanic,
+                    metatorio_factorio_model::ProductionEntry::default()
+                        .mechanic
+                        .activity,
                     Some(Location::space()),
                 ),
                 shipment: false,
@@ -137,7 +161,7 @@ pub(super) struct Universe {
     id: FactoryId,
     #[serde(default = "universe_name")]
     name: String,
-    mechanics: Vec<MechanicEntry<Placed>>,
+    mechanics: Vec<LegacyRow<Placed>>,
     targets: Vec<FlowTarget<Coordinate>>,
     target_expressions: Vec<TargetExpression<Coordinate>>,
     external_inputs: Vec<ExternalInput<Coordinate>>,
@@ -178,10 +202,10 @@ fn expressions<F: Into<Resource>>(
         .collect()
 }
 fn entries<M: Into<metatorio_core::PlanColumn>>(
-    rows: Vec<MechanicEntry<M>>,
-) -> super::super::MechanicRows<super::super::ProductionEntry> {
+    rows: Vec<LegacyRow<M>>,
+) -> metatorio_factorio_model::MechanicRows<metatorio_factorio_model::ProductionEntry> {
     rows.into_iter()
-        .map(|r| MechanicEntry {
+        .map(|r| metatorio_factorio_model::ProductionEntry {
             id: r.id,
             enabled: r.enabled,
             mechanic: r.mechanic.into(),

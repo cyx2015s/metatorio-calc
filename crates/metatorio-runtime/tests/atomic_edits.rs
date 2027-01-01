@@ -3,6 +3,7 @@
 #[path = "support/edit_project.rs"]
 mod edit_project;
 use edit_project::{F, P};
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     DualVar, IdWithQuality, LocalActivity, ModuleConfig, RecipeMechanic,
     mechanic::MechanicComponents,
@@ -10,10 +11,10 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_model::{ExternalPrice, FactoryId, MechanicId};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInputAction, ExternalPrice, FactoryId, HistoryAction,
-    MechanicId, MechanicKind, PlanningAction, RuntimeCommand, RuntimeState, ScopeAction,
-    SettingAction,
+    AppDocument, AppMessage, ExternalInputAction, HistoryAction, PlanningAction, RuntimeCommand,
+    RuntimeState, ScopeAction, SettingAction,
 };
 use metatorio_factorio_project::{
     settings::fields::QualityLimit,

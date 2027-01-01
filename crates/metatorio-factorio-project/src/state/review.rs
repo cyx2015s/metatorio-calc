@@ -1,10 +1,11 @@
 //! Inspect enabled configurations with the exact checks used when building
 //! the LP. A failed solve is never by itself a reason to disable a row.
 use super::{Outcome, RuntimeState, read::ReadSnapshot};
-use crate::FactoryId;
-use crate::{Diagnostic, DispatchResult, MechanicId, ProjectId, RuntimeError};
+use crate::DispatchResult;
 use metatorio_core::Location;
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::{Diagnostic, MechanicId, ProjectId, RuntimeError};
 use serde::Serialize;
 use std::collections::HashSet;
 

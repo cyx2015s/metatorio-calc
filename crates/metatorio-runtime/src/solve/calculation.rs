@@ -2,7 +2,7 @@
 //! Reading an old snapshot never requires reconstructing an editable draft.
 use super::*;
 use crate::universe;
-use metatorio_factorio_project::frame::Requirements;
+use metatorio_factorio_model::frame::Requirements;
 use std::borrow::Cow;
 
 pub(super) type FactorySlot = Mutex<Option<Arc<Template>>>;
@@ -16,7 +16,7 @@ pub(super) struct Template {
     table: FactoryFrame,
     orders: Arc<Requirements>,
     merged: Option<inputs::MergeOrder>,
-    costs: metatorio_factorio_project::document::OrbitalTransportCosts,
+    costs: metatorio_factorio_model::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
     lp: Prepared,
     origins: Origins,
@@ -31,7 +31,7 @@ impl Template {
         {
             return Ok(None);
         }
-        let Some(values) = self.table.world_values(inputs.scope()) else {
+        let Some(values) = inputs.scope().target_values_for(&self.table) else {
             return Ok(None);
         };
         if self.game != inputs.base_game_state() {
@@ -118,9 +118,9 @@ mod located;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use metatorio_factorio_model::{ExternalInputId, TargetExpressionId, TargetId};
     use metatorio_factorio_project::{
-        ExternalInputAction, ExternalInputId, HistoryAction, TargetAction, TargetExpressionAction,
-        TargetExpressionId, TargetId,
+        ExternalInputAction, HistoryAction, TargetAction, TargetExpressionAction,
     };
     use serde_json::json;
 
@@ -225,7 +225,7 @@ mod tests {
             metatorio_factorio_project::ScopeAction::TargetExpression(
                 TargetExpressionAction::SetTermCoefficient {
                     expression: TargetExpressionId(6),
-                    term: metatorio_factorio_project::TargetTermId(7),
+                    term: metatorio_factorio_model::TargetTermId(7),
                     coefficient: 1.,
                 },
             ),

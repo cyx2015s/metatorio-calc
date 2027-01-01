@@ -10,8 +10,8 @@ use crate::analysis::metrics::Evaluator;
 use metatorio_core::Resource;
 use metatorio_core::{Context, DualVar, Location, dimensions::Dimensions};
 use metatorio_factorio_candidates::routes::{LinkId, RouteIndex};
-use metatorio_factorio_project::document::OrbitalTransportCosts;
-use metatorio_factorio_project::{
+use metatorio_factorio_model::OrbitalTransportCosts;
+use metatorio_factorio_model::{
     budget::{Budget, Indicator},
     plan::Candidate,
 };

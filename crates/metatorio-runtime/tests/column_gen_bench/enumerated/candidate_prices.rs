@@ -2,8 +2,8 @@
 //! eager report, not with quotes made at the customer's installed factory.
 use super::*;
 use metatorio_core::PlanColumn;
-use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::ProductionEntry;
 use metatorio_runtime::{
     FactorySnapshot,
     analysis::{PriceReport, RecipeStatus},

@@ -9,18 +9,18 @@ mod planner;
 #[path = "support/route.rs"]
 mod route;
 
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{Accessible, DualVar, LaunchChoice, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
-use metatorio_factorio_project::{
-    AppMessage, ExternalInputId, LpSolver, MechanicId, MechanicKind, Milestone, ProductionEntry,
-    ProjectDocument, ScopeAction, TargetId,
-};
+use metatorio_factorio_model::{ExternalInputId, MechanicId, ProductionEntry, TargetId};
+use metatorio_factorio_project::{AppMessage, Milestone, ProjectDocument, ScopeAction};
 use metatorio_runtime::{
     solve::{PlanMethod, factory_candidates},
     *,
 };
+use metatorio_solver::LpSolver;
 use order::{F, P, U};
 use planner::PlanMode;
 use serde_json::{Value, json};

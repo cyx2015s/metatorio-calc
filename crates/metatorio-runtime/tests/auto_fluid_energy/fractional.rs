@@ -1,7 +1,7 @@
 //! Independent feasibility oracles for sub-degree grades. The gross
 //! catalyst ports and the paid objective are checked separately.
 use super::*;
-use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_model::ProductionEntry;
 
 fn cycle(returned: f64) -> Value {
     json!({

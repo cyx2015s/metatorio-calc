@@ -90,7 +90,7 @@ impl Siblings {
         project: &mut ProjectDocument,
         ids: &mut IdSpace,
         importing: Option<&DocumentWorld>,
-    ) -> Option<crate::Diagnostic> {
+    ) -> Option<metatorio_factorio_model::Diagnostic> {
         let mut first = None;
         let mut count = 0;
         let mut repair = |kind: &'static str, id: u64, duplicate: bool| {
@@ -135,7 +135,7 @@ impl Siblings {
             project.id = ids.allocate();
         }
         let (kind, id) = first?;
-        Some(crate::Diagnostic::new(
+        Some(metatorio_factorio_model::Diagnostic::new(
             "remapped-duplicate-id",
             format!(
                 "项目「{}」有 {count} 个同级编号重复，首处为{kind} #{id}。已重新分配编号，请核对后另存，原文件保留。",
@@ -157,7 +157,7 @@ impl RuntimeState {
     pub(crate) fn import_legacy(
         &mut self,
         document: AppDocument,
-        notices: Vec<crate::Diagnostic>,
+        notices: Vec<metatorio_factorio_model::Diagnostic>,
     ) -> Result<(), RuntimeError> {
         if document.projects.len() != 1 {
             return Err(RuntimeError::InvalidOperation("旧版工程必须包含一个项目"));
@@ -176,7 +176,7 @@ impl RuntimeState {
     fn append(
         &mut self,
         mut imported: AppDocument,
-        mut legacy_notices: Vec<crate::Diagnostic>,
+        mut legacy_notices: Vec<metatorio_factorio_model::Diagnostic>,
     ) -> Result<(), RuntimeError> {
         // Only the single-project pre-document reader can supply these.
         debug_assert!(legacy_notices.is_empty() || imported.projects.len() == 1);
@@ -236,8 +236,8 @@ impl Edit<'_> {
     /// of other expressions, never of one of its own terms.
     pub(super) fn expression_ids(
         &mut self,
-        parent: &mut crate::TargetExpressionId,
-        terms: &mut [crate::TargetTermId],
+        parent: &mut metatorio_factorio_model::TargetExpressionId,
+        terms: &mut [metatorio_factorio_model::TargetTermId],
     ) {
         self.ids
             .reserve(once(parent.0).chain(terms.iter().map(|k| k.0)));
@@ -288,7 +288,7 @@ mod tests {
             projects: vec![project],
             ..Default::default()
         };
-        let notice = crate::Diagnostic::new("migration", "old");
+        let notice = metatorio_factorio_model::Diagnostic::new("migration", "old");
         assert!(state.import_legacy(legacy, vec![notice]).is_err());
         assert_eq!(state.checkpoint(), before);
     }

@@ -2,7 +2,8 @@
 //! old level-indexed format needs a game context to finish its migration.
 
 use crate::document::annotations::RowBindings;
-use crate::{AppDocument, ProjectId, RuntimeError, RuntimeState};
+use crate::{AppDocument, RuntimeState};
+use metatorio_factorio_model::{ProjectId, RuntimeError};
 use serde_json::Value;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -208,7 +209,7 @@ impl ProjectImport {
         for project in &document.projects {
             RowBindings::check(project)?;
             for scope in &project.scopes {
-                crate::budget::Budget::validate_persisted(&scope.budgets)?;
+                metatorio_factorio_model::budget::Budget::validate_persisted(&scope.budgets)?;
             }
         }
         Ok(Self(Contents::Current(document)))

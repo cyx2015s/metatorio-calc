@@ -1,7 +1,7 @@
 //! Cooling releases usable heat even when no explicit heat extractor survives.
 use super::*;
 use metatorio_core::Resource;
-use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_model::FlowTarget;
 
 const RELEASED: f64 = (500. - 165.) * 200.;
 

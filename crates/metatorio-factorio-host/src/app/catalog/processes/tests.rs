@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_core::mechanic::MechanicKind as Kind;
 use metatorio_core::{LaunchChoice, Location, Resource, Temperature};
 use metatorio_factorio_catalog::preset::{
     MechanicAction as Edit, NewMechanic, SelectionEdit as Select, TemperatureEdit,
@@ -6,7 +7,6 @@ use metatorio_factorio_catalog::preset::{
 use metatorio_factorio_catalog::processes::{
     Declaration, Facet, Manifest, Place, Process, compiled_provider,
 };
-use metatorio_factorio_project::MechanicKind as Kind;
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::suggestion::Recommendations;
 use serde_json::json;

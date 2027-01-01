@@ -618,11 +618,11 @@ impl Routing {
 // index once, before selecting either seed or delayed burner configurations.
 #[cfg(feature = "highs")]
 pub(crate) fn emission_sites<'a>(
-    budgets: &'a [metatorio_factorio_project::budget::Budget],
-    targets: &'a [metatorio_factorio_project::FlowTarget<Resource>],
-    expressions: &'a [metatorio_factorio_project::TargetExpression<Resource>],
+    budgets: &'a [metatorio_factorio_model::budget::Budget],
+    targets: &'a [metatorio_factorio_model::FlowTarget<Resource>],
+    expressions: &'a [metatorio_factorio_model::TargetExpression<Resource>],
 ) -> impl Fn(Option<&metatorio_core::Location>) -> bool + 'a {
-    use metatorio_factorio_project::budget::{Indicator, Measure};
+    use metatorio_factorio_model::budget::{Indicator, Measure};
     let mut sites = targets
         .iter()
         .map(|t| &t.flow)

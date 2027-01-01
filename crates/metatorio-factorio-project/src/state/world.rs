@@ -280,6 +280,7 @@ pub(super) struct DocumentId {
     issued: Arc<BTreeSet<ProjectId>>,
 }
 
+use std::fmt;
 impl fmt::Debug for DocumentWorld {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DocumentWorld")

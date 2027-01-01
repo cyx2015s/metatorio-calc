@@ -1,6 +1,6 @@
 //! GUI 与 MCP 自动规划入口共用的单次运行进度事件。
 use crate::{FactorioEditor, events::AutoPlanProgressEvent};
-use metatorio_factorio_project::{FactoryId, ProjectId};
+use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_runtime::solve::{AutoPlanProgress, WorkspaceId};
 use std::sync::{
     Arc, Mutex,
@@ -63,7 +63,7 @@ impl Drop for PlanningProgress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use metatorio_factorio_project::FactoryId;
+    use metatorio_factorio_model::FactoryId;
     use metatorio_runtime::solve::AutoPlanStage;
 
     use crate::events::observe;

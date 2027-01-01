@@ -2,8 +2,8 @@
 //! lookups and no candidate enumeration. A transfer is an activity too.
 use metatorio_core::Resource;
 use metatorio_core::{AIndexMap, dual_var::role as port};
+use metatorio_factorio_model::MechanicId;
 use metatorio_factorio_output::{FlowChannel, Port, Settlement, SolvedActivity, flow::FlowView};
-use metatorio_factorio_project::MechanicId;
 use metatorio_games::{Capability, Empty, Operation, Provider, ReportView, Selected, Service};
 use metatorio_runtime::{
     SolveStatus,

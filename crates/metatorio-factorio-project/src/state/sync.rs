@@ -1,12 +1,12 @@
 //! IPC updates come from the committed frame. Ignore session-only edits
 //! when deciding whether a row or one ordered flow table is sufficient.
 use super::{HistoryStatus, RuntimeState, history::Delta};
-use crate::{
+use crate::editor::{EditorDocument, ExpressionRow, ProductionRow, SiteRow};
+use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::{
     ExternalInput, FactoryId, FlowTarget, ProjectId,
-    editor::{EditorDocument, ExpressionRow, ProductionRow, SiteRow},
     id::{ExternalInputId, TargetExpressionId, TargetId, TargetTermId},
 };
-use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 use std::sync::Arc;
 

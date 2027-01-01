@@ -12,6 +12,8 @@ highs = ["metatorio-factorio-host/highs", "metatorio-activity-native/highs"]
 microlp = ["metatorio-factorio-host/microlp", "metatorio-activity-native/microlp"]
 
 [dependencies]
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+metatorio-factorio-model.workspace = true
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }
 metatorio-factorio-project.workspace = true
 metatorio-factorio-catalog.workspace = true

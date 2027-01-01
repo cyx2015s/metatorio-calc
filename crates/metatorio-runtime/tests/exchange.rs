@@ -3,12 +3,12 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
-use metatorio_factorio_project::{
-    AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget, LpSolver,
-    MechanicId, ProductionEntry, ProjectDocument, ProjectId, ProjectSettings, TargetExpression,
-    TargetExpressionId, TargetId, TargetTerm, TargetTermId,
+use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
+    TargetExpression, TargetExpressionId, TargetId, TargetTerm, TargetTermId,
 };
+use metatorio_factorio_project::{AppDocument, FactoryDocument, ProjectDocument, ProjectSettings};
 use metatorio_production::{ActivityTable, Program, Row};
 use metatorio_runtime::{
     analysis::exchange::{
@@ -18,6 +18,7 @@ use metatorio_runtime::{
     },
     *,
 };
+use metatorio_solver::LpSolver;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);

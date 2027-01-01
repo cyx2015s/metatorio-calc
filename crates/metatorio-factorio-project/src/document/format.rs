@@ -3,11 +3,10 @@
 //! reject a new document even if it ignores all other unknown fields.
 mod legacy;
 mod production;
-use super::{
-    AppDocument, DualVar, FactoryId, PlanningPreferences, ProjectDocument, ProjectId,
-    ProjectSettings, default_project_name, fields,
-};
-use crate::budget::{Indicator, Measure};
+use super::{AppDocument, ProjectDocument, ProjectSettings, default_project_name, fields};
+use metatorio_core::DualVar;
+use metatorio_factorio_model::budget::{Indicator, Measure};
+use metatorio_factorio_model::{FactoryId, PlanningPreferences, ProjectId};
 use metatorio_games::{FileContract, FileFeatures};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::collections::BTreeMap;
@@ -347,7 +346,7 @@ pub(super) fn milestone_address<'de, D: Deserializer<'de>>(
 const PROTOTYPE_MILESTONES: &str = "prototype-milestones";
 const FUEL_SETS: &str = "fuel-category-sets";
 
-fn parameters(row: &crate::document::ProductionEntry) -> bool {
+fn parameters(row: &metatorio_factorio_model::ProductionEntry) -> bool {
     let fields = row.mechanic.components();
     fields.process.is_some()
         && (fields.machine.is_none()
@@ -358,7 +357,7 @@ fn parameters(row: &crate::document::ProductionEntry) -> bool {
 
 fn activities(
     projects: &[ProjectDocument],
-) -> impl Iterator<Item = &crate::document::ProductionEntry> {
+) -> impl Iterator<Item = &metatorio_factorio_model::ProductionEntry> {
     projects
         .iter()
         .flat_map(|p| &p.scopes)

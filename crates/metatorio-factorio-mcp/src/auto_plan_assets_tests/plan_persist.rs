@@ -1,10 +1,10 @@
 //! An MCP command can fail to save a plan already committed to the World.
 //! Only a failure before that commit may run the same request again.
 use super::*;
-use metatorio_factorio_project::{
-    AppDocument, FactoryId, HistoryAction, LpSolver, ScopeAction, SolveAction,
-};
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_project::{AppDocument, HistoryAction, ScopeAction, SolveAction};
 use metatorio_runtime::Runtime;
+use metatorio_solver::LpSolver;
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);

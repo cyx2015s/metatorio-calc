@@ -285,7 +285,9 @@ impl Edit<'_> {
                 }
                 // A process selection installs its own set of roles. Keep the
                 // old payload and endpoint available until it has done so.
-                if new.kind != crate::MechanicKind::Process || before.content.process.is_none() {
+                if new.kind != metatorio_core::mechanic::MechanicKind::Process
+                    || before.content.process.is_none()
+                {
                     let content = new
                         .kind
                         .defaults()

@@ -2,9 +2,10 @@
 //! changes on insert/delete/move. In particular a term is neither its parent
 //! expression nor a reason to invalidate a pending edit of the constant.
 use super::*;
-use crate::{ExpressionTerm, ExternalPrice, NewTarget, supply};
+use crate::{ExpressionTerm, NewTarget};
 use metatorio_core::DualVar;
 use metatorio_core::resource::Resource;
+use metatorio_factorio_model::{ExternalPrice, supply};
 use rows::{Amount, Coefficient, Constant, Penalty};
 
 type Applied = Result<Outcome, RuntimeError>;
@@ -75,7 +76,8 @@ pub(super) fn check_default(
 
 impl Tables<'_, '_> {
     fn default_location(&self) -> Option<Location> {
-        part::<crate::FactoryEnvironment>(self.edit.ecs(), self.owner).default_location()
+        part::<metatorio_factorio_model::FactoryEnvironment>(self.edit.ecs(), self.owner)
+            .default_location()
     }
 
     pub(in crate::state) fn edit_target(mut self, action: TargetAction) -> Applied {

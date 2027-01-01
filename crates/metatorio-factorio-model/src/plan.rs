@@ -34,7 +34,7 @@ impl<'a> Candidate<'a> {
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanUsage {
     pub id: MechanicId,
-    #[cfg_attr(feature = "specta", specta(type = crate::editor::PlanSelection))]
+    #[cfg_attr(feature = "specta", specta(type = PlanSelection))]
     #[serde(serialize_with = "present")]
     pub column: PlanColumn,
     /// Which parts of the original selection were actually in use. Keep the
@@ -49,13 +49,13 @@ pub fn present_rows<S: serde::Serializer>(rows: &[PlanColumn], s: S) -> Result<S
     s.collect_seq(rows.iter().map(view))
 }
 impl PlanUsage {
-    pub fn selection(&self) -> crate::editor::PlanSelection {
+    pub fn selection(&self) -> PlanSelection {
         view(&self.column)
     }
 }
-fn view(column: &PlanColumn) -> crate::editor::PlanSelection {
+fn view(column: &PlanColumn) -> PlanSelection {
     let (location, content) = column.parts();
-    crate::editor::PlanSelection {
+    PlanSelection {
         location: location.cloned(),
         mechanic: content.values(),
     }
@@ -114,3 +114,12 @@ impl PlanEntry for LocalActivity {
 }
 
 pub mod existing;
+
+/// An analysis result has a selection, but is not yet a document entity.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Serialize)]
+pub struct PlanSelection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+    pub mechanic: metatorio_core::mechanic::ComponentValues,
+}

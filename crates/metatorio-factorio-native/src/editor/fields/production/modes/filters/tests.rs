@@ -1,12 +1,13 @@
 use super::super::Modes;
 use super::*;
 use crate::project::{Row, RowText, row_filter};
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     DualVar, Process, Processes,
     mechanic::MechanicComponents,
     process::{Declaration, Facet, Family},
 };
-use metatorio_factorio_project::{MechanicId, MechanicKind};
+use metatorio_factorio_model::MechanicId;
 use serde_json::json;
 
 #[test]

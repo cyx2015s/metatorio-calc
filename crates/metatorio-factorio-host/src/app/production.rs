@@ -1,7 +1,8 @@
 //! Both editors, the desktop and MCP commit the same scoped calculation.
 //! The write is single-shot. Numerical reads can follow newer World versions.
 use super::*;
-use metatorio_factorio_project::{Diagnostic, message::CleanupAction};
+use metatorio_factorio_model::Diagnostic;
+use metatorio_factorio_project::message::CleanupAction;
 use metatorio_runtime::{
     EditGuard,
     solve::{AutoPlanReport, FactoryTask},

@@ -5,12 +5,12 @@ mod fixture;
 mod heap;
 
 use fixture::plating;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, ProcessMechanic, Resource};
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
 use metatorio_factorio_host::app::{self, CatalogPin, FactorioEditor, ProcessQuery};
-use metatorio_factorio_project::{
-    AppMessage, DocumentUpdate, FactoryId, MechanicKind, editor::EditorDocument,
-};
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_project::{AppMessage, DocumentUpdate, editor::EditorDocument};
 use metatorio_runtime::EditGuard;
 use serde_json::json;
 use std::{collections::HashSet, sync::Arc};

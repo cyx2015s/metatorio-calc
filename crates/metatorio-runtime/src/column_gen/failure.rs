@@ -12,7 +12,7 @@ use metatorio_solver::{AIndexSet, Error, Sparse};
 pub(crate) enum Failure {
     /// Input and extension errors carry their original code across both
     /// planning policies. They cannot become a budget retry or a missing flow.
-    Input(metatorio_factorio_project::RuntimeError),
+    Input(metatorio_factorio_model::RuntimeError),
     /// A restricted matrix was not built or not verified. Only this
     /// variant may trigger a full budget replay. Backend status alone
     /// never certifies that every pending loadout and route was priced.
@@ -28,15 +28,15 @@ pub(crate) enum Failure {
     },
 }
 
-impl From<metatorio_factorio_project::RuntimeError> for Failure {
-    fn from(error: metatorio_factorio_project::RuntimeError) -> Self {
+impl From<metatorio_factorio_model::RuntimeError> for Failure {
+    fn from(error: metatorio_factorio_model::RuntimeError) -> Self {
         Self::Input(error)
     }
 }
 
 impl Failure {
     pub(super) fn pricing(message: String) -> Self {
-        Self::Input(metatorio_factorio_project::RuntimeError::InvalidValue(
+        Self::Input(metatorio_factorio_model::RuntimeError::InvalidValue(
             message,
         ))
     }
@@ -48,8 +48,8 @@ impl Failure {
             String,
             Vec<Resource>,
             Vec<Resource>,
-        ) -> metatorio_factorio_project::Diagnostic,
-    ) -> metatorio_factorio_project::RuntimeError {
+        ) -> metatorio_factorio_model::Diagnostic,
+    ) -> metatorio_factorio_model::RuntimeError {
         let (reason, description, no_provider, no_consumer) = match self {
             Self::Input(error) => return error,
             Self::Unresolved {
@@ -63,7 +63,7 @@ impl Failure {
                 no_consumer,
             } => (reason, description, no_provider, no_consumer),
         };
-        metatorio_factorio_project::RuntimeError::Diagnostic(Box::new(diagnostic(
+        metatorio_factorio_model::RuntimeError::Diagnostic(Box::new(diagnostic(
             reason,
             description,
             no_provider,
@@ -162,7 +162,7 @@ impl Gaps {
                 break;
             }
             if i.is_multiple_of(256) {
-                metatorio_factorio_project::check_solve_cancelled()?;
+                metatorio_factorio_model::check_solve_cancelled()?;
             }
             let (inputs, outputs) = pricing_group_io(group, ctx, site);
             for key in inputs {

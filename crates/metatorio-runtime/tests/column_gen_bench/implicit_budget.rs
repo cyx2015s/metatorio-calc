@@ -3,8 +3,8 @@
 use super::*;
 use metatorio_core::Location;
 use metatorio_core::Resource;
-use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::budget::{Budget, Indicator};
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::budget::{Budget, Indicator};
 use metatorio_runtime::SolveStatus;
 use serde_json::json;
 
@@ -77,7 +77,7 @@ fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor
             if let Some(penalty) = price {
                 table
                     .external_inputs
-                    .push(metatorio_factorio_project::ExternalInput {
+                    .push(metatorio_factorio_model::ExternalInput {
                         id: ExternalInputId(8),
                         flow: patch.clone().into(),
                         penalty,

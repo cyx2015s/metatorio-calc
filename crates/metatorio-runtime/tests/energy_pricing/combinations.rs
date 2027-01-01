@@ -2,8 +2,8 @@
 //! independent physical optimum with the fully enumerated model.
 use super::*;
 use metatorio_core::Resource;
-use metatorio_factorio_project::ExternalInput;
-use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_model::ExternalInput;
+use metatorio_factorio_model::FlowTarget;
 
 #[test]
 fn cost_floor_needs_an_expensive_loadout_even_with_no_material_price() {
@@ -22,7 +22,7 @@ fn cost_floor_needs_an_expensive_loadout_even_with_no_material_price() {
     );
     data["module"]["test"]["effect"] = json!({"speed":1.});
     let p = &mut doc.projects[0];
-    p.settings.orbital_transport_costs = document::OrbitalTransportCosts {
+    p.settings.orbital_transport_costs = metatorio_factorio_model::OrbitalTransportCosts {
         item_flow_penalty_per_sec: 1.,
         rocket_export_per_kg: 0.,
         orbital_drop_per_stack: 0.,

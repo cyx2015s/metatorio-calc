@@ -1,8 +1,8 @@
 use super::{DualVar, ResourceId, import, install, near, reopen, select_providers};
 use metatorio_factorio_catalog::processes::{Location, Resource};
+use metatorio_factorio_model::{Diagnostic, FactoryId, ProjectId};
 use metatorio_factorio_project::{
-    AppMessage, Diagnostic, FactoryId, ProjectId, SettingAction, SettingValue,
-    settings::fields::AllAccessible,
+    AppMessage, SettingAction, SettingValue, settings::fields::AllAccessible,
 };
 use metatorio_games::{Games, Preference};
 use metatorio_runtime::{Runtime, ScopedSolution, SolveStatus, factorio::Project};

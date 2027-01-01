@@ -4,15 +4,18 @@
 
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
+use metatorio_core::{beacon::BeaconLayoutStrategy, mechanic::MechanicKind};
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::{ModuleAction, SelectionEdit, TemperatureEdit};
-use metatorio_factorio_project::{
-    AppMessage, AutoBeaconPlan, BeaconLayoutStrategy, Diagnostic, ExternalInputAction,
-    ExternalInputId, FlowTarget, HistoryAction, LpSolver, MechanicId, MechanicKind,
-    MechanicListAction, ProductionEntry, ProjectDocument, ScopeAction, SettingAction,
-    TargetExpression, TargetExpressionId, TargetId, TargetTerm, TargetTermId, editor, settings,
-    state,
+use metatorio_factorio_model::{
+    AutoBeaconPlan, Diagnostic, ExternalInputId, FlowTarget, MechanicId, ProductionEntry,
+    TargetExpression, TargetExpressionId, TargetId, TargetTerm, TargetTermId,
 };
+use metatorio_factorio_project::{
+    AppMessage, ExternalInputAction, HistoryAction, MechanicListAction, ProjectDocument,
+    ScopeAction, SettingAction, editor, settings, state,
+};
+use metatorio_solver::LpSolver;
 #[path = "../../../tests/support/order.rs"]
 mod order;
 #[path = "support/planner.rs"]

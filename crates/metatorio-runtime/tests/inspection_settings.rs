@@ -1,8 +1,9 @@
 //! An external inspector registers one field without editing any runtime list.
+use metatorio_core::mechanic::MechanicKind;
+use metatorio_factorio_model::{FactoryId, MechanicId, ProductionEntry, ProjectId};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, DocumentUpdate, FactoryDocument, FactoryId, MechanicId, MechanicKind,
-    MechanicListAction, ProductionEntry, ProjectDocument, ProjectId, RuntimeCommand, RuntimeState,
-    ScopeAction, settings,
+    AppDocument, AppMessage, DocumentUpdate, FactoryDocument, MechanicListAction, ProjectDocument,
+    RuntimeCommand, RuntimeState, ScopeAction, settings,
 };
 use metatorio_factorio_project::{
     message::InspectionAction as Action,

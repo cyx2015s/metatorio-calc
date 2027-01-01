@@ -3,7 +3,8 @@
 
 use super::{AnalysisReport, AnalysisRequest};
 use metatorio_extensions::Distribution;
-use metatorio_factorio_project::{Diagnostic, FactoryId, ProjectImport};
+use metatorio_factorio_model::{Diagnostic, FactoryId};
+use metatorio_factorio_project::ProjectImport;
 use metatorio_runtime::{
     analysis::AnalysisQuery,
     factorio::{Project, Selection},
@@ -194,7 +195,7 @@ mod tests {
         let point = &output["report"]["result"]["frontier"]["points"][0];
         assert!((point["cost"].as_f64().unwrap() - 182.).abs() < 1e-6);
 
-        let old = metatorio_factorio_project::FactoryId(3);
+        let old = metatorio_factorio_model::FactoryId(3);
         // An order and a factory can now have equal numbers. Only collisions in
         // the scope list itself require repair.
         assert_eq!(

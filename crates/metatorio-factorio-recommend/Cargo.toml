@@ -14,6 +14,7 @@ metatorio-core = { path = "../metatorio-core" }
 metatorio-data = { path = "../metatorio-data" }
 
 [dev-dependencies]
+metatorio-factorio-model.workspace = true
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-factorio-project.workspace = true
 serde_json.workspace = true

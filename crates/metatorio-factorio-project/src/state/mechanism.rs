@@ -4,12 +4,12 @@
 //! works directly with its native candidate representation.
 
 use super::ChildOf;
-use crate::{FactoryId, MechanicId, ProjectId};
 #[cfg(test)]
 use metatorio_core::LocalActivity;
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use metatorio_core::{Fuel, IdWithQuality, ModuleConfig};
 use metatorio_ecs::{Entity, World};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId};
 use std::sync::{Arc, LazyLock};
 
 mod edit;
@@ -23,17 +23,17 @@ pub(super) fn check_instance(
     owner: Entity,
     row: MechanicComponents<'_>,
     site: Option<&metatorio_core::Location>,
-) -> Result<(), crate::RuntimeError> {
+) -> Result<(), metatorio_factorio_model::RuntimeError> {
     let default = if site.is_none() && row.process.is_some() {
         world
-            .get::<crate::FactoryEnvironment>(owner)
+            .get::<metatorio_factorio_model::FactoryEnvironment>(owner)
             .expect("factory environment")
             .default_location()
     } else {
         None
     };
     metatorio_core::expand::validate_instance(store, row, site.or(default.as_ref()))
-        .map_err(crate::RuntimeError::InvalidValue)
+        .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)
 }
 
 /// Borrow one sparse column together with each row's stable address.

@@ -3,8 +3,9 @@ use crate::{
     events::{SolutionEvent, observe},
     solve_jobs::SolveJobs,
 };
+use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_factorio_project::{FactoryId, ProjectId, document::AppDocument};
+use metatorio_factorio_project::document::AppDocument;
 use metatorio_runtime::{FactorySnapshot, Runtime, SolveResult, SolveStatus};
 use serde_json::{Value, json};
 use std::sync::{
@@ -70,8 +71,9 @@ mod plan_persist;
 #[cfg(feature = "highs")]
 #[tokio::test]
 async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache() {
+    use metatorio_factorio_model::FactoryId;
     use metatorio_factorio_project::{
-        AppMessage, FactoryId, ScopeAction, SolveAction, message::CleanupAction,
+        AppMessage, ScopeAction, SolveAction, message::CleanupAction,
     };
     // In relaxed supply mode the idle row is the only declaration of 165°C
     // steam that can be borrowed and converted to the requested interval.
@@ -214,17 +216,15 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
             .read_scope(ProjectId(1), FactoryId(3))
             .unwrap();
         let recipe = factory.row(0).content;
-        assert_eq!(
-            recipe.kind,
-            metatorio_factorio_project::document::MechanicKind::Recipe
-        );
+        assert_eq!(recipe.kind, metatorio_core::mechanic::MechanicKind::Recipe);
         assert_eq!(recipe.machine.unwrap().id, expected_machine);
         assert_eq!(recipe.modules.unwrap().modules.len(), slots);
     }
 }
 #[tokio::test]
 async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_lock() {
-    use metatorio_factorio_project::{AppMessage, ScopeAction, TargetAction, TargetId};
+    use metatorio_factorio_model::TargetId;
+    use metatorio_factorio_project::{AppMessage, ScopeAction, TargetAction};
 
     let project = ProjectId(1);
     let universe = FactoryId(3);

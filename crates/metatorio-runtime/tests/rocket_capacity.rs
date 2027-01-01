@@ -21,14 +21,15 @@ mod rocket;
 use metatorio_core::DualVar;
 use metatorio_core::dual_var::role as port;
 use metatorio_core::resource::Resource;
-use metatorio_factorio_output::FlowChannel;
-use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
-use metatorio_factorio_project::{
-    FlowTarget, LpSolver, RuntimeError, TargetExpression, TargetExpressionId, TargetId, TargetTerm,
+use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::{
+    FlowTarget, RuntimeError, TargetExpression, TargetExpressionId, TargetId, TargetTerm,
     TargetTermId,
 };
+use metatorio_factorio_output::FlowChannel;
 use metatorio_runtime::{solve::BoundaryRole, *};
 use metatorio_solver::FailureReason;
+use metatorio_solver::LpSolver;
 use rocket::*;
 use serde_json::{Value, json};
 

@@ -1,6 +1,6 @@
+use metatorio_factorio_model::RuntimeError;
 use std::{
     collections::{BTreeSet, HashMap},
-    fmt,
     iter::once,
     sync::Arc,
 };
@@ -43,19 +43,19 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 use crate::document::FactoryDocument;
-use crate::document::{
-    AppDocument, AutoBeaconPlan, ExternalInput, FlowTarget, ProjectDocument, TargetExpression,
-    TargetTerm,
-};
-use crate::id::{
-    ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
-};
+use crate::document::{AppDocument, ProjectDocument};
 use crate::message::{
     AppMessage, ApplicationAction, CleanupAction, ExternalInputAction, FactoryContextAction,
     HistoryAction, MechanicListAction, PlanningAction, ProjectAction, RuntimeCommand, SolveAction,
     TargetAction, TargetExpressionAction,
 };
 use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, TemperatureEdit};
+use metatorio_factorio_model::id::{
+    ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
+};
+use metatorio_factorio_model::{
+    AutoBeaconPlan, ExternalInput, FlowTarget, TargetExpression, TargetTerm,
+};
 
 /// 独立于任何 GUI 框架的可变应用状态。
 #[derive(Debug)]
@@ -74,7 +74,7 @@ struct SessionState {
     // Missing = imported baseline. None = lost binding or failed write,
     // including a project that may return through workspace undo.
     saved: HashMap<ProjectId, Option<world::Content>>,
-    import_notices: HashMap<ProjectId, Vec<crate::Diagnostic>>,
+    import_notices: HashMap<ProjectId, Vec<metatorio_factorio_model::Diagnostic>>,
     ids: ids::IdSpace,
 }
 
@@ -252,7 +252,7 @@ impl RuntimeState {
     fn from_world(
         world: DocumentWorld,
         ids: ids::IdSpace,
-        import_notices: HashMap<ProjectId, Vec<crate::Diagnostic>>,
+        import_notices: HashMap<ProjectId, Vec<metatorio_factorio_model::Diagnostic>>,
     ) -> Self {
         Self {
             history: History::new(&world),
@@ -266,7 +266,7 @@ impl RuntimeState {
         }
     }
 
-    pub fn import_notices(&self, project: ProjectId) -> &[crate::Diagnostic] {
+    pub fn import_notices(&self, project: ProjectId) -> &[metatorio_factorio_model::Diagnostic] {
         self.session
             .import_notices
             .get(&project)
@@ -747,7 +747,7 @@ impl Edit<'_> {
         scope: FactoryId,
         edit: crate::BudgetEdit,
     ) -> Result<bool, RuntimeError> {
-        crate::budget::Budget::validate_edit(
+        metatorio_factorio_model::budget::Budget::validate_edit(
             &self.constraints(project, scope)?.budgets,
             edit.expected.as_deref(),
             &edit.budgets,
@@ -948,78 +948,6 @@ impl CreatedIds {
         self.external_inputs.push(id);
     }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RuntimeError {
-    Diagnostic(Box<crate::Diagnostic>),
-    ProjectNotFound(ProjectId),
-    FactoryNotFound {
-        project: ProjectId,
-        factory: FactoryId,
-    },
-    MechanicNotFound {
-        project: ProjectId,
-        scope: FactoryId,
-        mechanic: MechanicId,
-    },
-    TargetNotFound(TargetId),
-    TargetExpressionNotFound(TargetExpressionId),
-    TargetTermNotFound(TargetTermId),
-    ExternalInputNotFound(ExternalInputId),
-    DuplicateId(&'static str),
-    DuplicateExpressionFlow,
-    SolveCancelled,
-    UnsupportedMechanic,
-    InvalidOperation(&'static str),
-    InvalidValue(String),
-    DataNotLoaded,
-    DataLoad(String),
-    ContextNotFound(String),
-    Io(String),
-}
-
-impl fmt::Display for RuntimeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Diagnostic(diagnostic) => fmt::Display::fmt(diagnostic, f),
-            Self::ProjectNotFound(id) => write!(f, "找不到项目 {}", id.0),
-            Self::FactoryNotFound { project, factory } => {
-                write!(f, "项目 {} 里找不到工厂 {}", project.0, factory.0)
-            }
-            Self::MechanicNotFound {
-                project,
-                scope,
-                mechanic,
-            } => {
-                write!(
-                    f,
-                    "项目 {} 的工厂 {} 里找不到机制 {}",
-                    project.0, scope.0, mechanic.0
-                )
-            }
-            Self::TargetNotFound(id) => write!(f, "找不到目标 {}", id.0),
-            Self::TargetExpressionNotFound(id) => {
-                write!(f, "找不到目标表达式 {}", id.0)
-            }
-            Self::TargetTermNotFound(id) => write!(f, "找不到目标项 {}", id.0),
-            Self::ExternalInputNotFound(id) => write!(f, "找不到外部输入 {}", id.0),
-            Self::DuplicateId(kind) => write!(f, "重复的{kind} id"),
-            Self::SolveCancelled => f.write_str("求解已取消，计算未完成"),
-            Self::DuplicateExpressionFlow => {
-                f.write_str("同一目标表达式内不能重复使用同一种资源，请修改已有项的系数。")
-            }
-            Self::UnsupportedMechanic => f.write_str("不支持的机制种类"),
-            Self::InvalidOperation(message) => f.write_str(message),
-            Self::InvalidValue(message) => f.write_str(message),
-            Self::DataNotLoaded => f.write_str("游戏数据尚未载入"),
-            Self::DataLoad(message) => write!(f, "游戏数据载入失败：{message}"),
-            Self::ContextNotFound(id) => write!(f, "游戏上下文 {id} 未载入"),
-            Self::Io(message) => write!(f, "I/O 错误：{message}"),
-        }
-    }
-}
-
-impl std::error::Error for RuntimeError {}
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -1361,9 +1289,9 @@ fn validate_positive(name: &str, value: f64) -> Result<(), RuntimeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MechanicKind;
     use crate::message::{AppMessage, MechanicListAction, ProjectAction};
     use crate::settings::fields;
+    use metatorio_core::mechanic::MechanicKind;
     use metatorio_core::{DualVar, IdWithQuality};
     use metatorio_factorio_catalog::preset::MechanicAction;
     use metatorio_factorio_catalog::preset::SelectionEdit;
@@ -1883,7 +1811,7 @@ mod tests {
         state: &mut RuntimeState,
         project: ProjectId,
         factory: FactoryId,
-        rows: Vec<impl crate::plan::PlanEntry>,
+        rows: Vec<impl metatorio_factorio_model::plan::PlanEntry>,
     ) -> DispatchResult {
         let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
         state
@@ -2003,7 +1931,8 @@ mod tests {
         );
         assert!(!result.changed);
         assert!(result.commands.is_empty());
-        let old: crate::PlanningPreferences = serde_json::from_str("{}").unwrap();
+        let old: metatorio_factorio_model::PlanningPreferences =
+            serde_json::from_str("{}").unwrap();
         assert!(!old.preserve_existing_mechanics);
     }
 
@@ -2680,7 +2609,8 @@ mod tests {
                 planet: Some("vulcanus".into()),
             }))
         };
-        let error = crate::Diagnostic::from(state.dispatch(move_site()).unwrap_err());
+        let error =
+            metatorio_factorio_model::Diagnostic::from(state.dispatch(move_site()).unwrap_err());
         assert_eq!(error.code, "duplicate-external-price");
         assert!(before.is_current(&state));
         let row = factory_rows(&state, project, factory)

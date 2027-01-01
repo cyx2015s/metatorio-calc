@@ -173,24 +173,24 @@ pub(super) fn price_candidates(
 pub(super) fn routes(
     store: &metatorio_data::store::PrototypeStore,
     links: Vec<OrbitalLink>,
-    costs: metatorio_factorio_project::document::OrbitalTransportCosts,
+    costs: metatorio_factorio_model::OrbitalTransportCosts,
 ) -> RouteIndex {
     use metatorio_factorio_candidates::{FactoryInputs, MeasuredGrades};
     let mut settings = metatorio_factorio_project::ResolvedSettings::default();
     settings.planning.orbital_links = Some(links);
     settings.settings.all_accessible = true;
     settings.settings.orbital_transport_costs = costs;
-    let frame = metatorio_factorio_project::FactoryFrame::default();
+    let frame = metatorio_factorio_model::FactoryFrame::default();
     let mut game = metatorio_core::GameState::catalog(store);
     game.max_quality = game.qualities.len().saturating_sub(1);
     let access =
         metatorio_core::build_graph(store).compute(&settings.accessibility_options(store).unwrap());
     let games = crate::factorio::bundled();
     let inputs = FactoryInputs::bind(
-        metatorio_factorio_project::ProjectId(1),
+        metatorio_factorio_model::ProjectId(1),
         &games,
         store,
-        &settings,
+        settings.factory_rules(),
         &frame,
         &access,
         game,
@@ -202,7 +202,7 @@ pub(super) fn routes(
 fn physical(
     store: &metatorio_data::store::PrototypeStore,
     mechanic: &PlanColumn,
-    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
+    costs: &metatorio_factorio_model::OrbitalTransportCosts,
     lifts: &metatorio_factorio_candidates::lifts::Lifts,
 ) -> (metatorio_solver::Sparse<Resource>, f64) {
     let game = metatorio_core::GameState::default();
@@ -220,7 +220,7 @@ fn physical(
 #[test]
 fn signed_sparse_pricing_matches_every_route_exactly_once() {
     use metatorio_data::store::PrototypeStore;
-    use metatorio_factorio_project::document::OrbitalTransportCosts;
+    use metatorio_factorio_model::OrbitalTransportCosts;
     let store = PrototypeStore::load(&serde_json::json!({
         "planet":{"a":{},"b":{}},
         "item":{"sample":{"weight":1000,"stack_size":50,"spoil_ticks":100}},
@@ -237,7 +237,7 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
     let qualities = ["normal".to_owned(), "rare".to_owned()];
     let lifts = metatorio_factorio_candidates::lifts::Lifts::compile(
         &store,
-        &metatorio_factorio_project::FactoryFrame::default(),
+        &metatorio_factorio_model::FactoryFrame::default(),
     );
     let mut pool = routes(
         &store,
@@ -285,7 +285,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     let mut pool = routes(
         &store,
         vec![OrbitalLink::shared(site.clone())],
-        metatorio_factorio_project::document::OrbitalTransportCosts {
+        metatorio_factorio_model::OrbitalTransportCosts {
             rocket_export_per_kg: 1.,
             orbital_drop_per_stack: 1.,
             ..Default::default()
@@ -348,7 +348,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
         }
     }))
     .unwrap();
-    let costs = metatorio_factorio_project::document::OrbitalTransportCosts {
+    let costs = metatorio_factorio_model::OrbitalTransportCosts {
         rocket_export_per_kg: 1.7,
         ..Default::default()
     };
@@ -357,7 +357,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
     let qualities = ["normal".to_owned(), "rare".to_owned()];
     let lifts = metatorio_factorio_candidates::lifts::Lifts::compile(
         &store,
-        &metatorio_factorio_project::FactoryFrame::default(),
+        &metatorio_factorio_model::FactoryFrame::default(),
     );
     let mut pool = routes(
         &store,

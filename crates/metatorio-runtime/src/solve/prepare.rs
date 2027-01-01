@@ -3,7 +3,8 @@
 use super::{
     Arc, DispatchResult, InstalledContext, PrototypeStore, Runtime, RuntimeError, WorkspaceId,
 };
-use metatorio_factorio_project::{AppMessage, FactoryId, ProjectAction, ProjectId};
+use metatorio_factorio_model::{FactoryId, ProjectId};
+use metatorio_factorio_project::{AppMessage, ProjectAction};
 
 /// A named installation, pinned before name resolution and before the
 /// preparation worker is scheduled. No project exists at capture time.

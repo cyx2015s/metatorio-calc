@@ -4,7 +4,7 @@
 use super::*;
 use metatorio_core::{Location, ProcessKey, Resource, resource::FlowView};
 use metatorio_factorio_candidates::{OperatingPoint, fluids::LocalInputs};
-use metatorio_factorio_project::budget::{Budget, Indicator, Measure};
+use metatorio_factorio_model::budget::{Budget, Indicator, Measure};
 
 #[derive(Default)]
 pub(in crate::column_gen) struct Site<'a> {

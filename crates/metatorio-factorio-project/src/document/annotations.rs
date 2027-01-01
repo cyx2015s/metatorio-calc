@@ -1,6 +1,7 @@
 //! A project file can describe links across factories. In
 //! memory, annotations and links exist only on the corresponding entities.
-use crate::{FactoryId, MechanicId, ProjectDocument, RuntimeError};
+use crate::ProjectDocument;
+use metatorio_factorio_model::{FactoryId, MechanicId, RuntimeError};
 use std::collections::{HashMap, HashSet};
 
 metatorio_json::json_string_enum! {

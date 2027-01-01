@@ -534,7 +534,8 @@ fn project_guard(
 async fn cancelling_a_desktop_plan_leaves_other_saves_and_accepted_edits_alone() {
     use crate::app::{cancel_analysis, dispatch_desktop};
     use metatorio_core::DualVar;
-    use metatorio_factorio_project::{ExternalInputId, ScopeAction, SolveAction, TargetId};
+    use metatorio_factorio_model::{ExternalInputId, TargetId};
+    use metatorio_factorio_project::{ScopeAction, SolveAction};
     use order::{F, P};
 
     let flow = DualVar::custom("credit".into());

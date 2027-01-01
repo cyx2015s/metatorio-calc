@@ -2,12 +2,10 @@
 //! A plan or inspection also needs disabled configurations (including explicit
 //! exclusions); both operate on the same ordered components.
 use super::*;
-use crate::{
-    FactoryFrame,
-    document::{FrozenRows, MechanicRows, ProductionEntry},
-    frame::Requirements,
-};
 use metatorio_core::PlanColumn;
+use metatorio_factorio_model::{
+    FactoryFrame, FrozenRows, MechanicRows, ProductionEntry, frame::Requirements,
+};
 use std::sync::Arc;
 
 impl ReadRow<'_> {
@@ -78,7 +76,7 @@ impl ReadScope<'_> {
             id: self.key(),
             environment: self.factory_environment().clone(),
             discover_sites: self.discover_sites(),
-            retained: Default::default(),
+            retained_sites: Default::default(),
             mechanics: freeze_rows(self.w, self.id, active_only),
             requirements: Arc::new(requirements),
             strict_source: self.strict_source(),
@@ -97,8 +95,8 @@ impl ReadScope<'_> {
             // A disabled row establishes a site, but has no physical column.
             let enabled = self.w.reader::<Enabled>();
             for site in self.row_sites(store, |id| !enabled(id).expect("row state").0) {
-                if !frame.retained.contains(site) {
-                    frame.retained.insert(site.clone());
+                if !frame.retained_sites.contains(site) {
+                    frame.retained_sites.insert(site.clone());
                 }
             }
         }
@@ -158,16 +156,20 @@ mod tests {
             assert_eq!(full.mechanics.len(), 2);
             assert_eq!(active.mechanics[0], full.mechanics[0]);
             if table.id == U {
-                assert!(active.retained.contains(&Location::planet("remote")));
-                assert!(active.retained.contains(&Location::space()));
+                assert!(active.retained_sites.contains(&Location::planet("remote")));
+                assert!(active.retained_sites.contains(&Location::space()));
                 assert!(
                     full.planned(Vec::new().into(), true)
-                        .retained
+                        .retained_sites
                         .contains(&Location::planet("remote"))
                 );
-                assert!(full.planned(Vec::new().into(), false).retained.is_empty());
+                assert!(
+                    full.planned(Vec::new().into(), false)
+                        .retained_sites
+                        .is_empty()
+                );
             } else {
-                assert!(active.retained.is_empty());
+                assert!(active.retained_sites.is_empty());
             }
         }
     }

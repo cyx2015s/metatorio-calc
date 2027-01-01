@@ -133,7 +133,7 @@ impl Edit<'_> {
         let settings = self
             .world
             .w
-            .get_mut::<crate::FactoryEnvironment>(e)
+            .get_mut::<metatorio_factorio_model::FactoryEnvironment>(e)
             .expect("factory environment");
         let previous = settings.default_location();
         let changed = match action {

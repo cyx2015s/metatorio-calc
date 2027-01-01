@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_factorio_project::FlowTarget;
+use metatorio_factorio_model::FlowTarget;
 
 #[test]
 fn recipe_quotes_keep_the_same_boiler_grades_as_full_candidates() {
@@ -238,7 +238,7 @@ fn newly_available_thermal_inlet_can_make_another_usable_spent_grade() {
 
 #[test]
 fn a_budget_alone_can_require_an_intermediate_temperature() {
-    use metatorio_factorio_project::budget::{
+    use metatorio_factorio_model::budget::{
         Budget, Indicator, LinearIndicator, LinearTerm, Measure,
     };
     let mut p = energy_project(fluid("oil", 15), &[(product(), 1.)]);

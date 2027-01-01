@@ -1,7 +1,7 @@
 //! External planners get no write handle. Choose physical configurations
 //! in one batch, subject to the game's own eligibility and persisted limits.
 use super::*;
-use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_model::ExternalInput;
 
 use metatorio_factorio_project::ScopeAction;
 use metatorio_runtime::column_gen::solve_autoplan_column_gen;
@@ -290,7 +290,7 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
         project: P,
         target: None,
         action: SettingAction::replace::<settings::fields::OrbitalTransportCosts>(
-            document::OrbitalTransportCosts {
+            metatorio_factorio_model::OrbitalTransportCosts {
                 item_flow_penalty_per_sec: 0.25,
                 ..Default::default()
             },
@@ -343,7 +343,7 @@ fn rejected_before_master(rt: &Runtime, reason: &str) {
         solve_autoplan_column_gen(&f, |_, _| panic!("unexpected master")).unwrap_err(),
         solve_autoplan_column_gen(&u, |_, _| panic!("unexpected master")).unwrap_err(),
     ] {
-        let refusal = metatorio_factorio_project::Diagnostic::from(error);
+        let refusal = metatorio_factorio_model::Diagnostic::from(error);
         assert!(refusal.reason.is_none(), "provider checks precede the LP");
         assert!(refusal.message.contains(reason), "{refusal:?}");
     }

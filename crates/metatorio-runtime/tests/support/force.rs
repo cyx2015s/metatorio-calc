@@ -4,7 +4,8 @@ mod edit_project;
 pub use edit_project::{F, P};
 use metatorio_core::PlanColumn;
 use metatorio_core::{DualVar, LocalActivity, Location, Resource};
-use metatorio_factorio_project::{AppDocument, FactoryId, FlowTarget, MechanicId, TargetId};
+use metatorio_factorio_model::{FactoryId, FlowTarget, MechanicId, TargetId};
+use metatorio_factorio_project::AppDocument;
 
 pub const U: FactoryId = FactoryId(3);
 pub const ROW: MechanicId = MechanicId(4);

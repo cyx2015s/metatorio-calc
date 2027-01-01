@@ -77,7 +77,7 @@ pub fn requested_budgets<'de, D: serde::Deserializer<'de>>(
 }
 
 /// Optimistic edits compare the same named bounds as an analysis preview.
-pub(crate) fn expected_budgets<'de, D: serde::Deserializer<'de>>(
+pub fn expected_budgets<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> Result<Option<Vec<Budget>>, D::Error> {
     #[derive(Deserialize)]
@@ -196,7 +196,7 @@ impl Indicator {
 impl Budget {
     // Preserve finite legacy drafts. A linear definition, on the other hand,
     // has always required structural and scope checks at the file boundary.
-    pub(crate) fn validate_persisted(budgets: &[Self]) -> Result<(), RuntimeError> {
+    pub fn validate_persisted(budgets: &[Self]) -> Result<(), RuntimeError> {
         if budgets
             .iter()
             .any(|b| matches!(b.metric, Indicator::Linear(_)))
@@ -250,7 +250,7 @@ impl Budget {
         Ok(())
     }
 
-    pub(crate) fn validate_edit(
+    pub fn validate_edit(
         current: &[Self],
         expected: Option<&[Self]>,
         budgets: &[Self],

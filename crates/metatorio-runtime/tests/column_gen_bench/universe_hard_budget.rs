@@ -9,10 +9,10 @@ use metatorio_core::{
     LocalActivity, Location, RecipeMechanic,
     process::{orbital_drop, orbital_export},
 };
-use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_model::ExternalInput;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::FlowTarget;
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::FlowTarget;
 use metatorio_runtime::{SolveStatus, column_gen::solve_autoplan_column_gen};
 use serde_json::json;
 
@@ -217,7 +217,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
 }
 
 fn located_side(weight: f64, cap: Option<f64>, needs_ore: bool) -> (PrototypeStore, AppDocument) {
-    use metatorio_factorio_project::budget::Indicator;
+    use metatorio_factorio_model::budget::Indicator;
     let (store, mut doc) = super::budgets::with_side_recipe(weight, cap, needs_ore);
     let project = &mut doc.projects[0];
     let f = project.scopes.pop().unwrap();
@@ -390,7 +390,7 @@ fn a_soft_import_cap_changes_the_route_without_relaxing_press_capacity() {
 #[test]
 fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_source() {
     use metatorio_core::Resource;
-    use metatorio_factorio_project::budget::{Budget, Indicator};
+    use metatorio_factorio_model::budget::{Budget, Indicator};
     column_generation_session(|| {
         let (store, mut doc) = located_side(1., None, false);
         let project = &mut doc.projects[0];
@@ -470,7 +470,7 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
                 let rejected =
                     solve_autoplan_column_gen(&basis, |_, _| panic!("must reject before solving"))
                         .unwrap_err();
-                let diagnostic = metatorio_factorio_project::Diagnostic::from(rejected);
+                let diagnostic = metatorio_factorio_model::Diagnostic::from(rejected);
                 assert_eq!(
                     diagnostic.reason,
                     Some(metatorio_solver::FailureReason::UnsupportedModel),
@@ -517,7 +517,7 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
 
 #[test]
 fn expression_only_pricing_resolves_relative_budget_terms_and_rejects_unknown_sites() {
-    use metatorio_factorio_project::budget::Indicator;
+    use metatorio_factorio_model::budget::Indicator;
     let (store, mut doc) = located_side(1., Some(1.5), true);
     let u = doc.projects[0].factories_mut().last().unwrap();
     let target = u.targets.pop().unwrap();
@@ -553,7 +553,7 @@ fn expression_only_pricing_resolves_relative_budget_terms_and_rejects_unknown_si
     assert!(
         matches!(
             error,
-            metatorio_factorio_project::RuntimeError::InvalidValue(_)
+            metatorio_factorio_model::RuntimeError::InvalidValue(_)
         ),
         "{error:?}"
     );

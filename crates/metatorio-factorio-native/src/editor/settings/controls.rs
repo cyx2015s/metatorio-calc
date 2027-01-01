@@ -3,12 +3,13 @@ use super::{
     WARN, picker::Picker,
 };
 use crate::editor::fields::production::PlanningFilters;
+use metatorio_core::beacon::BeaconLayoutStrategy as Strategy;
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_project::settings::{SettingField as _, fields};
 use metatorio_factorio_project::{
-    BeaconLayoutStrategy as Strategy, InfiniteTechLevel, LpSolver, PlanningAction as Plan,
-    RecipeProductivity, TimeScale,
+    InfiniteTechLevel, PlanningAction as Plan, RecipeProductivity, TimeScale,
 };
+use metatorio_solver::LpSolver;
 
 #[derive(Default)]
 pub(super) struct Form {

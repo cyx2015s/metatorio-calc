@@ -3,15 +3,17 @@
 
 #[path = "support/route.rs"]
 mod route;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     IdWithQuality, Location,
     process::{orbital_drop, orbital_export},
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::{MechanicId, ProjectId};
 use metatorio_factorio_project::{
-    AppMessage, MechanicId, MechanicKind, MechanicListAction, ProjectId, ScopeAction,
+    AppMessage, MechanicListAction, ScopeAction,
     document::AppDocument,
     state::{DisplayAnnotation, RowAnnotation, SessionComponent},
 };

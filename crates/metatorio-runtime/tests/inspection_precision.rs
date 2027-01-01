@@ -1,6 +1,7 @@
 //! An inspector can accept open JSON, so typed deserialization alone cannot
 //! reject a number which was rounded before the provider saw it.
-use metatorio_factorio_project::{AppDocument, AppMessage, FactoryId, ProjectId, RuntimeState};
+use metatorio_factorio_model::{FactoryId, ProjectId};
+use metatorio_factorio_project::{AppDocument, AppMessage, RuntimeState};
 use metatorio_factorio_project::{
     message::InspectionAction,
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact, SettingRegistry},

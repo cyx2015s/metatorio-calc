@@ -1,12 +1,11 @@
 //! Typed edits, old projects and whole-row replacement meet the same burner.
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{Fuel, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
-use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInputId, MechanicId, MechanicKind, ScopeAction, SettingAction,
-    TargetId, settings,
-};
+use metatorio_factorio_model::{ExternalInputId, MechanicId, TargetId};
+use metatorio_factorio_project::{AppDocument, AppMessage, ScopeAction, SettingAction, settings};
 use metatorio_runtime::*;
 use serde_json::json;
 

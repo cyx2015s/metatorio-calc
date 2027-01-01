@@ -33,7 +33,7 @@ async fn fusion_catalog_details_suggestions_and_quality_facts() {
             .into_suggestions()
             .iter()
             .any(|s| s.preset.kind
-                == metatorio_factorio_project::MechanicKind::FusionGenerator.into()
+                == metatorio_core::mechanic::MechanicKind::FusionGenerator.into()
                 && s.preset.fields.contains(
                     &metatorio_factorio_catalog::preset::MechanicAction::Select(
                         metatorio_factorio_catalog::preset::SelectionEdit::Machine(

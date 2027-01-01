@@ -21,6 +21,7 @@ mod resources;
 mod terrain;
 
 use ecs_app::App;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     Context, DualVar, GameState, IdWithQuality, LocalActivity, Location, Process, ProcessKey,
     Processes, Resource,
@@ -30,13 +31,15 @@ use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, NewMechanic};
 use metatorio_factorio_catalog::processes::{self, Mechanism};
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::{
+    Diagnostic, ExternalInput, ExternalInputId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
+    TargetId,
+};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, BudgetEdit, Diagnostic, ExternalInput, ExternalInputAction,
-    ExternalInputId, FactoryDocument, FactorySettings, FlowTarget, MechanicEntry, MechanicId,
-    MechanicKind, MechanicListAction, Milestone, ProjectDocument, ProjectId, ProjectImport,
-    ProjectSettings, ScopeAction, SettingAction, TargetAction, TargetId, editor, validate,
-    write_document_file,
+    AppDocument, AppMessage, BudgetEdit, ExternalInputAction, FactoryDocument, FactorySettings,
+    MechanicListAction, Milestone, ProjectDocument, ProjectImport, ProjectSettings, ScopeAction,
+    SettingAction, TargetAction, validate, write_document_file,
 };
 use metatorio_games::{Games, Preference, Provider, Source};
 use metatorio_runtime::{
@@ -302,7 +305,7 @@ fn check_prices(rt: &Runtime) {
         };
         assert_eq!(
             power.budget.metric,
-            metatorio_factorio_project::budget::Indicator::Power
+            metatorio_factorio_model::budget::Indicator::Power
         );
         close(power.usage.value, 4.5);
         close(power.max_price.unwrap(), -4. / 3.);
@@ -388,8 +391,8 @@ fn candidate_frontier_cannot_replace_enabled_retired_processes() {
     let mut rt = mount(saved.clone(), installed(Sorter::default(), 4), raw());
     let adopt = |rt: &mut Runtime, scope| {
         let query = AnalysisQuery::Frontier {
-            x: metatorio_factorio_project::budget::Indicator::Cost,
-            y: metatorio_factorio_project::budget::Indicator::Power,
+            x: metatorio_factorio_model::budget::Indicator::Cost,
+            y: metatorio_factorio_model::budget::Indicator::Power,
             budgets: rt.state().read_scope(P, scope).unwrap().budgets().to_vec(),
             budget: 16,
             tolerance: 1e-7,
@@ -714,7 +717,7 @@ fn standalone_plan_and_committed_rows_publish_the_same_selections() {
         );
         for row in rows.rows() {
             let saved = row.editor_row();
-            let expected = json!(editor::PlanSelection {
+            let expected = json!(metatorio_factorio_model::plan::PlanSelection {
                 // The result reports the actual site. A committed row can
                 // continue following the table's default after publication.
                 location: saved
@@ -895,7 +898,7 @@ fn recipe_quotes_observe_only_enabled_net_ports_at_the_selected_site() {
     let (local, universe) = crate::planner::paired(&mut project);
     local.external_inputs[0].flow.flow = item("gear");
     universe.external_inputs[0].flow.flow = item("gear");
-    local.mechanics.push(MechanicEntry {
+    local.mechanics.push(ProductionEntry {
         id: MechanicId(10),
         enabled: false,
         mechanic: LocalActivity::process(metatorio_core::ProcessMechanic {

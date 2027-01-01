@@ -3,9 +3,9 @@ use serde_json::json;
 
 #[test]
 fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
+    use metatorio_factorio_model::ProjectId;
     use metatorio_factorio_project::{
-        AppDocument, AppMessage, ProjectId, ProjectImport, RuntimeState, SettingAction,
-        write_document_file,
+        AppDocument, AppMessage, ProjectImport, RuntimeState, SettingAction, write_document_file,
     };
     let doc=ProjectImport::parse(r#"{"schema_version":2,"projects":[{"id":1,
         "planning":{"alternative_count":0},
@@ -97,9 +97,9 @@ fn mounted(document: metatorio_factorio_project::AppDocument) -> metatorio_runti
 #[test]
 fn mounted_cleanup_matches_the_visible_key_even_after_a_mod_or_quality_disappears() {
     use metatorio_core::IdWithQuality;
+    use metatorio_factorio_model::{FactoryId, ProjectId};
     use metatorio_factorio_project::{
-        AppMessage, FactoryId, InfiniteTechLevel, PlanningAction::*, ProjectId, RecipeProductivity,
-        SettingAction::*,
+        AppMessage, InfiniteTechLevel, PlanningAction::*, RecipeProductivity, SettingAction::*,
     };
     let project = ProjectId(1);
     let machine = IdWithQuality::new("press", "lost");

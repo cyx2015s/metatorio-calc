@@ -1,7 +1,9 @@
 //! File aliases are resolved once, before an edit can address a World row.
+use metatorio_factorio_model::{
+    ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
+};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInputId, FactoryId, MechanicId, ProjectId, ProjectImport,
-    RuntimeState, ScopeAction, TargetExpressionAction, TargetExpressionId, TargetId, TargetTermId,
+    AppDocument, AppMessage, ProjectImport, RuntimeState, ScopeAction, TargetExpressionAction,
     write_document_file,
 };
 use serde_json::json;

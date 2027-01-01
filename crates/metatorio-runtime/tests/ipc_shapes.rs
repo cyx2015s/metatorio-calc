@@ -425,7 +425,8 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
 
 #[test]
 fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
-    use metatorio_factorio_project::{FactoryId, ProjectId, settings::fields::QualityLimit};
+    use metatorio_factorio_model::{FactoryId, ProjectId};
+    use metatorio_factorio_project::settings::fields::QualityLimit;
     let document = json!({"projects":[{"id":1, "factories":[{"id":2}], "universes":[{"id":3}]}]});
     let mut runtime = Runtime::from_document(serde_json::from_value(document).unwrap()).unwrap();
     let project = ProjectId(1);

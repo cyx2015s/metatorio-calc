@@ -1,12 +1,13 @@
 //! A historical generator row is not a request to discard a fluid choice
 //! when its machine is replaced with a different force's burner prototype.
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{DualVar, GeneratorMechanic, IdWithQuality, LocalActivity};
 use metatorio_data::profile::{context_id, prepare};
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, TemperatureEdit};
+use metatorio_factorio_model::{FactoryId, MechanicId};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, FactoryId, HistoryAction, MechanicId, MechanicKind, RuntimeState,
-    ScopeAction,
+    AppDocument, AppMessage, HistoryAction, RuntimeState, ScopeAction,
 };
 use metatorio_runtime::*;
 use serde_json::json;

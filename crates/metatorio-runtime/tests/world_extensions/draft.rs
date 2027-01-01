@@ -3,7 +3,7 @@
 use super::*;
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_project::ScopeAction;
 use metatorio_factorio_project::{
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact, fields},

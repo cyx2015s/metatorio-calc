@@ -202,7 +202,7 @@ async fn open(
 fn import_notices(
     runtime: &Runtime,
     projects: &[ProjectId],
-) -> Vec<metatorio_factorio_project::Diagnostic> {
+) -> Vec<metatorio_factorio_model::Diagnostic> {
     projects
         .iter()
         .flat_map(|id| runtime.state().import_notices(*id).iter().cloned())

@@ -1,6 +1,6 @@
 use super::{McpError, Page, PageParams, PageReport, analysis_job};
 use metatorio_factorio_host::{FactorioEditor, app};
-use metatorio_factorio_project::{FactoryId, ProjectId};
+use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_games::Capability;
 use metatorio_runtime::{EditGuard, factorio::network::Network};
 use rmcp::model::CallToolResult;

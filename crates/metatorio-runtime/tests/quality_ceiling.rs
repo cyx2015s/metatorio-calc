@@ -6,13 +6,16 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
+    RuntimeError, TargetId,
+};
 use metatorio_factorio_project::settings::{SettingField as _, fields};
 use metatorio_factorio_project::{
     AppDocument, AppMessage, CleanupAction, DispatchResult, DocumentSync, DocumentUpdate,
-    ExternalInput, ExternalInputAction, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
-    HistoryAction, MechanicId, MechanicListAction, Milestone, PlanningAction, ProductionEntry,
-    ProjectAction, ProjectDocument, ProjectId, ProjectSettings, RuntimeCommand, RuntimeError,
-    ScopeAction, SettingAction, TargetAction, TargetId, TimeScale, document,
+    ExternalInputAction, FactoryDocument, HistoryAction, MechanicListAction, Milestone,
+    PlanningAction, ProjectAction, ProjectDocument, ProjectSettings, RuntimeCommand, ScopeAction,
+    SettingAction, TargetAction, TimeScale,
 };
 use metatorio_runtime::*;
 use serde_json::json;
@@ -205,7 +208,7 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
                 } else {
                     b.modules.push((rare, 0));
                 }
-                let mut template = document::AutoBeaconPlan::default();
+                let mut template = metatorio_factorio_model::AutoBeaconPlan::default();
                 template.module_config.beacons.push(b);
                 p.planning.enumerate_beacons.push(template);
             }

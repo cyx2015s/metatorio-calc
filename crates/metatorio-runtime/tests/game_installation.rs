@@ -3,8 +3,9 @@
 use ecs_app::{App, order::Node};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeStore};
 use metatorio_factorio_catalog::{CatalogPass, CatalogPasses};
+use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_project::{
-    AppDocument, FactoryId, ProjectId,
+    AppDocument,
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
 };
 use metatorio_games::{Capability, Game, Games, Preference, Provider, Service};

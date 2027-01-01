@@ -14,8 +14,9 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, PrototypeRole};
+use metatorio_factorio_model::MechanicId;
 use metatorio_factorio_project::{
-    AppMessage, MechanicId, MechanicReplacement, ScopeAction,
+    AppMessage, MechanicReplacement, ScopeAction,
     editor::{Form, form, forms},
 };
 use metatorio_runtime::EditGuard;

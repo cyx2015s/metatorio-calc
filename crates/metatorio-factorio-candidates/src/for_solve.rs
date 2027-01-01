@@ -20,7 +20,7 @@ use super::families::{
 use super::fluids::LocalInputs;
 use metatorio_core::mechanic::{ModuleEffectKey, module_effect};
 use metatorio_core::{Context, IdWithQuality, LocalActivity, Location, ModuleConfig};
-use metatorio_factorio_project::id::MechanicId;
+use metatorio_factorio_model::id::MechanicId;
 use metatorio_tasks as control;
 use std::{borrow::Cow, ops::Range, sync::Arc};
 
@@ -102,7 +102,7 @@ impl Enumeration {
     pub fn into_prices(
         self,
         values: super::RecipeValues,
-    ) -> Result<super::RecipeIndex, metatorio_factorio_project::RuntimeError> {
+    ) -> Result<super::RecipeIndex, metatorio_factorio_model::RuntimeError> {
         let Self::ForSolve(packed) = self else {
             unreachable!()
         };
@@ -295,23 +295,21 @@ impl Enumeration {
         &mut self,
         mut next: u64,
         mut emit: impl FnMut(MechanicId, Option<&Location>, LocalActivity),
-    ) -> Result<(), metatorio_factorio_project::RuntimeError> {
+    ) -> Result<(), metatorio_factorio_model::RuntimeError> {
         let Self::ForSolve(packed) = self else {
             return Ok(());
         };
         if let Some(reason) = packed.failure.take() {
-            return Err(metatorio_factorio_project::RuntimeError::InvalidValue(
-                reason,
-            ));
+            return Err(metatorio_factorio_model::RuntimeError::InvalidValue(reason));
         }
         if let Some(index) = &mut packed.prices {
             index.finish_direct(next as usize)?;
         }
         for (location, template, witnesses) in packed.pending.drain(..) {
             let n = witnesses.ordinals.len();
-            let entry_bytes = size_of::<metatorio_factorio_project::ProductionEntry>();
+            let entry_bytes = size_of::<metatorio_factorio_model::ProductionEntry>();
             if (next as usize).saturating_add(n) > isize::MAX as usize / entry_bytes {
-                return Err(metatorio_factorio_project::RuntimeError::InvalidValue(
+                return Err(metatorio_factorio_model::RuntimeError::InvalidValue(
                     "候选列表超出本机可寻址范围，无法完整展开。请减少参与枚举的插件种类。"
                         .to_owned(),
                 ));
@@ -319,7 +317,7 @@ impl Enumeration {
             packed.ranges.push((next, witnesses));
             for _ in 0..n {
                 if next % 256 == 0 {
-                    metatorio_factorio_project::check_solve_cancelled()?;
+                    metatorio_factorio_model::check_solve_cancelled()?;
                 }
                 emit(MechanicId(next), location.as_ref(), template.clone());
                 next += 1;

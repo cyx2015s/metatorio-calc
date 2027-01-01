@@ -12,9 +12,8 @@ use metatorio_core::{Location, ProcessKey, Resource};
 use metatorio_factorio_catalog::preset::NewMechanic;
 use metatorio_factorio_catalog::{processes::ProcessFilter, prototype::EditorTarget};
 use metatorio_factorio_host::app::{self, FactorioEditor};
-use metatorio_factorio_project::{
-    AppMessage, FactoryId, MechanicId, ProjectId, validate::MechanicPicker,
-};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId};
+use metatorio_factorio_project::{AppMessage, validate::MechanicPicker};
 use metatorio_runtime::EditGuard;
 use serde::Deserialize;
 use std::io::{self, BufRead, Write};

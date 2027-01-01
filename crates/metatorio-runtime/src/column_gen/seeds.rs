@@ -8,7 +8,7 @@ use metatorio_core::DualVar;
 use metatorio_core::resource::FlowView;
 use metatorio_core::{LocalActivity, Location, Resource};
 use metatorio_data::store::PrototypeGroup;
-use metatorio_factorio_project::id::MechanicId;
+use metatorio_factorio_model::id::MechanicId;
 use metatorio_production::BalanceModel;
 use metatorio_production::IndexKey;
 use metatorio_solver::{AIndexMap, AIndexSet};
@@ -32,7 +32,7 @@ fn node(key: &Resource) -> Option<Node<'_>> {
 // A self-propagating field has no purchase column for its initial seed.
 // Mark its material outputs as roots in the heuristic only.
 fn is_crop(row: &LocalActivity) -> bool {
-    row.kind() == metatorio_factorio_project::MechanicKind::Plant
+    row.kind() == metatorio_core::mechanic::MechanicKind::Plant
 }
 
 fn classifier<'a, V: IndexKey>(
@@ -164,7 +164,7 @@ fn defer<G>(
 pub(super) fn universe(
     problem: &mut BalanceModel<Resource, ExpandedVarId>,
     locations: &mut [LocationPricing],
-    rows: &[metatorio_factorio_project::document::ProductionEntry],
+    rows: &[metatorio_factorio_model::ProductionEntry],
     links: Vec<(MechanicId, (usize, usize))>,
     cargo: &RouteIndex,
 ) {

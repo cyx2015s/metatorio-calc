@@ -3,7 +3,7 @@
 use super::*;
 use ModuleAction::*;
 use metatorio_factorio_catalog::preset::SelectionEdit;
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
 
 fn slot(index: usize, name: Option<&str>) -> ModuleAction {
     SetModuleSlot {

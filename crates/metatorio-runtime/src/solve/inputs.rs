@@ -1,6 +1,6 @@
 //! Project activity and target rows into their actual solver representation.
 use metatorio_core::Resource;
-use metatorio_factorio_project::{FactoryFrame, FlowTarget, RuntimeError, TargetExpression};
+use metatorio_factorio_model::{FactoryFrame, FlowTarget, RuntimeError, TargetExpression};
 use metatorio_production::IndexKey;
 use metatorio_production::{BalanceModel, TargetSpec};
 use metatorio_solver::{LpSolver, Sparse as Flow};
@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn expression_support_is_exact_and_duplicates_are_checked_before_sparsifying() {
-        let term = |flow: &'static str, coefficient| metatorio_factorio_project::TargetTerm {
+        let term = |flow: &'static str, coefficient| metatorio_factorio_model::TargetTerm {
             flow,
             coefficient,
             ..Default::default()

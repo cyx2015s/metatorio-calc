@@ -2,7 +2,7 @@
 use crate::project::Scope;
 #[cfg(test)]
 use metatorio_core::{DualVar, IdWithQuality};
-use metatorio_factorio_project::MechanicId;
+use metatorio_factorio_model::MechanicId;
 pub(crate) use metatorio_runtime::factorio::labels::{flow as label, resource, unit};
 use metatorio_runtime::{
     ScopedSolution, SolveStatus,
@@ -164,7 +164,7 @@ mod tests {
     use super::*;
     use metatorio_core::Location;
     use metatorio_core::Resource;
-    use metatorio_factorio_project::{FactoryId, ProjectId};
+    use metatorio_factorio_model::{FactoryId, ProjectId};
     use metatorio_runtime::{Runtime, SolveResult, analysis::SupplyUsage};
 
     fn render(result: SolveResult) -> Vec<String> {

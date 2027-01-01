@@ -725,7 +725,7 @@ pub(super) struct Prices<'a> {
     site: Option<&'a Location>,
     markets: &'a Markets<'a>,
     ctx: &'a Context<'a>,
-    costs: &'a metatorio_factorio_project::document::OrbitalTransportCosts,
+    costs: &'a metatorio_factorio_model::OrbitalTransportCosts,
     duals: &'a Bids,
     objective: Objective,
     cancellation: Option<control::CancellationToken>,
@@ -734,7 +734,7 @@ pub(super) struct Prices<'a> {
 impl<'a> Prices<'a> {
     pub(super) fn at(
         ctx: &'a Context<'a>,
-        costs: &'a metatorio_factorio_project::document::OrbitalTransportCosts,
+        costs: &'a metatorio_factorio_model::OrbitalTransportCosts,
         site: Option<&'a Location>,
         markets: &'a Markets<'a>,
         objective: Objective,
@@ -753,7 +753,7 @@ impl<'a> Prices<'a> {
     #[cfg(test)]
     fn new(
         ctx: &'a Context<'a>,
-        costs: &'a metatorio_factorio_project::document::OrbitalTransportCosts,
+        costs: &'a metatorio_factorio_model::OrbitalTransportCosts,
         duals: &'a Bids,
         objective: Objective,
     ) -> Self {
@@ -1037,7 +1037,7 @@ fn scan_expanded_prices(
 fn physical_column(
     mechanic: &LocalActivity,
     ctx: &Context,
-    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
+    costs: &metatorio_factorio_model::OrbitalTransportCosts,
 ) -> Option<(metatorio_core::Flow, f64)> {
     let var = metatorio_core::expand::expand_one((), mechanic.components(), ctx)?;
     let cost = crate::solve::local_cost(&var, costs);
@@ -1242,7 +1242,7 @@ fn scan_prices(
 pub(super) fn price_all_groups(
     groups: &[PricingGroup],
     ctx: &Context,
-    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
+    costs: &metatorio_factorio_model::OrbitalTransportCosts,
     duals: &AIndexMap<DualVar, f64>,
     phase1_zero_cost: bool,
     adjustments: &[f64],

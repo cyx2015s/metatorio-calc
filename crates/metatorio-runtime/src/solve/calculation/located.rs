@@ -3,11 +3,11 @@
 use super::*;
 use crate::{SolveResult, SolveStatus};
 use metatorio_core::{Location, Resource};
-use metatorio_factorio_project::{
-    ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget, TargetAction,
-    TargetExpression, TargetExpressionAction, TargetExpressionId, TargetId, TargetTerm,
-    TargetTermId,
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, TargetExpression, TargetExpressionId,
+    TargetId, TargetTerm, TargetTermId,
 };
+use metatorio_factorio_project::{FactoryDocument, TargetAction, TargetExpressionAction};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -162,7 +162,7 @@ fn solve_and_delivery_stay_bound_to_the_captured_world_across_reinstall() {
     token.scope(|| {
         assert!(matches!(
             saved.solve(),
-            Err(metatorio_factorio_project::RuntimeError::SolveCancelled)
+            Err(metatorio_factorio_model::RuntimeError::SolveCancelled)
         ))
     });
     // Historical names or identical documents cannot substitute a new
@@ -203,8 +203,8 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
         &mut rt,
         metatorio_factorio_project::ScopeAction::SetBudgets(
             metatorio_factorio_project::BudgetEdit {
-                budgets: vec![metatorio_factorio_project::budget::Budget {
-                    metric: metatorio_factorio_project::budget::Indicator::Cost,
+                budgets: vec![metatorio_factorio_model::budget::Budget {
+                    metric: metatorio_factorio_model::budget::Indicator::Cost,
                     max: Some(1.),
                     min: None,
                     penalty: None,

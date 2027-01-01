@@ -5,7 +5,7 @@ use super::{
 };
 use metatorio_core::{Accessible, ModuleConfig};
 
-pub(super) fn retired(store: &PrototypeStore, group: PrototypeGroup, name: &str) -> Option<String> {
+pub fn retired(store: &PrototypeStore, group: PrototypeGroup, name: &str) -> Option<String> {
     let status = store.retired(group, name)?;
     match group {
         PrototypeGroup::Recipe if status == metatorio_data::store::Retired::Disabled => {
@@ -27,7 +27,7 @@ pub(super) fn retired(store: &PrototypeStore, group: PrototypeGroup, name: &str)
     }
 }
 
-pub(super) fn retired_fixed_recipe(store: &PrototypeStore, machine: &str) -> Option<String> {
+pub fn retired_fixed_recipe(store: &PrototypeStore, machine: &str) -> Option<String> {
     let assembler = store
         .entity(machine)?
         .component::<metatorio_data::AssemblingMachineComponent>()?;
@@ -35,10 +35,7 @@ pub(super) fn retired_fixed_recipe(store: &PrototypeStore, machine: &str) -> Opt
     Some(format!("设备 {machine} 的固定配方已失效。{issue}"))
 }
 
-pub(super) fn check_milestone(
-    store: &PrototypeStore,
-    node: &Accessible,
-) -> Result<(), RuntimeError> {
+pub fn check_milestone(store: &PrototypeStore, node: &Accessible) -> Result<(), RuntimeError> {
     let issue = node
         .prototype()
         .and_then(|(group, name)| retired(store, group, name))
@@ -52,7 +49,7 @@ pub(super) fn check_milestone(
     Ok(())
 }
 
-pub(super) fn retired_config(store: &PrototypeStore, config: &ModuleConfig) -> Option<String> {
+pub fn retired_config(store: &PrototypeStore, config: &ModuleConfig) -> Option<String> {
     store.profile_id()?;
     let item = |name: &str| retired(store, PrototypeGroup::Item, name);
     config
@@ -130,7 +127,7 @@ pub fn check_profile_row(
     check_refs(store, id, row.references())
 }
 
-pub(super) fn check_refs(
+pub fn check_refs(
     store: &PrototypeStore,
     id: impl Into<Option<MechanicId>>,
     refs: metatorio_core::mechanic::MechanicRefs<'_>,
@@ -138,14 +135,7 @@ pub(super) fn check_refs(
     row_result(id, row_issue(store, refs))
 }
 
-pub(crate) fn check_profile_content(
-    store: &PrototypeStore,
-    row: crate::state::read::ReadRow<'_>,
-) -> Result<(), RuntimeError> {
-    check_refs(store, row.id, row.content.references())
-}
-
-pub(super) fn balance_issue(store: &PrototypeStore, flow: &DualVar) -> Option<String> {
+pub fn balance_issue(store: &PrototypeStore, flow: &DualVar) -> Option<String> {
     use metatorio_core::dual_var::role;
     if let Some(fluid) = flow.get::<role::Fluid>() {
         return super::fluid_issue(store, &fluid.name, fluid.temperature);
@@ -163,7 +153,7 @@ pub(super) fn balance_issue(store: &PrototypeStore, flow: &DualVar) -> Option<St
 
 // Check original terms before they can cancel or become a free source.
 // Only known restrictions matter: an unrelated missing mod remains editable.
-fn check_balance(
+pub fn check_balance(
     store: &PrototypeStore,
     key: &impl metatorio_core::resource::FlowView,
 ) -> Result<(), RuntimeError> {
@@ -173,24 +163,6 @@ fn check_balance(
     super::check_dimensions(Some(store), key.dimensions())?;
     if let Some(issue) = balance_issue(store, key.flow()) {
         return Err(super::invalid_flow(&key.resource(), issue));
-    }
-    Ok(())
-}
-
-/// Validate the original World before a plan can discard rows or
-/// replace their IDs. Scope restrictions also apply to cancelling terms.
-pub(crate) fn scope_profile(
-    store: &PrototypeStore,
-    scope: crate::state::read::ReadScope<'_>,
-    preserve: bool,
-) -> Result<(), RuntimeError> {
-    for key in scope.balance_keys() {
-        check_balance(store, key)?;
-    }
-    if preserve && store.restrictions().is_some() {
-        for row in scope.rows().filter(|r| r.enabled) {
-            check_profile_content(store, row)?;
-        }
     }
     Ok(())
 }
@@ -207,7 +179,7 @@ pub fn frame_profile(
     }
     if preserve && store.restrictions().is_some() {
         for row in frame.enabled_rows() {
-            check_profile_content(store, row)?;
+            check_profile_row(store, row.id, &row.mechanic.activity)?;
         }
     }
     Ok(())

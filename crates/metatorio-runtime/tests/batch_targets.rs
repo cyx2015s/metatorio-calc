@@ -2,10 +2,10 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::{FactoryId, ProjectId, RuntimeError, TargetId};
 use metatorio_factorio_project::settings::fields;
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, FactoryId, NewTarget, ProjectId, RuntimeCommand, RuntimeError,
-    ScopeAction, TargetAction, TargetId,
+    AppDocument, AppMessage, NewTarget, RuntimeCommand, ScopeAction, TargetAction,
 };
 use metatorio_runtime::*;
 use serde_json::json;

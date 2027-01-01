@@ -2,7 +2,7 @@
 use super::*;
 use MechanicAction::Select;
 use metatorio_factorio_catalog::prototype;
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
 
 use metatorio_factorio_catalog::preset::SelectionEdit;
 

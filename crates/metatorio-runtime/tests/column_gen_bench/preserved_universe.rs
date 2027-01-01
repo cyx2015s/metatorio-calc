@@ -9,9 +9,9 @@ use metatorio_core::{
     Location,
     process::{orbital_drop, orbital_export},
 };
-use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::MechanicId;
-use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::MechanicId;
+use metatorio_factorio_model::ProductionEntry;
 use metatorio_runtime::SolveStatus;
 use serde_json::json;
 

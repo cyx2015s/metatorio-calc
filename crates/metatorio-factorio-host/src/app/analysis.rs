@@ -1,8 +1,8 @@
 //! Cancelable snapshot queries. A completed frontier is a bounded, single-use
 //! server-side preview. Clients can choose a point, never supply its contents.
 use super::{FactorioEditor, ensure_context_for_project_offlock, finish_dispatch, with_runtime};
+use metatorio_factorio_model::budget::Budget;
 use metatorio_factorio_project::DispatchResult;
-use metatorio_factorio_project::budget::Budget;
 use metatorio_runtime::{
     FactorySnapshot,
     analysis::{AnalysisReport, AnalysisRequest, AnalysisResult, AnalysisRun},

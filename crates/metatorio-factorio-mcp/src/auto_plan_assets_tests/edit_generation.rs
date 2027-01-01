@@ -27,7 +27,7 @@ fn params<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
 #[tokio::test]
 async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
     use metatorio_factorio_catalog::preset::MechanicAction as Field;
-    use metatorio_factorio_project::MechanicId;
+    use metatorio_factorio_model::MechanicId;
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let state = mcp.host.as_ref();
@@ -852,7 +852,7 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
     let rt = mcp.host.test_runtime().lock().unwrap();
     let project = rt.state().read_project(ProjectId(1)).unwrap();
     let universe = project
-        .scope(metatorio_factorio_project::FactoryId(6))
+        .scope(metatorio_factorio_model::FactoryId(6))
         .unwrap();
     assert!(universe.row(0).enabled);
     let factory = project.scope(FactoryId(2)).unwrap();

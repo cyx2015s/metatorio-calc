@@ -1,5 +1,6 @@
 use super::*;
-use metatorio_factorio_project::{FactoryFrame, MechanicEntry, MechanicId, MechanicKind};
+use metatorio_core::mechanic::MechanicKind;
+use metatorio_factorio_model::{FactoryFrame, MechanicId, ProductionEntry};
 
 #[test]
 fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
@@ -92,7 +93,7 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
         .filter(|m| m.kind() == MechanicKind::ItemFuel)
         .enumerate()
     {
-        doc.mechanics.push(MechanicEntry {
+        doc.mechanics.push(ProductionEntry {
             id: MechanicId(i as u64 + 1),
             enabled: false,
             mechanic: m.clone().into(),
@@ -101,7 +102,7 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
     assert!(delayed(make(&doc, true)));
     // A retained physical row can be the only remaining converter.
     let retained = doc.mechanics[0].mechanic.clone();
-    doc.mechanics.push(MechanicEntry {
+    doc.mechanics.push(ProductionEntry {
         id: MechanicId(100),
         enabled: true,
         mechanic: retained,

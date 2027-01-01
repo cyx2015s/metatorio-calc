@@ -7,8 +7,8 @@ mod tests;
 use super::{
     Arc, FactorioEditor, McpError, Page, PageReport, ProjectId, PrototypeStore, page_overrides,
 };
+use metatorio_factorio_model::{FactoryId, MechanicId, RuntimeError};
 use metatorio_factorio_project::{
-    FactoryId, MechanicId, RuntimeError,
     settings::fields::MajorQuality,
     state::read::{ReadProject, ReadScope, ReadSnapshot},
 };
@@ -155,7 +155,7 @@ impl PlanningRead {
         let settings = match self.catalog.as_ref().expect("scope document") {
             Ok(store) => self.view.resolved_inputs(project, Some(target), store),
             Err(error) => {
-                value["context_error"] = json!(metatorio_factorio_project::Diagnostic::new(
+                value["context_error"] = json!(metatorio_factorio_model::Diagnostic::new(
                     "context-unavailable",
                     format!("{error}。仅展示工程内的设置与继承，未应用游戏数据推导的品质上限。"),
                 ));

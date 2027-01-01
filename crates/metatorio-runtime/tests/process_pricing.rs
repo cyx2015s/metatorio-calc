@@ -1,7 +1,7 @@
 //! A third-party electric bath. Only the installed provider can fulfill this order.
 #![cfg(feature = "highs")]
 
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
 #[path = "process_pricing/allocation.rs"]
 mod allocation;
 #[path = "../../../tests/support/heap.rs"]
@@ -22,10 +22,12 @@ use metatorio_core::{
     DualVar, IdWithQuality, Location, ProcessKey, Processes, mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::{
-    AppDocument, AppMessage, BudgetEdit, Diagnostic, ExternalInputId, LpSolver, MechanicId,
-    MechanicListAction, RuntimeError, ScopeAction, TargetId,
+use metatorio_factorio_model::{
+    Diagnostic, ExternalInputId, MechanicId, RuntimeError, TargetId,
     budget::{Budget, Indicator},
+};
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, BudgetEdit, MechanicListAction, ScopeAction,
 };
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::{
@@ -35,6 +37,7 @@ use metatorio_runtime::{
     solve::PlanMethod,
 };
 use metatorio_solver::FailureReason;
+use metatorio_solver::LpSolver;
 use order::{F, P, U};
 use planner::PlanMode;
 use serde_json::json;
@@ -383,7 +386,8 @@ fn check_edited_mix(rt: &Runtime, replay: &ScopedSolution, ids: [MechanicId; 2])
 
 #[test]
 fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode() {
-    use metatorio_factorio_project::{ProjectImport, budget::LinearIndicator};
+    use metatorio_factorio_model::budget::LinearIndicator;
+    use metatorio_factorio_project::ProjectImport;
     use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
     // Both racks have the same host, power and material balance. At 1/s
     // assign 1/4 to rack 0, 3/4 to rack 512. Increasing the quota by one
@@ -470,7 +474,7 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
 
 #[test]
 fn the_small_nonzero_demand_above_a_device_allowance_survives_late_admission() {
-    use metatorio_factorio_project::budget::{LinearIndicator, LinearTerm, Measure};
+    use metatorio_factorio_model::budget::{LinearIndicator, LinearTerm, Measure};
     // The rated bath is the only feasible point. Its demand after the
     // allowance is tiny. The initial 3/4-speed point exceeds it by 1/16 MW.
     let excess = 2f64.powi(-31);

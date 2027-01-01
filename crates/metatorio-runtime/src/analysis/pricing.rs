@@ -14,9 +14,9 @@ use metatorio_core::expand::launch::batch_capacity;
 use metatorio_core::resource::{FlowView, Resource};
 use metatorio_core::{IdWithQuality, Location, ModuleConfig};
 use metatorio_factorio_candidates::{RecipeIndex, RecipeValues};
-use metatorio_factorio_project::MechanicId;
-use metatorio_factorio_project::budget::Budget;
-use metatorio_factorio_project::check_solve_cancelled;
+use metatorio_factorio_model::MechanicId;
+use metatorio_factorio_model::budget::Budget;
+use metatorio_factorio_model::check_solve_cancelled;
 use metatorio_production::analysis::{Model, Sensitivity};
 use metatorio_solver::CompensatedSum;
 use serde::Serialize;
@@ -780,7 +780,7 @@ mod tests {
             budgets: vec![],
             current: None,
         };
-        let origin = metatorio_factorio_project::plan::PlanEntry::candidate(&recipe);
+        let origin = metatorio_factorio_model::plan::PlanEntry::candidate(&recipe);
         let row = values
             .price(
                 MechanicId(1),

@@ -10,6 +10,7 @@ default = []
 highs = ["metatorio-factorio-host/highs", "metatorio-bundle/highs"]
 
 [dependencies]
+metatorio-factorio-model.workspace = true
 metatorio-factorio-host = { path = "../metatorio-factorio-host", default-features = false }
 metatorio-game-mcp = { path = "../metatorio-game-mcp" }
 rmcp = { version = "3.2", default-features = false, features = ["server", "macros"] }

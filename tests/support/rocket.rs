@@ -5,10 +5,10 @@ use metatorio_core::Resource;
 use metatorio_core::{
     DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location, RecipeMechanic,
 };
-use metatorio_factorio_project::{
-    ExternalInput, ExternalInputId, FlowTarget, MechanicId, ProductionEntry, ProjectDocument,
-    TargetId,
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FlowTarget, MechanicId, ProductionEntry, TargetId,
 };
+use metatorio_factorio_project::ProjectDocument;
 use serde_json::{Value, json};
 
 use super::paired;

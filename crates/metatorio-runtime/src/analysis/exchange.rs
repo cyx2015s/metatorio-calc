@@ -8,14 +8,15 @@ use crate::{ExpandedVarId, FactorySnapshot};
 use metatorio_core::dual_var::role as port;
 use metatorio_core::resource::FlowView as Key;
 use metatorio_core::{DualVar, IdWithQuality, Location, Resource, dimensions::Dimensions};
-use metatorio_factorio_project::{
-    FactoryId, LpSolver, MechanicId, ProjectId, RuntimeError, check_solve_cancelled,
+use metatorio_factorio_model::{
+    FactoryId, MechanicId, ProjectId, RuntimeError, check_solve_cancelled,
 };
 use metatorio_json::{json_record, json_string_enum};
 use metatorio_production::{
     BalanceModel, Program,
     analysis::{Link, Model},
 };
+use metatorio_solver::LpSolver;
 use schemars::JsonSchema;
 use serde::{
     Deserializer, Serialize,

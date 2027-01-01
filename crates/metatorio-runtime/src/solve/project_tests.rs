@@ -66,7 +66,7 @@ fn new_project_pins_active_context() {
 #[cfg(feature = "highs")]
 use metatorio_core::BeaconConfig;
 #[cfg(feature = "highs")]
-use metatorio_factorio_project::{
+use metatorio_factorio_model::{
     AutoBeaconPlan,
     beacon_strategy::{BeaconLayoutStrategy, BeaconRow},
 };

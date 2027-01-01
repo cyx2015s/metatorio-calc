@@ -3,16 +3,20 @@
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
 mod planner;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_factorio_catalog::preset::{MechanicAction, SelectionEdit};
-use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
-use metatorio_factorio_project::plan::PlanColumn;
-use metatorio_factorio_project::{
-    AppDocument, AppMessage, BudgetEdit, Diagnostic, ExpressionTerm, ExternalInput,
-    ExternalInputAction, ExternalInputId, FactoryDocument, FactoryId, FlowTarget, LpSolver,
-    MechanicId, MechanicKind, ProductionEntry, ProjectDocument, ProjectId, ProjectSettings,
-    RuntimeError, ScopeAction, SettingAction, TargetAction, TargetExpressionAction, TargetId,
-    settings, state,
+use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::plan::PlanColumn;
+use metatorio_factorio_model::{
+    Diagnostic, ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry,
+    ProjectId, RuntimeError, TargetId,
 };
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, BudgetEdit, ExpressionTerm, ExternalInputAction, FactoryDocument,
+    ProjectDocument, ProjectSettings, ScopeAction, SettingAction, TargetAction,
+    TargetExpressionAction, settings, state,
+};
+use metatorio_solver::LpSolver;
 #[cfg(feature = "highs")]
 use planner::PlanMode;
 

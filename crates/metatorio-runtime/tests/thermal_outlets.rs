@@ -5,18 +5,18 @@
 mod planner;
 
 use ecs_app::App;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{Context, DualVar, Fuel, GameState, Process, Processes, Temperature};
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_factorio_candidates::{EnumerateOptions, enumerate_with_coverage};
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
 use metatorio_factorio_catalog::processes::{self, Mechanism};
-use metatorio_factorio_project::{
-    AppMessage, Diagnostic, FactoryId, LpSolver, MechanicKind, MechanicListAction, ProjectId,
-    ScopeAction,
-};
+use metatorio_factorio_model::{Diagnostic, FactoryId, ProjectId};
+use metatorio_factorio_project::{AppMessage, MechanicListAction, ScopeAction};
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::{factorio, solve::factory_candidates, *};
+use metatorio_solver::LpSolver;
 use planner::PlanMode;
 use serde_json::{Value, json};
 

@@ -1,9 +1,9 @@
 use super::*;
 use ecs_app::{App, order::Node};
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, SolarMechanic};
-use metatorio_factorio_project::budget::{LinearIndicator, LinearTerm, Measure};
-use metatorio_factorio_project::plan::{PlanColumn, PlanUsage};
-use metatorio_factorio_project::{FactoryId, MechanicId};
+use metatorio_factorio_model::budget::{LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::plan::{PlanColumn, PlanUsage};
+use metatorio_factorio_model::{FactoryId, MechanicId};
 use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
 use metatorio_runtime::analysis::*;
 
@@ -300,7 +300,7 @@ fn installed_equipment_provider_owns_its_setting_and_splits_only_the_observation
     r.attach_inspectors(inspectors.settings()).unwrap();
     let selected = r
         .read_snapshot()
-        .resolved_settings(metatorio_factorio_project::ProjectId(1), None)
+        .resolved_settings(metatorio_factorio_model::ProjectId(1), None)
         .unwrap()
         .extensions;
     let mut input = report();

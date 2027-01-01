@@ -6,7 +6,8 @@ use super::{
     with_runtime,
 };
 use metatorio_activity_io::{Model, loaders::Loaders};
-use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, ScopeAction, SolveAction};
+use metatorio_factorio_model::{FactoryId, ProjectId};
+use metatorio_factorio_project::{AppMessage, ScopeAction, SolveAction};
 use metatorio_runtime::{
     EditGuard, FactorySnapshot,
     analysis::exchange::{self, Port, Report},

@@ -6,8 +6,8 @@ use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
 use metatorio_core::PlanColumn;
 use metatorio_core::dual_var::role as port;
 use metatorio_core::resource::{FlowView, Resource};
-use metatorio_factorio_project::document::ProductionEntry;
-use metatorio_factorio_project::id::MechanicId;
+use metatorio_factorio_model::ProductionEntry;
+use metatorio_factorio_model::id::MechanicId;
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, Sparse as Flow};
 
@@ -290,7 +290,7 @@ pub(crate) fn universe<'a>(
     expected: Expected,
 ) -> Result<usize, RuntimeError> {
     use crate::SolveStatus;
-    let project = inputs.settings;
+    let project = inputs.rules;
     let doc = inputs.frame();
     let retained = doc
         .mechanics

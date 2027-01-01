@@ -4,9 +4,9 @@ use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{GeneratorMechanic, RecipeMechanic};
-use metatorio_factorio_project::FlowTarget;
-use metatorio_factorio_project::ProductionEntry;
-use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::FlowTarget;
+use metatorio_factorio_model::ProductionEntry;
+use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use metatorio_runtime::{analysis::AnalysisResult, solve::PlanMethod};
 
 const LOCK: f64 = 35.75;

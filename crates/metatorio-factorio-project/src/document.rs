@@ -1,19 +1,17 @@
 use crate::settings::{SettingField as _, fields};
-use metatorio_core::{Accessible, DualVar, IdWithQuality, LocalActivity, ModuleConfig};
-use metatorio_core::{PlanColumn, resource::Resource};
+use metatorio_core::{Accessible, resource::Resource};
+use metatorio_factorio_model::{
+    ExternalInput, FlowTarget, MechanicRows, OrbitalTransportCosts, PlanningPreferences,
+    ProductionEntry, TargetExpression,
+};
 use metatorio_solver::LpSolver;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod annotations;
 pub use annotations::{AnnotationRow, RowAnnotationKind, SavedRowAnnotation};
-mod rows;
-pub(crate) use rows::FrozenRows;
-pub use rows::MechanicRows;
 
-use crate::id::{
-    ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
-};
+use metatorio_factorio_model::id::{FactoryId, ProjectId};
 
 mod format;
 pub use format::FileOrigin;
@@ -38,7 +36,9 @@ impl AppDocument {
 
     /// The original factory field is read-only. Reject mixed ownership
     /// before any path can migrate or drop it, including decoded SDK input.
-    pub(crate) fn check_legacy_quality(&self) -> Result<bool, crate::RuntimeError> {
+    pub(crate) fn check_legacy_quality(
+        &self,
+    ) -> Result<bool, metatorio_factorio_model::RuntimeError> {
         let legacy = self
             .projects
             .iter()
@@ -51,7 +51,7 @@ impl AppDocument {
                     .iter()
                     .any(ProjectDocument::has_local_settings))
         {
-            return Err(crate::RuntimeError::DataLoad(
+            return Err(metatorio_factorio_model::RuntimeError::DataLoad(
                 "新版工程不能混用旧工厂字段 settings.major_quality，请改用 overrides".into(),
             ));
         }
@@ -224,49 +224,6 @@ impl Default for ProjectSettings {
     }
 }
 
-/// 轨道运输与本地物品流量的成本系数。原型数据中重量单位为克。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct OrbitalTransportCosts {
-    pub rocket_export_per_kg: f64,
-    pub orbital_drop_per_stack: f64,
-    /// 额外空投惩罚 = 该系数 / 有效变质时间（tick）。
-    pub orbital_drop_spoil_penalty: f64,
-    /// 本地物品流量费率，乘以所有本地活动的物品输入与输出之和（件/秒）。
-    /// 返还物进出各计一次。跨地点运输、外供和目标不计入此项。默认 0，不限制单机速度。
-    pub item_flow_penalty_per_sec: f64,
-}
-
-impl Default for OrbitalTransportCosts {
-    fn default() -> Self {
-        Self {
-            rocket_export_per_kg: f64::from(64_u32.pow(3)),
-            orbital_drop_per_stack: 64.0,
-            orbital_drop_spoil_penalty: f64::from(64_u32.pow(3)),
-            item_flow_penalty_per_sec: 0.0,
-        }
-    }
-}
-
-impl OrbitalTransportCosts {
-    pub fn validate(&self) -> Result<(), String> {
-        if [
-            self.rocket_export_per_kg,
-            self.orbital_drop_per_stack,
-            self.orbital_drop_spoil_penalty,
-            self.item_flow_penalty_per_sec,
-        ]
-        .into_iter()
-        .all(|cost| cost.is_finite() && cost >= 0.0)
-        {
-            Ok(())
-        } else {
-            Err("成本系数必须是有限的非负数".into())
-        }
-    }
-}
-
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -332,7 +289,7 @@ pub struct FactoryDocument {
     pub strict_sink: bool,
     /// 用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub budgets: Vec<crate::budget::Budget>,
+    pub budgets: Vec<metatorio_factorio_model::budget::Budget>,
     /// Only fields explicitly owned by this factory are saved here.
     #[serde(default, skip_serializing_if = "crate::LocalSettings::is_empty")]
     pub overrides: crate::LocalSettings,
@@ -364,7 +321,9 @@ impl Default for FactoryDocument {
 }
 
 impl FactoryDocument {
-    pub(crate) fn check_unique_resources(&self) -> Result<(), crate::RuntimeError> {
+    pub(crate) fn check_unique_resources(
+        &self,
+    ) -> Result<(), metatorio_factorio_model::RuntimeError> {
         let site = self.settings.environment().default_location();
         crate::validate::unique_prices(
             site.as_ref(),
@@ -374,19 +333,6 @@ impl FactoryDocument {
             crate::validate::unique_terms(site.as_ref(), expr.terms.iter().map(|t| &t.flow))?;
         }
         Ok(())
-    }
-}
-
-pub type ProductionEntry = MechanicEntry<PlanColumn>;
-
-impl Default for ProductionEntry {
-    fn default() -> Self {
-        let row: MechanicEntry = Default::default();
-        Self {
-            id: row.id,
-            enabled: row.enabled,
-            mechanic: row.mechanic.into(),
-        }
     }
 }
 
@@ -404,42 +350,11 @@ pub struct FactorySettings {
 }
 
 impl FactorySettings {
-    pub fn environment(&self) -> crate::FactoryEnvironment {
-        crate::FactoryEnvironment {
+    pub fn environment(&self) -> metatorio_factorio_model::FactoryEnvironment {
+        metatorio_factorio_model::FactoryEnvironment {
             planet: self.planet.clone(),
             surface: self.surface.clone(),
         }
-    }
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[schemars(bound = "F: JsonSchema + Serialize + Default")]
-pub struct FlowTarget<F = DualVar> {
-    pub id: TargetId,
-    pub flow: F,
-    pub amount: f64,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[schemars(bound = "F: JsonSchema + Serialize + Default")]
-#[serde(bound(deserialize = "F: Deserialize<'de> + Default"))]
-pub struct TargetExpression<F = DualVar> {
-    pub id: TargetExpressionId,
-    pub constant: f64,
-    pub terms: Vec<TargetTerm<F>>,
-}
-
-impl<F> TargetExpression<F> {
-    /// The exact support of the equation. A zero multiplier stays editable
-    /// without opening an inventory port or generating candidates.
-    pub fn active_terms(&self) -> impl Iterator<Item = &TargetTerm<F>> {
-        self.terms
-            .iter()
-            .filter(|term| term.active_flow().is_some())
     }
 }
 
@@ -454,135 +369,11 @@ impl ProjectDocument {
     }
 }
 
-impl<F> Default for TargetExpression<F> {
-    fn default() -> Self {
-        Self {
-            id: TargetExpressionId::default(),
-            constant: 1.0,
-            terms: Vec::new(),
-        }
-    }
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[schemars(bound = "F: JsonSchema + Serialize + Default")]
-pub struct TargetTerm<F = DualVar> {
-    pub id: TargetTermId,
-    pub flow: F,
-    pub coefficient: f64,
-}
-
-impl<F> TargetTerm<F> {
-    /// Keep even extremely small coefficients. A non-finite value is
-    /// invalid and must reach validation, never disappear as a zero.
-    pub(crate) fn active_flow(&self) -> Option<&F> {
-        (self.coefficient != 0.).then_some(&self.flow)
-    }
-}
-
-impl<F: Default> Default for TargetTerm<F> {
-    fn default() -> Self {
-        Self {
-            id: TargetTermId::default(),
-            flow: F::default(),
-            coefficient: 1.0,
-        }
-    }
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ExternalInput<F = DualVar> {
-    pub id: ExternalInputId,
-    pub flow: F,
-    pub penalty: f64,
-}
-
-impl<F: Default> Default for ExternalInput<F> {
-    fn default() -> Self {
-        Self {
-            id: ExternalInputId::default(),
-            flow: F::default(),
-            penalty: 1.0,
-        }
-    }
-}
-
-/// Ordered production in a file or a detached planning frame. Stable
-/// identities and activation are separate from the physical selection.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(
-    default,
-    bound(deserialize = "M: Deserialize<'de>, MechanicEntry<M>: Default")
-)]
-pub struct MechanicEntry<M = LocalActivity> {
-    pub id: MechanicId,
-    pub enabled: bool,
-    pub mechanic: M,
-}
-
-impl MechanicEntry {
-    pub fn new(id: MechanicId, kind: MechanicKind) -> Option<Self> {
-        Some(Self {
-            id,
-            enabled: true,
-            mechanic: kind.default_activity()?,
-        })
-    }
-
-    pub fn kind(&self) -> MechanicKind {
-        self.mechanic.kind()
-    }
-}
-
-impl Default for MechanicEntry {
-    fn default() -> Self {
-        Self::new(MechanicId::default(), MechanicKind::Recipe).expect("recipe is supported")
-    }
-}
-
-/// 由项目提供默认值，工厂可按字段覆盖的候选生成选项。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PlanningPreferences {
-    /// 将已启用的手动机制纳入候选并追加结果，不替换现有条目；保留手动地表例外。
-    pub preserve_existing_mechanics: bool,
-    /// 自动规划时忽略配方/实体表面条件、地格可建造性和种植物地点限制。
-    /// 同步放宽地格流体与植物的可达性，保留当地矿藏、科技依赖、机器兼容性、日照和供暖。
-    pub ignore_surface_conditions: bool,
-    /// 未设置上限时保留所有合格机型。显式偏好机型始终保留。
-    pub alternative_count: Option<usize>,
-    pub machine_preferences: Vec<IdWithQuality>,
-    /// 仅限制自动生成的工作点。空列表允许所有已安装的来源。
-    pub process_filters: Vec<metatorio_factorio_catalog::processes::ProcessFilter>,
-    /// 未设置时沿用原来的各星球与公共太空网络。空表禁止自动添加货运。
-    /// 显式连接只定义候选，已有行的物理端点不受规划偏好影响。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub orbital_links: Option<Vec<metatorio_core::OrbitalLink>>,
-    pub enumerate_modules: Vec<IdWithQuality>,
-    pub enumerate_beacons: Vec<AutoBeaconPlan>,
-}
-
-pub use metatorio_core::beacon::BeaconLayoutStrategy;
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct AutoBeaconPlan {
-    pub strategy: BeaconLayoutStrategy,
-    pub module_config: ModuleConfig,
-}
-
-// Preserve the public document API while sharing the wire tags and defaults
-// with the core role declaration.
-pub use metatorio_core::mechanic::MechanicKind;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use metatorio_core::{DualVar, IdWithQuality};
+    use metatorio_factorio_model::{ExternalInputId, MechanicId};
 
     #[test]
     fn target_wire_defaults_preserve_plain_and_located_flows() {
@@ -791,22 +582,6 @@ mod tests {
     }
 
     #[test]
-    fn all_current_core_mechanics_have_runtime_defaults() {
-        for kind in MechanicKind::ALL {
-            let row = MechanicEntry::new(MechanicId(7), kind).unwrap();
-            assert_eq!(kind.default_activity(), Some(row.mechanic.clone()));
-            assert_eq!(row.kind(), kind);
-            let wire = serde_json::to_value(&row).unwrap();
-            assert_eq!(
-                wire["mechanic"]["type"],
-                serde_json::to_value(kind).unwrap()
-            );
-            assert_eq!(serde_json::from_value::<MechanicEntry>(wire).unwrap(), row);
-        }
-        assert!(MechanicEntry::new(MechanicId(7), MechanicKind::Unsupported).is_none());
-    }
-
-    #[test]
     fn old_table_ids_and_links_are_rebased_together_before_the_first_edit() {
         use serde_json::json;
         let id = 9_007_199_254_740_993u64;
@@ -843,15 +618,5 @@ mod tests {
             .into_document()
             .unwrap();
         assert_eq!(decoded, document);
-    }
-}
-
-impl OrbitalTransportCosts {
-    pub fn handling(&self) -> metatorio_core::expand::HandlingPrices {
-        metatorio_core::expand::HandlingPrices {
-            kilograms: self.rocket_export_per_kg,
-            stacks: self.orbital_drop_per_stack,
-            spoilage: self.orbital_drop_spoil_penalty,
-        }
     }
 }

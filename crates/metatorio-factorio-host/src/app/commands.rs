@@ -9,7 +9,7 @@ pub struct CommandOutcome {
     pub changed: bool,
     /// 失败信息（按发生顺序累积；GUI 事件不受影响）。
     pub errors: Vec<String>,
-    pub diagnostics: Vec<metatorio_factorio_project::Diagnostic>,
+    pub diagnostics: Vec<metatorio_factorio_model::Diagnostic>,
 }
 
 impl CommandOutcome {
@@ -39,7 +39,7 @@ impl CommandOutcome {
         }
     }
 
-    pub(super) fn failed(error: impl Into<metatorio_factorio_project::Diagnostic>) -> Self {
+    pub(super) fn failed(error: impl Into<metatorio_factorio_model::Diagnostic>) -> Self {
         let diagnostic = error.into();
         Self {
             effect: None,
@@ -68,7 +68,7 @@ pub(crate) async fn run_dispatch_commands(
     outcome: &mut DispatchResult,
     expected: Option<&metatorio_runtime::EditGuard>,
     planning: Option<&CancellationToken>,
-) -> Result<CommandOutcome, metatorio_factorio_project::Diagnostic> {
+) -> Result<CommandOutcome, metatorio_factorio_model::Diagnostic> {
     let mut result = CommandOutcome::published(host, outcome).await;
     let pending = expected.filter(|_| !outcome.changed);
     for (index, command) in outcome.commands.iter().enumerate() {
@@ -117,7 +117,7 @@ impl SolveOrigin {
     pub(super) fn read(
         runtime: &Runtime,
         project: ProjectId,
-        scope: metatorio_factorio_project::FactoryId,
+        scope: metatorio_factorio_model::FactoryId,
     ) -> Self {
         Self {
             planning_version: runtime.state().planning_version(project, scope),
@@ -164,8 +164,8 @@ impl SolveOrigin {
     }
 }
 
-pub(super) fn stale_plan() -> metatorio_factorio_project::Diagnostic {
-    metatorio_factorio_project::Diagnostic::new(
+pub(super) fn stale_plan() -> metatorio_factorio_model::Diagnostic {
+    metatorio_factorio_model::Diagnostic::new(
         STALE_PLAN,
         "规划方案已应用，但重解时工程、规划条件或游戏数据已变化。最新求解不代表本次规划，请核对工程后重新规划。",
     )

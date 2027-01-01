@@ -2,9 +2,9 @@
 //! Selection is by physical configuration. File IDs are never used to
 //! resolve a selected row a second time (older files may reuse an ID).
 use super::*;
-use crate::plan::existing::{self, Index};
-use crate::plan::{Candidate, PlanEntry};
 use metatorio_core::{Context, GameState};
+use metatorio_factorio_model::plan::existing::{self, Index};
+use metatorio_factorio_model::plan::{Candidate, PlanEntry};
 use read::{ReadRow, ReadScope};
 
 /// A solver describes physically resolved sites. A direct Rust proposal
@@ -58,7 +58,7 @@ impl<'a> ReadRow<'a> {
     ) -> Result<(), RuntimeError> {
         rows::check_numbers(self.content)?;
         if let Some(site) = self.location {
-            crate::validate::validate_location(Some(store), site)?;
+            metatorio_factorio_model::validate::validate_location(Some(store), site)?;
         }
         metatorio_core::expand::validate_instance(store, self.content, self.location.or(default))
             .map_err(RuntimeError::InvalidValue)?;
@@ -66,10 +66,10 @@ impl<'a> ReadRow<'a> {
     }
 }
 
-impl<'a> Candidate<'a> {
-    fn row(self, id: MechanicId) -> ReadRow<'a> {
-        let (location, content) = self.parts();
-        ReadRow {
+impl<'a> ReadRow<'a> {
+    fn proposed(choice: Candidate<'a>, id: MechanicId) -> Self {
+        let (location, content) = choice.parts();
+        Self {
             id,
             enabled: true,
             location,
@@ -96,11 +96,7 @@ fn select<M: PlanEntry>(
     default: Option<&Location>,
 ) -> Selection {
     let lookup = |index: &Index<'_, M>, row: ReadRow<'_>| {
-        let site = row.location.or(default);
-        index.find_by(
-            existing::bucket(row.content, site).saved(ctx.prototype),
-            |m| m.candidate().matches(ctx, site, row.content),
-        )
+        index.find_components(ctx, row.location.or(default), row.content)
     };
     if preserve {
         return Selection::Append(existing::missing(
@@ -154,7 +150,11 @@ impl Edit<'_> {
         crate::validate::scope_profile(store, rows, preserve)?;
         if store.restrictions().is_some() {
             for choice in plan {
-                crate::validate::check_profile_row(store, None, choice.candidate().activity)?;
+                metatorio_factorio_model::validate::profile::check_profile_row(
+                    store,
+                    None,
+                    choice.candidate().activity,
+                )?;
             }
         }
         // Resolve the same physical defaults as planning, from this
@@ -206,7 +206,7 @@ impl Edit<'_> {
         let mut spawn = |edit: &mut Self, index: usize| {
             let id = edit.allocate_id();
             result.created.push(id);
-            let mut row = plan[index].candidate().row(id);
+            let mut row = ReadRow::proposed(plan[index].candidate(), id);
             if follow
                 && row.location == default.as_ref()
                 && row.content.process.is_none_or(|key| {

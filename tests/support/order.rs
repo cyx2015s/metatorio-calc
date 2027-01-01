@@ -7,10 +7,11 @@ pub use pair::paired as tables;
 
 use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::{
-    AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
-    MechanicId, ProductionEntry, ProjectDocument, ProjectId, ProjectSettings, TargetId,
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
+    TargetId,
 };
+use metatorio_factorio_project::{AppDocument, FactoryDocument, ProjectDocument, ProjectSettings};
 use metatorio_runtime::{Runtime, solve::SolveDiagnostics};
 
 pub const P: ProjectId = ProjectId(1);

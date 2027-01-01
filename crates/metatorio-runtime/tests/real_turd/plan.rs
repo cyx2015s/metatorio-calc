@@ -4,11 +4,12 @@
 //! selected production line, not the feasibility of bootstrapping the mod pack.
 use super::*;
 use metatorio_core::Accessible;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_data::store::PrototypeGroup;
-use metatorio_factorio_project::{
-    AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
-    MechanicKind, Milestone, ProjectDocument, ProjectId, TargetId,
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, ProjectId, TargetId,
 };
+use metatorio_factorio_project::{AppDocument, FactoryDocument, Milestone, ProjectDocument};
 use metatorio_runtime::{Runtime, SolveStatus};
 
 fn near(actual: f64, expected: f64) {

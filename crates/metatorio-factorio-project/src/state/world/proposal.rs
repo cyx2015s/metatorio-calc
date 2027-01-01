@@ -28,7 +28,8 @@ impl RuntimeState {
         if self.world.owner(project, Some(scope))? != id
             || a.get::<Title>(id) != b.get::<Title>(id)
             || a.get::<Constraints>(id) != b.get::<Constraints>(id)
-            || a.get::<crate::FactoryEnvironment>(id) != b.get::<crate::FactoryEnvironment>(id)
+            || a.get::<metatorio_factorio_model::FactoryEnvironment>(id)
+                != b.get::<metatorio_factorio_model::FactoryEnvironment>(id)
             || live_changes(a, b, id, None)?.0
             || InspectionSettings::read(a, id) != InspectionSettings::read(b, id)
         {

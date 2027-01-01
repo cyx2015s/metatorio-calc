@@ -15,11 +15,12 @@ use std::time::Instant;
 
 use metatorio_core::{Accessible, DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::PlanningPreferences;
+use metatorio_factorio_model::id::ProjectId;
 use metatorio_factorio_network::extract_factory_graph;
 use metatorio_factorio_project::document::{
-    AppDocument, FactoryDocument, Milestone, PlanningPreferences, ProjectDocument, ProjectSettings,
+    AppDocument, FactoryDocument, Milestone, ProjectDocument, ProjectSettings,
 };
-use metatorio_factorio_project::id::ProjectId;
 use metatorio_network::{
     NodePlacement, Role, SplitCostConfig, fafp_ns_partition, louvain_baseline,
 };

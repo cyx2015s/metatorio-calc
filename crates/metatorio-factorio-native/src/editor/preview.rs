@@ -7,7 +7,7 @@ use crate::{
 use egui::{Align, Layout, Ui};
 use metatorio_core::dual_var::role as port;
 use metatorio_factorio_host::{FactorioEditor, app};
-use metatorio_factorio_project::MechanicId;
+use metatorio_factorio_model::MechanicId;
 use metatorio_runtime::InputVersion;
 use std::sync::Arc;
 

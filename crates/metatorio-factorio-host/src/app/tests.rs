@@ -522,9 +522,8 @@ fn module_slot_quality_overrides_only_report_effective_changes() {
 #[cfg(any(feature = "highs", feature = "microlp"))]
 #[tokio::test]
 async fn mcp_factory_recompute_warms_a_cold_pinned_catalog_without_activating_it() {
-    use metatorio_factorio_project::{
-        ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, ProjectDocument, TargetId,
-    };
+    use metatorio_factorio_model::{ExternalInput, ExternalInputId, FlowTarget, TargetId};
+    use metatorio_factorio_project::{FactoryDocument, ProjectDocument};
     let dir = tempfile::tempdir().unwrap();
     let state =
         FactorioEditor::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()).unwrap();
@@ -676,10 +675,9 @@ fn cleanup_witnesses_are_bound_to_the_scope_and_catalog_of_the_write() {
 #[tokio::test]
 async fn factory_analysis_previews_are_read_only_cancelable_and_single_use() {
     use metatorio_core::{DualVar, IdWithQuality};
-    use metatorio_factorio_project::budget::Indicator;
-    use metatorio_factorio_project::{
-        ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, ProjectDocument, TargetId,
-    };
+    use metatorio_factorio_model::budget::Indicator;
+    use metatorio_factorio_model::{ExternalInput, ExternalInputId, FlowTarget, TargetId};
+    use metatorio_factorio_project::{FactoryDocument, ProjectDocument};
     use metatorio_runtime::analysis::{AnalysisQuery, AnalysisRequest};
 
     let host = Arc::new(FactorioEditor::default());
@@ -824,7 +822,7 @@ async fn factory_analysis_previews_are_read_only_cancelable_and_single_use() {
 
 #[test]
 fn universe_preview_publishes_only_live_completed_local_accessibility() {
-    use metatorio_factorio_project::FactoryId;
+    use metatorio_factorio_model::FactoryId;
     use serde_json::json;
     use std::future::Future;
 
@@ -865,7 +863,7 @@ fn universe_preview_publishes_only_live_completed_local_accessibility() {
         mechanic_preview_batch(
             &host,
             request,
-            vec![(0, metatorio_factorio_project::MechanicId(3))],
+            vec![(0, metatorio_factorio_model::MechanicId(3))],
         )
     };
     let reference = capture().preview();
@@ -1304,7 +1302,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
                     project,
                     target,
                     metatorio_factorio_project::ScopeAction::place(
-                        NewMechanic::new(metatorio_factorio_project::MechanicKind::Recipe),
+                        NewMechanic::new(metatorio_core::mechanic::MechanicKind::Recipe),
                         location,
                     ),
                 ))
@@ -1335,7 +1333,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
                 &app,
                 empty.clone(),
                 PickerTarget::Template {
-                    template: NewMechanic::new(metatorio_factorio_project::MechanicKind::Plant),
+                    template: NewMechanic::new(metatorio_core::mechanic::MechanicKind::Plant),
                     location: location.clone(),
                 },
                 field
@@ -1343,7 +1341,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
             .await
             .is_err()
         );
-        let preset = NewMechanic::new(metatorio_factorio_project::MechanicKind::Recipe)
+        let preset = NewMechanic::new(metatorio_core::mechanic::MechanicKind::Recipe)
                 .with(serde_json::from_value(serde_json::json!({"select":{"role":"recipe","value":{"id":"reduce-iron-chloride","quality":"normal"}}})).unwrap());
         let conditional = mechanic_options(
             &app,
@@ -1418,7 +1416,7 @@ async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_mode
             let selected = row.content;
             assert_eq!(
                 selected.kind,
-                metatorio_factorio_project::document::MechanicKind::Recipe
+                metatorio_core::mechanic::MechanicKind::Recipe
             );
             assert_eq!(selected.machine.unwrap().id, "blast-furnace");
         }
@@ -1504,7 +1502,7 @@ fn mechanic_flow_reports_recipe_rates_at_coefficient_one() {
             project,
             factory,
             metatorio_factorio_project::ScopeAction::place(
-                NewMechanic::new(metatorio_factorio_project::document::MechanicKind::Recipe),
+                NewMechanic::new(metatorio_core::mechanic::MechanicKind::Recipe),
                 None,
             ),
         ))
@@ -2342,7 +2340,7 @@ async fn cleanup_and_plan_cannot_adopt_a_replacement_during_context_load() {
         },
         RuntimeCommand::AutoPlan {
             project,
-            target: metatorio_factorio_project::FactoryId(3).into(),
+            target: metatorio_factorio_model::FactoryId(3).into(),
         },
     ] {
         let runtime = Runtime::from_document(AppDocument::from_projects(

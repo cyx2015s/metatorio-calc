@@ -2,9 +2,9 @@ use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{GeneratorMechanic, ItemFuelMechanic, LocalActivity};
-use metatorio_factorio_project::FlowTarget;
-use metatorio_factorio_project::ProductionEntry;
-use metatorio_factorio_project::budget::{Budget, Indicator};
+use metatorio_factorio_model::FlowTarget;
+use metatorio_factorio_model::ProductionEntry;
+use metatorio_factorio_model::budget::{Budget, Indicator};
 use metatorio_runtime::column_gen::solve_autoplan_column_gen;
 
 fn air() -> DualVar {

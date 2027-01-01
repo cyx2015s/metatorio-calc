@@ -1,10 +1,9 @@
 //! 规划与流图实验使用同样的矿源、电价及目标编号。各实验自行选择科技和插件。
 
 use metatorio_core::{DualVar, IdWithQuality};
-use metatorio_factorio_project::document::{
-    ExternalInput, FactoryDocument, FactorySettings, FlowTarget,
-};
-use metatorio_factorio_project::id::{ExternalInputId, FactoryId, TargetId};
+use metatorio_factorio_model::id::{ExternalInputId, FactoryId, TargetId};
+use metatorio_factorio_model::{ExternalInput, FlowTarget};
+use metatorio_factorio_project::document::{FactoryDocument, FactorySettings};
 
 pub fn nauvis(name: &str, targets: impl IntoIterator<Item = (DualVar, f64)>) -> FactoryDocument {
     with_resources(

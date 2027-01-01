@@ -4,10 +4,10 @@
 
 use super::*;
 use metatorio_core::Resource;
-use metatorio_factorio_project::ExternalInput;
-use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::FlowTarget;
-use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::ExternalInput;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::FlowTarget;
+use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use serde_json::json;
 
 fn id(name: &str) -> IdWithQuality {
@@ -145,7 +145,8 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
 
 #[test]
 fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
-    use metatorio_factorio_project::{MechanicId, MechanicKind, ProductionEntry};
+    use metatorio_core::mechanic::MechanicKind;
+    use metatorio_factorio_model::{MechanicId, ProductionEntry};
     use metatorio_runtime::solve::AutoPlanStage;
 
     let (store, mut doc) = side_project(1., Some(1.5));
@@ -378,7 +379,7 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
 #[test]
 fn low_level_universe_pricing_cannot_drop_independent_rows() {
     let (store, doc) = side_project(1., None);
-    let id = metatorio_factorio_project::FactoryId(3);
+    let id = metatorio_factorio_model::FactoryId(3);
     // With no purchase ports only the main machine can run. Two units
     // of work cost two, unless there is nowhere to put the gears.
     let solve = |min, max, strict_sink| {
@@ -412,7 +413,7 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
     assert!(!running.is_empty());
     assert!((cost - 2.).abs() < 1e-8, "{cost}");
     let failure =
-        metatorio_factorio_project::Diagnostic::from(solve(Some(2.), None, true).unwrap_err());
+        metatorio_factorio_model::Diagnostic::from(solve(Some(2.), None, true).unwrap_err());
     assert_eq!(
         failure.reason,
         Some(metatorio_solver::FailureReason::Infeasible),

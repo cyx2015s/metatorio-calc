@@ -1,7 +1,8 @@
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::*;
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_project::{
-    FactoryId, MechanicKind, ProjectId,
     message::{AppMessage, SettingAction},
     settings::fields::{self, ReactorNeighbours},
     state::read::ReadScope,

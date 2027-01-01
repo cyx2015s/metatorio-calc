@@ -1,13 +1,14 @@
 //! Unit-load coefficients for an editor page. The same projection drives
 //! the visible cards, a focused row and a complete captured universe.
 //! An empty *column* is evidence of a physical operation, unlike no column.
-use crate::{MechanicId, state::read::ReadRow, validate};
+use crate::{state::read::ReadRow, validate};
 use metatorio_core::{
     Context, GameState, Location, Resource,
     expand::{preview_at, solar_balance_components},
     mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_model::MechanicId;
 use std::collections::HashMap;
 
 /// Signed rates with a site on every universe port, including each end

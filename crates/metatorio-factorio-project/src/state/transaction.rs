@@ -10,7 +10,7 @@ pub(super) struct Edit<'a> {
     pub(super) rev: u64,
     pub(super) focus: Option<HistoryFocus>,
     pub(super) row: Option<row::Address>,
-    pub(super) notices: Vec<(ProjectId, Vec<crate::Diagnostic>)>,
+    pub(super) notices: Vec<(ProjectId, Vec<metatorio_factorio_model::Diagnostic>)>,
     pub(super) settings_changed: Option<ProjectId>,
 }
 

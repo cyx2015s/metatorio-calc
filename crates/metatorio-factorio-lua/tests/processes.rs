@@ -19,7 +19,8 @@ use metatorio_factorio_catalog::preset::MechanicAction::Select;
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::processes::{DualVar, IdWithQuality, ResourceId, Temperature};
 use metatorio_factorio_lua::install_processes;
-use metatorio_factorio_project::{ProjectId, ProjectImport};
+use metatorio_factorio_model::ProjectId;
+use metatorio_factorio_project::ProjectImport;
 use metatorio_games::{Games, Session, Source, select_providers};
 use metatorio_runtime::{
     Runtime,
@@ -214,7 +215,7 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
 
 #[test]
 fn technology_and_both_sites_gate_discovery_and_downstream_unlocks() {
-    use metatorio_factorio_project::{FactoryId, ProjectId};
+    use metatorio_factorio_model::{FactoryId, ProjectId};
     use metatorio_runtime::solve::factory_candidates;
     let dir = tempfile::tempdir().unwrap();
     let path = script(
@@ -333,7 +334,7 @@ fn a_new_inventory_balance_does_not_prove_a_craft_without_growth_or_a_new_grade(
     ]},"factories":[{"id":2}]}]});
     let rt = import(&games, &dump.to_string(), &project.to_string());
     let access = rt
-        .project_accessibility(metatorio_factorio_project::ProjectId(1))
+        .project_accessibility(metatorio_factorio_model::ProjectId(1))
         .unwrap();
     let tech = |id| access.is_prototype_accessible(PrototypeGroup::Technology, id);
     assert!(!tech("transfer"));

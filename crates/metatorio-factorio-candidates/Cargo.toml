@@ -11,10 +11,10 @@ default = []
 highs = []
 
 [dependencies]
+metatorio-factorio-model.workspace = true
 metatorio-core = { path = "../metatorio-core" }
 metatorio-data = { path = "../metatorio-data" }
 metatorio-factorio-catalog.workspace = true
-metatorio-factorio-project.workspace = true
 metatorio-games.workspace = true
 metatorio-ecs.workspace = true
 metatorio-tasks.workspace = true

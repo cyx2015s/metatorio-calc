@@ -5,7 +5,7 @@
 use super::*;
 use crate::FactorySnapshot;
 use metatorio_core::PlanColumn;
-use metatorio_factorio_project::{
+use metatorio_factorio_model::{
     FactoryId,
     budget::Budget,
     plan::{Candidate, PlanEntry},
@@ -23,13 +23,13 @@ impl FactorySnapshot {
             && frame.target_expressions.is_empty()
             && frame.budgets.is_empty()
         {
-            metatorio_factorio_project::supply::explicit_prices(&frame.external_inputs)?;
+            metatorio_factorio_model::supply::explicit_prices(&frame.external_inputs)?;
             return Err(RuntimeError::InvalidOperation(
                 "自动规划需要生产目标、目标表达式或预算",
             ));
         }
         metatorio_factorio_project::validate::validate_budgets(&self.store, &frame.budgets)?;
-        metatorio_factorio_project::validate::frame_profile(&self.store, frame, false)?;
+        metatorio_factorio_model::validate::profile::frame_profile(&self.store, frame, false)?;
         self.check_replacement()
     }
 
@@ -39,20 +39,21 @@ impl FactorySnapshot {
         let preserve = self.selected.planning.preserve_existing_mechanics;
         let home = self.frame().environment.default_location();
         self.frame().enabled_rows().try_for_each(|row| {
-            if preserve || row.content.process.is_some() {
+            let (location, content) = row.mechanic.parts();
+            if preserve || content.process.is_some() {
                 metatorio_factorio_project::validate::configured_components(
                     &self.store,
                     row.id,
-                    row.content,
+                    content,
                 )?;
             }
-            if row.content.process.is_some() {
+            if content.process.is_some() {
                 // A valid provider key alone does not guarantee that the
                 // saved payload and endpoints still exist in this catalog.
                 metatorio_core::expand::validate_instance(
                     &self.store,
-                    row.content,
-                    row.location.or(home.as_ref()),
+                    content,
+                    location.or(home.as_ref()),
                 )
                 .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", row.id.0)))?;
             }
@@ -161,7 +162,7 @@ impl CandidateModel<'_> {
             String,
             Vec<Resource>,
             Vec<Resource>,
-        ) -> metatorio_factorio_project::Diagnostic,
+        ) -> metatorio_factorio_model::Diagnostic,
         certify: impl FnOnce(&mut Vec<M>, &[M], support::Expected) -> Result<usize, RuntimeError>,
     ) -> Result<(Vec<M>, AutoPlanReport), RuntimeError>
     where
@@ -407,7 +408,7 @@ impl Search<'_> {
 
     pub(super) fn filter(
         self,
-        rows: &mut Vec<metatorio_factorio_project::ProductionEntry>,
+        rows: &mut Vec<metatorio_factorio_model::ProductionEntry>,
         inputs: &metatorio_factorio_candidates::FactoryInputs<'_>,
         notes: &mut Vec<String>,
     ) -> Result<(), RuntimeError> {
@@ -416,16 +417,16 @@ impl Search<'_> {
                 .map_err(RuntimeError::InvalidValue)?;
             restrict(rows, indices, notes)?;
             let store = inputs.store;
-            let settings = inputs.settings;
+            let settings = inputs.rules;
             let frame = inputs.frame();
             if settings.planning.preserve_existing_mechanics {
                 // Retained rows use exactly the same bound host as the
                 // candidates seen by the selector, including inherited sites.
                 let ctx = Context::new(store, &inputs.game);
-                for mechanic in metatorio_factorio_project::plan::existing::additional_located(
-                    &ctx, frame, rows,
-                ) {
-                    rows.push(metatorio_factorio_project::ProductionEntry {
+                for mechanic in
+                    metatorio_factorio_model::plan::existing::additional_located(&ctx, frame, rows)
+                {
+                    rows.push(metatorio_factorio_model::ProductionEntry {
                         id: MechanicId(0),
                         enabled: true,
                         mechanic,

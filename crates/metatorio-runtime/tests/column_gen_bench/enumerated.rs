@@ -3,15 +3,16 @@
 use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
-use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_model::ExternalInput;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::FlowTarget;
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::FlowTarget;
 #[path = "enumerated/candidate_prices.rs"]
 mod candidate_prices;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{LocalActivity, Location, RecipeMechanic};
-use metatorio_factorio_project::{
-    MechanicId, MechanicKind, ProductionEntry,
+use metatorio_factorio_model::{
+    MechanicId, ProductionEntry,
     budget::{Budget, Indicator},
 };
 use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
@@ -552,7 +553,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         let error = book
             .try_page(0, usize::MAX, None, |block| {
                 inspected += block.len();
-                Err(metatorio_factorio_project::RuntimeError::InvalidOperation(
+                Err(metatorio_factorio_model::RuntimeError::InvalidOperation(
                     "response too large",
                 ))
             })

@@ -2,7 +2,8 @@
 //! Capture immutable inputs before a worker starts. Only the final assignment
 //! may hold the editor lock, and only while its dependencies still match.
 use super::*;
-use metatorio_factorio_project::{Diagnostic, FactoryId, SettingAction};
+use metatorio_factorio_model::{Diagnostic, FactoryId};
+use metatorio_factorio_project::SettingAction;
 
 pub struct BestModulesTask {
     inputs: SettingsTask,

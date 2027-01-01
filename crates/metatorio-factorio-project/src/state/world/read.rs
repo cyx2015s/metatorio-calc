@@ -205,7 +205,7 @@ impl<'a> ReadScope<'a> {
     pub fn strict_sink(self) -> bool {
         part::<rows::Constraints>(self.w, self.id).strict_sink
     }
-    pub fn budgets(self) -> &'a [crate::budget::Budget] {
+    pub fn budgets(self) -> &'a [metatorio_factorio_model::budget::Budget] {
         &part::<rows::Constraints>(self.w, self.id).budgets
     }
     pub(crate) fn balance_keys(

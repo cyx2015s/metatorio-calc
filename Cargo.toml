@@ -27,6 +27,7 @@ members = [
     "crates/metatorio-core",
     "crates/metatorio-factorio-output",
     "crates/metatorio-factorio-catalog",
+    "crates/metatorio-factorio-model",
     "crates/metatorio-factorio-project",
     "crates/metatorio-factorio-candidates",
     "crates/metatorio-runtime",
@@ -74,6 +75,7 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+metatorio-factorio-model = { path = "crates/metatorio-factorio-model" }
 metatorio-factorio-candidates = { path = "crates/metatorio-factorio-candidates" }
 metatorio-factorio-mcp = { path = "crates/metatorio-factorio-mcp", default-features = false }
 metatorio-factorio-project = { path = "crates/metatorio-factorio-project" }

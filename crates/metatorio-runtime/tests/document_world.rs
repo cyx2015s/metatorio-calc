@@ -1,9 +1,12 @@
 //! Exercise the actual session, not a separately populated test world.
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_factorio_catalog::preset::{MechanicAction, TemperatureEdit};
+use metatorio_factorio_model::{
+    FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
+};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, DispatchResult, DocumentUpdate, FactoryId, HistoryAction, MechanicId,
-    MechanicKind, MechanicListAction, ProjectId, RuntimeCommand, RuntimeState, ScopeAction,
-    SettingAction, SettingKey, TargetExpressionId, TargetId, TargetTermId, settings, state,
+    AppDocument, AppMessage, DispatchResult, DocumentUpdate, HistoryAction, MechanicListAction,
+    RuntimeCommand, RuntimeState, ScopeAction, SettingAction, SettingKey, settings, state,
 };
 use metatorio_factorio_project::{
     settings::{Setting, fields::QualityLimit},

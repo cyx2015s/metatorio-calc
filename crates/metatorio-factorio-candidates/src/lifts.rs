@@ -35,10 +35,7 @@ pub enum Lifts {
 }
 
 impl Lifts {
-    pub fn compile(
-        store: &PrototypeStore,
-        frame: &metatorio_factorio_project::FactoryFrame,
-    ) -> Self {
+    pub fn compile(store: &PrototypeStore, frame: &metatorio_factorio_model::FactoryFrame) -> Self {
         let lifts = classes(store, true);
         if let [capacity] = lifts.as_slice()
             && frame.strict_source

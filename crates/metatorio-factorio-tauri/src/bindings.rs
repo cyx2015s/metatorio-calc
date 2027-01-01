@@ -42,7 +42,7 @@ event_contracts! {
     solve_error: SolveErrorEvent(metatorio_factorio_host::events::SolveError) => "solve-error",
     planning: AutoPlanProgressNotification(metatorio_factorio_host::events::AutoPlanProgressEvent) => "auto-plan-progress",
     contexts: ContextsChangedEvent(ContextList) => "contexts-changed",
-    command_error: CommandErrorEvent(Vec<metatorio_factorio_project::Diagnostic>) => "command-error",
+    command_error: CommandErrorEvent(Vec<metatorio_factorio_model::Diagnostic>) => "command-error",
 }
 
 pub fn ipc() -> Interface {

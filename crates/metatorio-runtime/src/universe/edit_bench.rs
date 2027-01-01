@@ -5,10 +5,10 @@
 use super::*;
 use crate::Runtime;
 use metatorio_core::{LocalActivity, RecipeMechanic};
-use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInput, ExternalInputId, FlowTarget, ProductionEntry,
-    ProjectSettings, TargetAction, TargetId,
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FlowTarget, ProductionEntry, TargetId,
 };
+use metatorio_factorio_project::{AppDocument, AppMessage, ProjectSettings, TargetAction};
 use metatorio_production::BalanceModel;
 use metatorio_solver::{EditSession, LpSolver};
 use std::time::{Duration, Instant};

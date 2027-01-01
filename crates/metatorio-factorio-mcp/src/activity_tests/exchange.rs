@@ -1,7 +1,8 @@
 //! Exercise the actual Factorio service and installed Lua adapter jointly.
 use super::*;
 use metatorio_factorio_host::app::exchange::{Input, analyze, parse_ports};
-use metatorio_factorio_project::{AppMessage, FactoryId, ProjectId, ScopeAction};
+use metatorio_factorio_model::{FactoryId, ProjectId};
+use metatorio_factorio_project::{AppMessage, ScopeAction};
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
 const MODEL: &str = "line-exchange";

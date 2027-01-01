@@ -71,8 +71,8 @@ impl ReadSnapshot {
 impl<'a> ReadScope<'a> {
     /// Extract a single committed row when an API needs the owned domain
     /// type rather than the borrowed component roles in ReadScope::row.
-    pub fn factory_entry(self, index: usize) -> Option<crate::document::ProductionEntry> {
-        Some(crate::document::ProductionEntry::read(
+    pub fn factory_entry(self, index: usize) -> Option<metatorio_factorio_model::ProductionEntry> {
+        Some(metatorio_factorio_model::ProductionEntry::read(
             self.w,
             *self.rows.get(index)?,
         ))
@@ -121,18 +121,21 @@ impl<'a> ReadScope<'a> {
             })
     }
 
-    pub fn source_sites(self, store: &PrototypeStore) -> crate::frame::SourceSites {
+    pub fn source_sites(
+        self,
+        store: &PrototypeStore,
+    ) -> metatorio_factorio_model::frame::SourceSites {
         let locations = self
             .row_sites(store, |_| true)
             .chain(self.balance_keys().filter_map(|r| r.location.as_ref()));
-        crate::frame::SourceSites::collect(
+        metatorio_factorio_model::frame::SourceSites::collect(
             self.factory_environment(),
             locations,
             self.budgets().iter().map(|b| &b.metric),
         )
     }
 
-    pub fn factory_environment(self) -> &'a crate::FactoryEnvironment {
+    pub fn factory_environment(self) -> &'a metatorio_factorio_model::FactoryEnvironment {
         part(self.w, self.id)
     }
 }
@@ -147,7 +150,7 @@ impl ReadSnapshot {
         selected: &crate::ResolvedSettings,
         captured: ReadScope<'_>,
         scope: FactoryId,
-        frame: impl FnOnce() -> &'a crate::FactoryFrame,
+        frame: impl FnOnce() -> &'a metatorio_factorio_model::FactoryFrame,
     ) -> bool {
         let Some(live) = self.plan_scope(project, scope, store, selected) else {
             return false;
@@ -157,6 +160,6 @@ impl ReadSnapshot {
                 .local_fields()
                 .filter(|k| k.impact().planning())
                 .eq(captured.local_fields().filter(|k| k.impact().planning()))
-            && frame().matches_source(live)
+            && live.matches_source(frame())
     }
 }

@@ -498,10 +498,9 @@ fn split_mechanic_flow(flow: MechanicColumn) -> (MechanicColumn, MechanicColumn)
 mod tests {
     use super::*;
     use metatorio_core::{DualVar, IdWithQuality};
-    use metatorio_factorio_project::document::{
-        AppDocument, FactoryDocument, FlowTarget, ProjectDocument,
-    };
-    use metatorio_factorio_project::id::{FactoryId, ProjectId, TargetId};
+    use metatorio_factorio_model::FlowTarget;
+    use metatorio_factorio_model::id::{FactoryId, ProjectId, TargetId};
+    use metatorio_factorio_project::document::{AppDocument, FactoryDocument, ProjectDocument};
 
     /// 索引工具必须「小而有信息」：只给规模与关键字段，不含机制明细。
     #[test]
@@ -701,9 +700,6 @@ mod tests {
             serde_json::json!({"project":1,"target":universe["id"],"mechanic":9,"recompute":true}),
         )
         .unwrap();
-        assert_eq!(
-            params.target,
-            Some(metatorio_factorio_project::FactoryId(3))
-        );
+        assert_eq!(params.target, Some(metatorio_factorio_model::FactoryId(3)));
     }
 }

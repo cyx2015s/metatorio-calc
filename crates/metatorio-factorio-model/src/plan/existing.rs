@@ -274,7 +274,7 @@ impl<'a> Indexed<'a, LocalActivity> {
     }
 }
 
-pub(crate) struct Index<'a, M> {
+pub struct Index<'a, M> {
     buckets: HashMap<Bucket<'a>, Vec<usize>>,
     items: Vec<Indexed<'a, M>>,
 }
@@ -314,6 +314,16 @@ impl<'a, M: PlanEntry> Index<'a, M> {
         id
     }
 
+    pub fn find_components(
+        &self,
+        ctx: &Context<'_>,
+        site: Option<&Location>,
+        content: MechanicComponents<'_>,
+    ) -> Option<usize> {
+        self.find_by(bucket(content, site).saved(ctx.prototype), |m| {
+            m.candidate().matches(ctx, site, content)
+        })
+    }
     pub(crate) fn find(&self, ctx: &Context<'_>, m: &M) -> Option<usize> {
         self.find_by(m.candidate().bucket(), |item| {
             item.candidate().same_operation(m.candidate(), ctx)
@@ -348,7 +358,7 @@ pub(crate) fn additions<'a, 'b, M: PlanEntry + 'a + 'b>(
 
 /// Share the append policy between the frozen candidate list and live
 /// component rows. Return a reference or a position chosen by the caller.
-pub(crate) fn missing<'a, M: PlanEntry + 'a, T, R>(
+pub fn missing<'a, M: PlanEntry + 'a, T, R>(
     ctx: &Context<'_>,
     requested: impl IntoIterator<Item = (&'a M, T)>,
     existing: impl IntoIterator<Item = R>,
@@ -379,7 +389,7 @@ pub(crate) fn missing<'a, M: PlanEntry + 'a, T, R>(
 
 /// One FIFO per distinct request without allocating a vector per occurrence.
 /// The same policy matches frozen records and directly borrowed World rows.
-pub(crate) fn reservations<'a, M: PlanEntry, R>(
+pub fn reservations<'a, M: PlanEntry, R>(
     ctx: &Context<'_>,
     planned: &'a [M],
     lookup: impl Fn(&Index<'_, M>, R) -> Option<usize>,
@@ -423,7 +433,7 @@ pub(crate) fn assignments<'a, M: PlanEntry + 'a>(
 pub fn additional_located<'a>(
     ctx: &Context<'a>,
     universe: &'a crate::FactoryFrame,
-    generated: &[crate::document::ProductionEntry],
+    generated: &[crate::ProductionEntry],
 ) -> impl Iterator<Item = metatorio_core::PlanColumn> + use<'a> {
     let store = ctx.prototype;
     additions(

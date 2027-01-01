@@ -11,10 +11,10 @@ use metatorio_core::{
     Context, DualVar, GameState, LocalActivity, RecipeMechanic, expand::expand_components,
 };
 use metatorio_factorio_catalog::preset::{MechanicAction, SelectionEdit};
-use metatorio_factorio_project::{
-    AppMessage, ExternalInputId, LpSolver, MechanicId, RuntimeError, ScopeAction, TargetId,
-};
+use metatorio_factorio_model::{ExternalInputId, MechanicId, RuntimeError, TargetId};
+use metatorio_factorio_project::{AppMessage, ScopeAction};
 use metatorio_runtime::{solve::factory_candidates, *};
+use metatorio_solver::LpSolver;
 use order::{F, P, U};
 use planner::PlanMode;
 use serde_json::json;

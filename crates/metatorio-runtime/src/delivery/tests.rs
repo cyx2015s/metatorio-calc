@@ -3,8 +3,8 @@
 use super::*;
 use crate::{MechanicSolution, solve::FuelDraw};
 use metatorio_core::{DualVar, LocalActivity, Location, PlanColumn, Resource};
+use metatorio_factorio_model::MechanicId;
 use metatorio_factorio_output::{BoundaryPort, ResourceTransfer, Settlement};
-use metatorio_factorio_project::MechanicId;
 
 fn row(id: u64) -> MechanicSolution {
     MechanicSolution {
@@ -90,8 +90,10 @@ fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_s
 #[test]
 fn an_idle_draft_is_not_a_source_and_a_load_cannot_change_sites() {
     use crate::Runtime;
+    use metatorio_core::mechanic::MechanicKind;
     use metatorio_factorio_catalog::preset::NewMechanic;
-    use metatorio_factorio_project::{AppMessage, FactoryId, MechanicKind, ProjectId};
+    use metatorio_factorio_model::{FactoryId, ProjectId};
+    use metatorio_factorio_project::AppMessage;
     use serde_json::json;
     let mut rt = Runtime::new();
     rt.import_document_value(

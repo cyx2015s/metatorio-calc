@@ -1,9 +1,11 @@
 //! A visual move must not change a physical demand. Exercise dispatch,
 //! cache versions and fresh LP solves as independent observations.
+use metatorio_factorio_model::{
+    ExternalInputId, FactoryId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
+};
 use metatorio_factorio_project::{
-    AppMessage, DispatchResult, ExternalInputAction, ExternalInputId, FactoryId, HistoryAction,
-    ProjectAction, ProjectId, RuntimeCommand, ScopeAction, SettingAction, TargetAction,
-    TargetExpressionAction, TargetExpressionId, TargetId, TargetTermId, settings,
+    AppMessage, DispatchResult, ExternalInputAction, HistoryAction, ProjectAction, RuntimeCommand,
+    ScopeAction, SettingAction, TargetAction, TargetExpressionAction, settings,
 };
 use metatorio_runtime::*;
 use serde_json::{Value, json};

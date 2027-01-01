@@ -131,7 +131,7 @@ impl<'a> LocalInputs<'a> {
 
     pub fn at(
         store: &'a PrototypeStore,
-        u: &'a metatorio_factorio_project::FactoryFrame,
+        u: &'a metatorio_factorio_model::FactoryFrame,
         here: Option<&Location>,
         preserve: bool,
     ) -> Self {

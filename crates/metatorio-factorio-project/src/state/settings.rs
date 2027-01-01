@@ -433,8 +433,8 @@ impl Site<'_> {
                     let current = list.get_mut(*beacon).ok_or_else(|| {
                         RuntimeError::InvalidValue("枚举插件塔下标越界".to_string())
                     })?;
-                    if current.strategy == crate::BeaconLayoutStrategy::Custom
-                        && *strategy != crate::BeaconLayoutStrategy::Custom
+                    if current.strategy == metatorio_core::beacon::BeaconLayoutStrategy::Custom
+                        && *strategy != metatorio_core::beacon::BeaconLayoutStrategy::Custom
                         && let Some(store) = store
                     {
                         crate::validate::automatic_layout(

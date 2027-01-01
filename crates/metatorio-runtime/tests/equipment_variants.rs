@@ -3,10 +3,12 @@
 #![cfg(feature = "highs")]
 
 use metatorio_core::Resource;
-use metatorio_factorio_project::{
-    AppDocument, FactoryDocument, FactoryId, FlowTarget, LpSolver, MechanicId, MechanicKind,
-    Milestone, ProductionEntry, ProjectDocument, ProjectId, RuntimeError, TargetId,
+use metatorio_core::mechanic::MechanicKind;
+use metatorio_factorio_model::{
+    FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId, RuntimeError, TargetId,
 };
+use metatorio_factorio_project::{AppDocument, FactoryDocument, Milestone, ProjectDocument};
+use metatorio_solver::LpSolver;
 #[path = "support/planner.rs"]
 mod planner;
 

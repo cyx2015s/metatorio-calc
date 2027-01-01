@@ -6,8 +6,9 @@ use crate::{
     FactorySnapshot,
     universe::{solve_universe_inner, solve_universe_probe},
 };
+use metatorio_factorio_model::MechanicId;
 use metatorio_factorio_project::{
-    DispatchResult, MechanicId,
+    DispatchResult,
     message::{CleanupAction, RuntimeCommand},
 };
 use std::collections::{HashMap, HashSet};

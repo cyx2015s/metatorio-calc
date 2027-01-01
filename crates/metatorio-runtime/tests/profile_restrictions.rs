@@ -2,16 +2,20 @@
 //! table must not turn off force restrictions in solvers or old documents.
 #[path = "support/route.rs"]
 mod route;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{Accessible, DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::profile::{context_id, prepare};
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, NewMechanic};
 #[cfg(feature = "highs")]
-use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, RuntimeError, TargetExpression, TargetExpressionId, TargetTerm,
+    TargetTermId,
+};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInput, ExternalInputId, HistoryAction, MechanicKind,
-    MechanicListAction, PlanningAction, RuntimeError, RuntimeState, ScopeAction, SettingAction,
-    TargetAction, TargetExpression, TargetExpressionId, TargetTerm, TargetTermId,
+    AppDocument, AppMessage, HistoryAction, MechanicListAction, PlanningAction, RuntimeState,
+    ScopeAction, SettingAction, TargetAction,
 };
 use metatorio_runtime::*;
 use serde_json::{Value, json};

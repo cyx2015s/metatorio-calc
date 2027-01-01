@@ -12,7 +12,7 @@ use crate::{
 use metatorio_core::Accessibility;
 use metatorio_core::resource::{FlowView, Resource};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::FactoryFrame;
+use metatorio_factorio_model::FactoryFrame;
 use metatorio_production::Delivery;
 use metatorio_solver::{AIndexMap, CompensatedSum};
 
@@ -87,7 +87,7 @@ fn crossing(
 
 impl<'a> Boundary<'a> {
     pub(crate) fn of(
-        order: &'a metatorio_factorio_project::frame::Requirements,
+        order: &'a metatorio_factorio_model::frame::Requirements,
         strict_sink: bool,
         mut rhs: impl Iterator<Item = f64>,
     ) -> Self {
@@ -372,7 +372,7 @@ pub(crate) fn check_balance(key: &Resource, port: &BoundaryPort, gross: f64) -> 
 fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
     use crate::Runtime;
     use metatorio_core::{DualVar, IdWithQuality};
-    use metatorio_factorio_project::{FactoryId, ProjectId};
+    use metatorio_factorio_model::{FactoryId, ProjectId};
     use serde_json::json;
 
     let item = |name: &str| DualVar::item(name.into());

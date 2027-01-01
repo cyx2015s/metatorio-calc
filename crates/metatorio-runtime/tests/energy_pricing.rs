@@ -3,16 +3,17 @@
 #![cfg(feature = "highs")]
 
 use metatorio_core::Resource;
-use metatorio_factorio_project::{
-    AppDocument, ExternalInput, ExternalInputId, FactoryId, LpSolver, MechanicId, ProductionEntry,
-    ProjectId, TargetId, document,
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, MechanicId, ProductionEntry, ProjectId, TargetId,
 };
+use metatorio_factorio_project::AppDocument;
+use metatorio_solver::LpSolver;
 #[path = "support/planner.rs"]
 mod planner;
 use ecs_app::App;
 use metatorio_core::{DualVar, Location};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::column_gen::{Algorithm, Decision, Pricing, Round};
 use metatorio_runtime::solve::PlanMethod;

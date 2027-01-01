@@ -4,9 +4,10 @@ use metatorio_core::{
     BoilerMechanic, GeneratorMechanic, IdWithQuality, LocalActivity, Location, PlanColumn,
 };
 use metatorio_factorio_catalog::preset::{MechanicAction, SelectionEdit};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProductionEntry, ProjectId};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, FactoryDocument, FactoryId, MechanicId, ProductionEntry,
-    ProjectDocument, ProjectId, ProjectImport, RuntimeState, ScopeAction,
+    AppDocument, AppMessage, FactoryDocument, ProjectDocument, ProjectImport, RuntimeState,
+    ScopeAction,
     state::{DisplayAnnotation, RowAnnotation, read::ReadSnapshot},
     write_document_file,
 };

@@ -112,7 +112,7 @@ impl<'a> TableRead<'a> {
     fn editor(&self) -> ProductionTable {
         let (w, id) = (self.world, self.owner);
         let c = part::<rows::Constraints>(w, id);
-        let settings = part::<crate::FactoryEnvironment>(w, id);
+        let settings = part::<metatorio_factorio_model::FactoryEnvironment>(w, id);
         ProductionTable {
             id: *part(w, id),
             name: part::<Title>(w, id).0.clone(),

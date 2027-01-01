@@ -6,10 +6,9 @@
 mod order;
 #[path = "support/planner.rs"]
 mod planner;
-use metatorio_factorio_project::{
-    AppMessage, ExternalInputId, MechanicId, MechanicKind, ProjectDocument, ScopeAction,
-    TargetAction, TargetId,
-};
+use metatorio_core::mechanic::MechanicKind;
+use metatorio_factorio_model::{ExternalInputId, MechanicId, TargetId};
+use metatorio_factorio_project::{AppMessage, ProjectDocument, ScopeAction, TargetAction};
 use order::{F, P, U, install};
 use planner::PlanMode;
 

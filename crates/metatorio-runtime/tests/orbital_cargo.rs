@@ -2,19 +2,19 @@
 mod route;
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     DualVar, IdWithQuality, Location, ProcessKey,
     process::{orbital_drop, orbital_export},
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
-use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::ProductionEntry;
+use metatorio_factorio_model::{MechanicId, ProjectId};
 #[cfg(feature = "highs")]
 use metatorio_factorio_project::settings::fields;
-use metatorio_factorio_project::{
-    AppMessage, MechanicId, MechanicKind, ProjectId, document::AppDocument, state::read::ReadScope,
-};
+use metatorio_factorio_project::{AppMessage, document::AppDocument, state::read::ReadScope};
 use metatorio_runtime::{Runtime, SolveStatus, universe::expand_located_mechanic};
 use serde_json::json;
 #[cfg(feature = "highs")]
@@ -403,7 +403,8 @@ fn default_prices_match_50kg_and_50_item_stack_examples() {
 #[cfg(feature = "highs")]
 #[test]
 fn project_price_overrides_roundtrip_and_reach_joint_planning() {
-    use metatorio_factorio_project::{SettingAction, document::OrbitalTransportCosts};
+    use metatorio_factorio_model::OrbitalTransportCosts;
+    use metatorio_factorio_project::SettingAction;
     let default: OrbitalTransportCosts = serde_json::from_value(json!({})).unwrap();
     assert_eq!(default, OrbitalTransportCosts::default());
     assert_eq!(default.rocket_export_per_kg, 262_144.0);
@@ -534,7 +535,7 @@ fn positive_export_price_avoids_surplus_without_strict_space_balance() {
 #[test]
 fn inventory_and_drop_share_effective_lifetime_but_exports_are_unaffected() {
     use metatorio_core::{Context, GameState, LocalActivity, SpoilMechanic, expand::expand};
-    use metatorio_factorio_project::document::OrbitalTransportCosts;
+    use metatorio_factorio_model::OrbitalTransportCosts;
     use metatorio_runtime::universe::expand_located_mechanic_with_costs;
     let store = PrototypeStore::load(&json!({
         "planet":{"a":{}},
@@ -668,7 +669,7 @@ fn separate_warehouses_only_connect_through_chosen_station_and_survive_replay() 
             .unwrap();
         assert!(matches!(
             r.auto_plan(p,u),
-            Err(metatorio_factorio_project::RuntimeError::Diagnostic(report))
+            Err(metatorio_factorio_model::RuntimeError::Diagnostic(report))
                 if report.reason==Some(metatorio_solver::FailureReason::Infeasible)
         ));
         assert!(universe(&r).is_empty());

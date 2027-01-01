@@ -1,8 +1,9 @@
 //! Opt-in fixture bridge: load a saved project inside test code, expand/solve it
 //! with real prototypes, then let the browser test render that exact topology.
 use metatorio_data::dump;
-use metatorio_factorio_project::{AppMessage, LpSolver, SettingAction, settings::fields};
+use metatorio_factorio_project::{AppMessage, SettingAction, settings::fields};
 use metatorio_runtime::Runtime;
+use metatorio_solver::LpSolver;
 use serde_json::json;
 
 #[path = "../../../tests/support/factorio.rs"]

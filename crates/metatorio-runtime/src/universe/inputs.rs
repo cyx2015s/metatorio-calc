@@ -7,7 +7,7 @@ impl crate::ProjectSnapshot {
             self.project,
             &self.games,
             &self.store,
-            &self.selected,
+            self.selected.factory_rules(),
             frame,
             self.resolve_accessibility(),
             self.base_game_state(),
@@ -30,7 +30,7 @@ impl crate::FactorySnapshot {
     pub fn visit_process_instances(
         &self,
         visit: impl FnMut(Option<&Location>, &metatorio_core::LocalActivity) -> bool,
-    ) -> Result<(), metatorio_factorio_project::RuntimeError> {
+    ) -> Result<(), metatorio_factorio_model::RuntimeError> {
         self.factory_inputs().visit_process_instances(visit)
     }
 }

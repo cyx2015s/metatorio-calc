@@ -1,5 +1,5 @@
 //! Instantiate workspace preferences against the common physical geometry.
-use crate::document::AutoBeaconPlan;
+use crate::AutoBeaconPlan;
 use metatorio_core::BeaconConfig;
 pub use metatorio_core::beacon::*;
 use metatorio_data::{RecipeComponent, store::PrototypeStore};

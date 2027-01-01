@@ -1,9 +1,8 @@
 //! Required behavior is a property of the payload, independent of the
 //! editor release, enabled tools and the provenance of detached DTOs.
+use metatorio_factorio_model::ProjectId;
 use metatorio_factorio_project::settings::{SettingField as _, fields};
-use metatorio_factorio_project::{
-    AppDocument, ProjectId, ProjectImport, SettingKey, write_document_file,
-};
+use metatorio_factorio_project::{AppDocument, ProjectImport, SettingKey, write_document_file};
 use metatorio_runtime::Runtime;
 use serde_json::{Value, json};
 use std::fs;
@@ -111,7 +110,8 @@ fn individual_saves_and_collections_always_write_the_current_format() {
 
 #[test]
 fn explicit_machine_limit_and_local_unlimited_survive_save_and_reopen() {
-    use metatorio_factorio_project::{AppMessage, FactoryId, SettingAction};
+    use metatorio_factorio_model::FactoryId;
+    use metatorio_factorio_project::{AppMessage, SettingAction};
 
     let unrestricted = json!([{"field":"alternative_count","value":null}]);
     let old = parse(

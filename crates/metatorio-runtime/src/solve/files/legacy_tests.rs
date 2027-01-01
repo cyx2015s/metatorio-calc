@@ -5,7 +5,7 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_project::{ProjectImport, migrate::migrate_old_project};
 use serde_json::{Value, json};
 
-fn read(rt: &mut Runtime, doc: &Value) -> Result<(), metatorio_factorio_project::RuntimeError> {
+fn read(rt: &mut Runtime, doc: &Value) -> Result<(), metatorio_factorio_model::RuntimeError> {
     rt.import_project_file(ProjectImport::parse(&doc.to_string())?)
 }
 

@@ -15,6 +15,7 @@ microlp = ["metatorio-production/microlp"]
 soplex = ["metatorio-production/soplex"]
 
 [dependencies]
+metatorio-factorio-model.workspace = true
 metatorio-factorio-candidates.workspace = true
 metatorio-factorio-project.workspace = true
 metatorio-factorio-catalog.workspace = true

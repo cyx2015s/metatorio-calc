@@ -1,11 +1,14 @@
 //! Target, expression and external input edits share actions across both scopes.
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, Location};
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, RuntimeError, TargetExpression,
+    TargetExpressionId, TargetId, TargetTerm, TargetTermId,
+};
 use metatorio_factorio_project::TargetExpressionAction;
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExpressionTerm, ExternalInput, ExternalInputAction, ExternalInputId,
-    FactoryId, FlowTarget, HistoryAction, RuntimeCommand, RuntimeError, RuntimeState, ScopeAction,
-    TargetAction, TargetExpression, TargetExpressionId, TargetId, TargetTerm, TargetTermId, state,
+    AppDocument, AppMessage, ExpressionTerm, ExternalInputAction, HistoryAction, RuntimeCommand,
+    RuntimeState, ScopeAction, TargetAction, state,
 };
 use metatorio_runtime::*;
 use serde_json::json;

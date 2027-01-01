@@ -1,14 +1,17 @@
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
 mod planner;
-use metatorio_factorio_project::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
-use metatorio_factorio_project::{
-    AppDocument, AppMessage, BudgetEdit, Diagnostic, ExpressionTerm, ExternalInputAction,
-    ExternalInputId, FactoryId, HistoryAction, LpSolver, MechanicId, MechanicListAction,
-    ProjectDocument, ProjectImport, ProjectSettings, RuntimeCommand, RuntimeError, RuntimeState,
-    ScopeAction, SettingAction, TargetAction, TargetExpressionAction, TargetExpressionId, TargetId,
-    document, settings,
+use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+use metatorio_factorio_model::{
+    Diagnostic, ExternalInputId, FactoryId, MechanicId, RuntimeError, TargetExpressionId, TargetId,
 };
+use metatorio_factorio_project::{
+    AppDocument, AppMessage, BudgetEdit, ExpressionTerm, ExternalInputAction, HistoryAction,
+    MechanicListAction, ProjectDocument, ProjectImport, ProjectSettings, RuntimeCommand,
+    RuntimeState, ScopeAction, SettingAction, TargetAction, TargetExpressionAction, document,
+    settings,
+};
+use metatorio_solver::LpSolver;
 #[cfg(feature = "highs")]
 use planner::PlanMode;
 

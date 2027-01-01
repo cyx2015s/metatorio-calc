@@ -4,13 +4,13 @@ use metatorio_json::named_input;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::document::{
-    AutoBeaconPlan, BeaconLayoutStrategy, InfiniteTechLevel, RecipeProductivity,
-};
-use crate::id::{
+use crate::document::{InfiniteTechLevel, RecipeProductivity};
+use metatorio_core::beacon::BeaconLayoutStrategy;
+use metatorio_core::resource::Resource;
+use metatorio_factorio_model::AutoBeaconPlan;
+use metatorio_factorio_model::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
 };
-use metatorio_core::resource::Resource;
 
 mod tables;
 pub use tables::{
@@ -136,15 +136,7 @@ pub enum InspectionAction {
     Reset,
 }
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ExternalPrice {
-    #[serde(deserialize_with = "named_input")]
-    #[cfg_attr(feature="specta", specta(type = Resource))]
-    pub resource: Resource,
-    pub penalty: f64,
-}
+use metatorio_factorio_model::ExternalPrice;
 
 /// 撤销/重做动作（scope = "history"）。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -254,17 +246,17 @@ pub enum SettingAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetEdit {
-    #[serde(deserialize_with = "crate::budget::requested_budgets")]
-    #[cfg_attr(feature = "specta", specta(type = Vec<crate::budget::Budget>))]
-    pub budgets: Vec<crate::budget::Budget>,
+    #[serde(deserialize_with = "metatorio_factorio_model::budget::requested_budgets")]
+    #[cfg_attr(feature = "specta", specta(type = Vec<metatorio_factorio_model::budget::Budget>))]
+    pub budgets: Vec<metatorio_factorio_model::budget::Budget>,
     /// 草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::budget::expected_budgets"
+        deserialize_with = "metatorio_factorio_model::budget::expected_budgets"
     )]
-    #[cfg_attr(feature = "specta", specta(type = Option<Vec<crate::budget::Budget>>))]
-    pub expected: Option<Vec<crate::budget::Budget>>,
+    #[cfg_attr(feature = "specta", specta(type = Option<Vec<metatorio_factorio_model::budget::Budget>>))]
+    pub expected: Option<Vec<metatorio_factorio_model::budget::Budget>>,
 }
 
 /// 直接寻址工厂内的组件。

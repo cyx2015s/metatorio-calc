@@ -16,6 +16,7 @@ microlp = ["metatorio-solver/microlp", "metatorio-runtime/microlp", "metatorio-a
 soplex = ["metatorio-solver/soplex", "metatorio-runtime/soplex", "metatorio-activity-io/soplex"]
 
 [dependencies]
+metatorio-factorio-model.workspace = true
 metatorio-factorio-project.workspace = true
 metatorio-factorio-catalog.workspace = true
 metatorio-extensions.workspace = true

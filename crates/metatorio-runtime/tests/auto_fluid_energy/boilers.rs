@@ -2,9 +2,9 @@ use super::*;
 use metatorio_core::BoilerMechanic;
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
-use metatorio_factorio_project::ExternalInput;
-use metatorio_factorio_project::FlowTarget;
-use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_model::ExternalInput;
+use metatorio_factorio_model::FlowTarget;
+use metatorio_factorio_model::ProductionEntry;
 
 fn boiler(id: &str, name: &str, input: Option<i32>, output: Option<i32>) -> LocalActivity {
     LocalActivity::boiler(BoilerMechanic {
@@ -89,7 +89,7 @@ fn inside_heaters_use_local_points_and_respect_the_working_window() {
 
 #[test]
 fn a_direct_heating_step_is_not_a_sequence_when_the_intermediate_flow_is_budgeted() {
-    use metatorio_factorio_project::budget::{
+    use metatorio_factorio_model::budget::{
         Budget, Indicator, LinearIndicator, LinearTerm, Measure,
     };
     let mut d = fixture();

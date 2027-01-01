@@ -2,9 +2,8 @@
 //! hierarchy or unresolved setting layers enter a model. Solvers receive only
 //! the compiled balances. Trials replace a row set without copying the order.
 use crate::{
-    FactoryId, ProductionEntry,
+    ExternalInput, FactoryId, FlowTarget, MechanicRows, ProductionEntry, TargetExpression,
     budget::Budget,
-    document::{ExternalInput, FlowTarget, MechanicRows, TargetExpression},
 };
 use metatorio_core::{Location, Resource};
 use std::{collections::BTreeSet, ops::Deref, sync::Arc};
@@ -25,7 +24,8 @@ pub struct FactoryFrame {
     pub id: FactoryId,
     pub environment: FactoryEnvironment,
     pub discover_sites: bool,
-    pub(crate) retained: BTreeSet<Location>,
+    /// Additional inventory locations established by rows omitted from a numerical frame.
+    pub retained_sites: BTreeSet<Location>,
     pub mechanics: MechanicRows<ProductionEntry>,
     pub strict_source: bool,
     pub strict_sink: bool,
@@ -51,10 +51,10 @@ impl FactoryFrame {
     /// Preserve the destination set of disabled or excluded activities
     /// only when they will actually survive publication.
     pub fn planned(&self, rows: MechanicRows<ProductionEntry>, preserve: bool) -> Self {
-        let mut retained = BTreeSet::new();
+        let mut retained_sites = BTreeSet::new();
         if preserve {
-            retained.clone_from(&self.retained);
-            retained.extend(
+            retained_sites.clone_from(&self.retained_sites);
+            retained_sites.extend(
                 self.mechanics
                     .iter()
                     .flat_map(|r| r.mechanic.sites().cloned()),
@@ -62,7 +62,7 @@ impl FactoryFrame {
         }
         Self {
             mechanics: rows,
-            retained,
+            retained_sites,
             strict_source: true,
             ..self.clone()
         }
@@ -108,18 +108,18 @@ impl FactoryFrame {
 }
 
 mod sites;
-use crate::{MechanicEntry, MechanicId, RuntimeError, state::read::ReadRow};
+use crate::{MechanicId, RuntimeError};
 use metatorio_core::PlanColumn;
 use metatorio_data::store::PrototypeStore;
-use metatorio_solver::Sparse;
+use metatorio_sparse::Sparse;
 pub use sites::SourceSites;
 use std::collections::HashMap;
 // File import repairs duplicate IDs, but a caller can supply a table directly.
 // The LP and reports address only enabled rows. A draft must never replace
 // a real column's cost, location or budget coefficients in this index.
-pub fn enabled_by_id<M>(
-    rows: &[MechanicEntry<M>],
-) -> Result<HashMap<MechanicId, &M>, RuntimeError> {
+pub fn enabled_by_id(
+    rows: &[ProductionEntry],
+) -> Result<HashMap<MechanicId, &PlanColumn>, RuntimeError> {
     let mut index = HashMap::with_capacity(rows.len());
     for row in rows {
         let (id, enabled, row) = (row.id, row.enabled, &row.mechanic);
@@ -136,11 +136,8 @@ pub fn enabled_by_id<M>(
 impl FactoryFrame {
     /// Borrow the same row view as the live World. No projection back to
     /// document or reconstruction of component values during planning.
-    pub fn enabled_rows(&self) -> impl Iterator<Item = ReadRow<'_>> {
-        self.mechanics
-            .iter()
-            .filter(|entry| entry.enabled)
-            .map(ReadRow::from)
+    pub fn enabled_rows(&self) -> impl Iterator<Item = &ProductionEntry> {
+        self.mechanics.iter().filter(|entry| entry.enabled)
     }
 
     pub fn balance_keys(&self) -> impl Iterator<Item = &Resource> {
@@ -191,7 +188,7 @@ impl FactoryFrame {
         self.mechanics
             .iter()
             .flat_map(|e| e.mechanic.inventory_sites(store))
-            .chain(&self.retained)
+            .chain(&self.retained_sites)
             .chain(self.balance_keys().filter_map(|f| f.location.as_ref()))
     }
 }

@@ -1,6 +1,6 @@
 //! Factorio snapshots are captured under the runtime lock. Only a numeric
 //! result may cross document revisions, and only on the same installation.
-use metatorio_factorio_project::{Diagnostic, FactoryId, ProjectId, RuntimeError};
+use metatorio_factorio_model::{Diagnostic, FactoryId, ProjectId, RuntimeError};
 use metatorio_runtime::{
     FactorySnapshot,
     solve::{FactoryTask, StoreIdentity, WorkspaceId},
@@ -371,7 +371,8 @@ mod tests {
     #[tokio::test]
     async fn reorder_mid_solve_and_duplicate_add_reuse_prices_while_repricing_invalidates() {
         use metatorio_core::DualVar;
-        use metatorio_factorio_project::{ExternalInputAction as Change, ExternalPrice};
+        use metatorio_factorio_model::ExternalPrice;
+        use metatorio_factorio_project::ExternalInputAction as Change;
         let (runtime, project, factory) = demo_runtime();
         let runtime = Arc::new(runtime);
         let jobs = SolveJobs::<usize>::default();

@@ -3,11 +3,11 @@
 use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
-use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_model::ExternalInput;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::FlowTarget;
+use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::FlowTarget;
-use metatorio_factorio_project::ProductionEntry;
 
 use metatorio_runtime::analysis::{PriceReport, RecipePrice, RecipeStatus};
 

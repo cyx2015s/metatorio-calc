@@ -2,6 +2,7 @@
 #![cfg(feature = "highs")]
 
 use metatorio_core::PlanColumn;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     FluidFuelMechanic, FluidHeatMechanic, IdWithQuality, ItemFuelMechanic, LocalActivity, Location,
     PlantMechanic, SpoilMechanic, VirtualScienceMechanic,
@@ -9,9 +10,8 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
-use metatorio_factorio_project::{
-    AppMessage, FactoryId, MechanicId, MechanicKind, ProjectId, ScopeAction,
-};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId};
+use metatorio_factorio_project::{AppMessage, ScopeAction};
 use metatorio_runtime::{
     Runtime, SolveStatus, column_gen::solve_autoplan_column_gen, solve::factory_candidates,
 };
@@ -278,7 +278,7 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
         let mechanics = ["part", "inert", "missing-mod", ""]
             .into_iter()
             .enumerate()
-            .map(|(i, item)| metatorio_factorio_project::ProductionEntry {
+            .map(|(i, item)| metatorio_factorio_model::ProductionEntry {
                 id: MechanicId(offset + i as u64),
                 enabled: item != "inert",
                 mechanic: PlanColumn::placed(item_fuel(item), location.clone()),

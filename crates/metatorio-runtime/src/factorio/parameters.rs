@@ -3,9 +3,9 @@
 use super::{Project, ScopePath, project::path_id};
 use ecs_app::App;
 use metatorio_core::Resource;
+use metatorio_factorio_model::{ExternalInputId, TargetId};
 use metatorio_factorio_project::{
-    AppMessage, ExternalInputAction, ExternalInputId, ScopeAction, TargetAction, TargetId,
-    state::read::ReadScope,
+    AppMessage, ExternalInputAction, ScopeAction, TargetAction, state::read::ReadScope,
 };
 use metatorio_games::{Capability, Editor, Provider, Service};
 use serde_json::{Map, Value, json};

@@ -1,8 +1,9 @@
 //! Historical maps kept the first position and last value. Reproduce that
 //! rule exactly once, before entities are allocated. Every repair protects
 //! the source file from automatic saves. Ordinary targets are additive.
-use crate::{Diagnostic, ExternalInput, ProjectDocument, TargetExpression};
+use crate::ProjectDocument;
 use metatorio_core::resource::Resource;
+use metatorio_factorio_model::{Diagnostic, ExternalInput, TargetExpression};
 use std::{borrow::Cow, collections::HashMap, hash::Hash};
 
 #[derive(Default)]

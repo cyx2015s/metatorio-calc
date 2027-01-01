@@ -1,4 +1,5 @@
 //! A row edit leaves unrelated components, pinned snapshots and peer scopes intact.
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     IdWithQuality, Location,
     process::{orbital_drop, orbital_export},
@@ -6,14 +7,12 @@ use metatorio_core::{
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{ModuleAction, NewMechanic, TemperatureEdit};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId};
 use metatorio_factorio_project::state::{
     SessionComponent,
     mechanism::{FuelSlot, InstalledModules, Machine},
 };
-use metatorio_factorio_project::{
-    AppMessage, FactoryId, MechanicId, MechanicKind, ProjectAction, ProjectId, RuntimeState,
-    ScopeAction,
-};
+use metatorio_factorio_project::{AppMessage, ProjectAction, RuntimeState, ScopeAction};
 use metatorio_runtime::*;
 use serde_json::json;
 

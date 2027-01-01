@@ -7,7 +7,7 @@ use super::*;
 pub(super) struct LocalEditParams {
     expected: metatorio_runtime::EditGuard,
     target: FactoryId,
-    mechanic: metatorio_factorio_project::MechanicId,
+    mechanic: metatorio_factorio_model::MechanicId,
     action: metatorio_factorio_catalog::preset::MechanicAction,
 }
 
@@ -217,7 +217,7 @@ async fn execute_dispatch(
             Ok(value) => Some(value),
             Err(error) => {
                 let message = format!("求解结果序列化失败 {error}");
-                diagnostics.push(metatorio_factorio_project::Diagnostic::new(
+                diagnostics.push(metatorio_factorio_model::Diagnostic::new(
                     "solve-serialization",
                     message.clone(),
                 ));

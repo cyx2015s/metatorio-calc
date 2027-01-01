@@ -23,8 +23,8 @@ use metatorio_core::expand::launch::batch_port;
 use metatorio_core::resource::{FlowView, Resource};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_candidates::lifts::{classes, freight};
+use metatorio_factorio_model::RuntimeError;
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer};
-use metatorio_factorio_project::RuntimeError;
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexSet, Sparse};
 

@@ -17,7 +17,7 @@ pub struct SourceSites {
 }
 
 impl SourceSites {
-    pub(crate) fn collect<'a, 'm>(
+    pub fn collect<'a, 'm>(
         environment: &crate::FactoryEnvironment,
         locations: impl IntoIterator<Item = &'a Location>,
         metrics: impl IntoIterator<Item = &'m Indicator>,

@@ -5,9 +5,7 @@ use crate::Runtime;
 use metatorio_core::{LocalActivity, RecipeMechanic};
 use metatorio_factorio_candidates::MeasuredGrades;
 use metatorio_factorio_candidates::{Enumeration, RecipeIndex, RecipeValues};
-use metatorio_factorio_project::{
-    MechanicId, ProductionEntry, RuntimeError, check_solve_cancelled,
-};
+use metatorio_factorio_model::{MechanicId, ProductionEntry, RuntimeError, check_solve_cancelled};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -172,7 +170,7 @@ impl RecipeQuotes {
                 |rows| {
                     // Preserve the duplicate-ID check that normally
                     // accompanies the universe's LP-to-origin mapping.
-                    metatorio_factorio_project::frame::enabled_by_id(&rows)?;
+                    metatorio_factorio_model::frame::enabled_by_id(&rows)?;
                     crate::universe::visit_universe_columns(
                         &inputs,
                         &rows,

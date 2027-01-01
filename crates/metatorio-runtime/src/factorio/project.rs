@@ -4,11 +4,12 @@
 
 use crate::Runtime;
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::RuntimeError;
+use metatorio_factorio_model::RuntimeError;
+use metatorio_factorio_model::{Diagnostic, FactoryId, MechanicId, ProjectId};
+use metatorio_factorio_project::ProjectImport;
 use metatorio_factorio_project::state::{
     ChildOf, DisplayAnnotation, Entity, RowAnnotation, read::ReadSnapshot,
 };
-use metatorio_factorio_project::{Diagnostic, FactoryId, MechanicId, ProjectId, ProjectImport};
 use metatorio_games::{Document, Empty, Games, Source, Writable};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

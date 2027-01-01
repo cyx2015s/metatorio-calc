@@ -10,7 +10,7 @@ mod answer;
 pub(crate) type Prepared = metatorio_production::PreparedTargets<Resource, ExpandedVarId>;
 pub use answer::ScopedSolution;
 mod calculation;
-use metatorio_factorio_project::{FactoryEnvironment, FactoryFrame};
+use metatorio_factorio_model::{FactoryEnvironment, FactoryFrame};
 pub(crate) mod combustion;
 pub(crate) mod conversion;
 pub(crate) mod rockets;
@@ -55,12 +55,13 @@ use crate::factorio::ProjectLoader;
 use metatorio_factorio_candidates::Enumeration;
 use metatorio_factorio_candidates::MeasuredGrades;
 use metatorio_factorio_catalog::CatalogPasses;
+use metatorio_factorio_model::RuntimeError;
+use metatorio_factorio_model::id::{FactoryId, MechanicId, ProjectId};
 use metatorio_factorio_project::document::{AppDocument, InfiniteTechLevel, ProjectSettings};
-use metatorio_factorio_project::id::{FactoryId, MechanicId, ProjectId};
 use metatorio_factorio_project::message::{
     AppMessage, PlanningAction, ProjectAction, RuntimeCommand,
 };
-use metatorio_factorio_project::state::{DispatchResult, RuntimeError, RuntimeState};
+use metatorio_factorio_project::state::{DispatchResult, RuntimeState};
 
 /// 真实生产单元各占一个变量；虚拟转换流按独立索引编号。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -128,7 +129,7 @@ pub struct SolveDiagnostics {
     pub planning_notices: Vec<String>,
     /// 按工厂保存的预算顺序返回实际用量，避免用净流量估算外购或总用电。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub budgets: Vec<metatorio_factorio_project::budget::BudgetUsage>,
+    pub budgets: Vec<metatorio_factorio_model::budget::BudgetUsage>,
     /// 实际复算的后端和解向量。无可行解时不编造列数。
     pub solver: metatorio_solver::LpSolver,
     pub columns: Option<metatorio_solver::ColumnCounts>,
@@ -992,7 +993,7 @@ fn planning_backend(
     let solver = snapshot.selected.settings.solver;
     if !solver.is_available() {
         return Err(RuntimeError::Diagnostic(Box::new(
-            metatorio_factorio_project::Diagnostic::failed_plan(
+            metatorio_factorio_model::Diagnostic::failed_plan(
                 FailureReason::Backend,
                 solver.unavailable_reason(),
             ),
@@ -1014,8 +1015,8 @@ pub(crate) fn universe_failure(
     description: String,
     no_provider: Vec<metatorio_core::Resource>,
     no_consumer: Vec<metatorio_core::Resource>,
-) -> metatorio_factorio_project::Diagnostic {
-    let mut diagnostic = metatorio_factorio_project::Diagnostic::failed_plan(
+) -> metatorio_factorio_model::Diagnostic {
+    let mut diagnostic = metatorio_factorio_model::Diagnostic::failed_plan(
         reason,
         format!("自动规划未求解：{description}"),
     );
@@ -1287,7 +1288,7 @@ pub fn ordered_milestones(
         .collect()
 }
 
-use metatorio_factorio_project::check_solve_cancelled;
+use metatorio_factorio_model::check_solve_cancelled;
 impl ProjectSnapshot {
     // The version travels with every projection, including synchronous
     // snapshots, reports, paged quotes and prepared writes.
@@ -1504,7 +1505,7 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) 
 #[inline]
 pub(crate) fn local_cost<C, K: Eq + std::hash::Hash>(
     column: &metatorio_core::ExpandedVariable<C, K>,
-    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
+    costs: &metatorio_factorio_model::OrbitalTransportCosts,
 ) -> f64 {
     metatorio_factorio_candidates::routes::device_cost(column.cost, column.items_per_second, costs)
 }
@@ -1606,10 +1607,11 @@ fn productivity_for_game(
 mod tests {
     use super::*;
     use metatorio_core::IdWithQuality;
+    use metatorio_core::mechanic::MechanicKind;
     use metatorio_data::store::PrototypeStore;
     use metatorio_factorio_catalog::preset::MechanicAction;
     use metatorio_factorio_catalog::preset::SelectionEdit;
-    use metatorio_factorio_project::document::{MechanicKind, RecipeProductivity};
+    use metatorio_factorio_project::document::RecipeProductivity;
     #[cfg(feature = "highs")]
     use metatorio_factorio_project::message::ExternalInputAction;
     use metatorio_factorio_project::message::{
@@ -1748,12 +1750,12 @@ mod tests {
         let generated = make("generated");
         let mut factory = FactoryFrame::default();
         factory.mechanics = vec![
-            metatorio_factorio_project::document::MechanicEntry {
+            metatorio_factorio_model::ProductionEntry {
                 id: MechanicId(1),
                 enabled: true,
                 mechanic: manual.clone().into(),
             },
-            metatorio_factorio_project::document::MechanicEntry {
+            metatorio_factorio_model::ProductionEntry {
                 id: MechanicId(2),
                 enabled: false,
                 mechanic: disabled.clone().into(),
@@ -1768,18 +1770,18 @@ mod tests {
             .filter_generated(&ctx, &mut candidates);
         let mut entries: Vec<_> = candidates
             .into_iter()
-            .map(|activity| metatorio_factorio_project::ProductionEntry {
+            .map(|activity| metatorio_factorio_model::ProductionEntry {
                 id: MechanicId(3),
                 mechanic: activity.into(),
                 enabled: true,
             })
             .collect();
         let missing = |rows: &[_]| {
-            metatorio_factorio_project::plan::existing::additional_located(&ctx, &factory, rows)
+            metatorio_factorio_model::plan::existing::additional_located(&ctx, &factory, rows)
                 .collect::<Vec<_>>()
         };
         for addition in missing(&entries) {
-            entries.push(metatorio_factorio_project::ProductionEntry {
+            entries.push(metatorio_factorio_model::ProductionEntry {
                 id: MechanicId(4),
                 mechanic: addition,
                 enabled: true,
@@ -1805,7 +1807,7 @@ mod tests {
         factory.environment.planet = Some("nauvis".into());
         factory
             .mechanics
-            .push(metatorio_factorio_project::document::MechanicEntry {
+            .push(metatorio_factorio_model::ProductionEntry {
                 id: MechanicId(1),
                 enabled: true,
                 mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
@@ -2879,7 +2881,7 @@ mod tests {
                 factory,
                 metatorio_factorio_project::ScopeAction::place(
                     metatorio_factorio_catalog::preset::NewMechanic::new(
-                        metatorio_factorio_project::document::MechanicKind::Recipe,
+                        metatorio_core::mechanic::MechanicKind::Recipe,
                     ),
                     None,
                 ),
@@ -3044,7 +3046,7 @@ mod tests {
         let error = runtime
             .run_command(&command)
             .expect_err("严格供给下缺失原料应让自动规划失败");
-        let diagnostic = metatorio_factorio_project::Diagnostic::from(error.clone());
+        let diagnostic = metatorio_factorio_model::Diagnostic::from(error.clone());
         assert_eq!(diagnostic.code, "auto-plan-not-solved");
         assert_eq!(diagnostic.reason, Some(FailureReason::Infeasible));
         assert!(

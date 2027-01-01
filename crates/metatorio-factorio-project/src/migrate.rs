@@ -113,7 +113,13 @@ pub fn migrate_old_project_with_notices(
     context_id: Option<&str>,
     quality_order: &[String],
     store: Option<&PrototypeStore>,
-) -> Result<(crate::AppDocument, Vec<crate::Diagnostic>), String> {
+) -> Result<
+    (
+        crate::AppDocument,
+        Vec<metatorio_factorio_model::Diagnostic>,
+    ),
+    String,
+> {
     legacy::project(value).map_err(|error| format!("旧版工程 {error}"))?;
     let proj = value.get("proj").ok_or("旧版工程缺少 proj")?;
     let name = value
@@ -222,7 +228,7 @@ fn planning_of(
     factory: usize,
     q: &[String],
     defaults: &mut crate::LocalSettings,
-    conflicts: &mut Vec<crate::Diagnostic>,
+    conflicts: &mut Vec<metatorio_factorio_model::Diagnostic>,
 ) -> Result<crate::LocalSettings, String> {
     let mut chosen = crate::LocalSettings::default();
     let mut differing = std::collections::BTreeSet::new();
@@ -276,7 +282,7 @@ fn planning_of(
     if !differing.is_empty() {
         let fields = differing.into_iter().collect::<Vec<_>>().join("、");
         let name = old["name"].as_str().unwrap_or("");
-        conflicts.push(crate::Diagnostic::new(
+        conflicts.push(metatorio_factorio_model::Diagnostic::new(
             "legacy-planning-conflict",
             format!(
                 "第 {} 座工厂「{name}」的旧规划模板在 {fields} 上冲突。每项采用本厂首次声明的值。请检查后另存，原文件保留。",
@@ -672,8 +678,8 @@ mod tests {
         let machinery = &p.factories().next().unwrap().mechanics;
         let r = machinery[0].mechanic.components();
         let m = machinery[1].mechanic.components();
-        assert_eq!(r.kind, crate::MechanicKind::Recipe);
-        assert_eq!(m.kind, crate::MechanicKind::Mining);
+        assert_eq!(r.kind, metatorio_core::mechanic::MechanicKind::Recipe);
+        assert_eq!(m.kind, metatorio_core::mechanic::MechanicKind::Mining);
         for config in [
             r.modules.unwrap(),
             m.modules.unwrap(),

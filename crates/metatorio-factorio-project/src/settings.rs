@@ -5,9 +5,11 @@
 //! The registry links a component to its stable name, validation, projection
 //! and invalidation policy. Entity handles are never serialized. Solver input
 //! and legacy project files use the typed projections below, not dynamic JSON.
-use crate::document::{PlanningPreferences, ProjectDocument, ProjectSettings};
-use crate::{RuntimeError, SettingAction};
+use crate::SettingAction;
+use crate::document::{ProjectDocument, ProjectSettings};
 use metatorio_ecs::{Entity, World};
+use metatorio_factorio_model::PlanningPreferences;
+use metatorio_factorio_model::RuntimeError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,6 +37,17 @@ pub struct ResolvedSettings {
     /// providers must persist these alongside the built-in project defaults.
     #[serde(skip_serializing_if = "LocalSettings::is_empty")]
     pub extensions: LocalSettings,
+}
+
+impl ResolvedSettings {
+    pub fn factory_rules(&self) -> metatorio_factorio_model::FactoryRules<'_> {
+        metatorio_factorio_model::FactoryRules {
+            planning: &self.planning,
+            major_quality: &self.settings.major_quality,
+            costs: self.settings.orbital_transport_costs,
+            solver: self.settings.solver,
+        }
+    }
 }
 
 /// Distinct markers are distinct columns, even for identical payload types.
@@ -371,8 +384,6 @@ impl ProjectDocument {
         self.scopes.iter().any(|scope| !scope.overrides.is_empty())
     }
 }
-
-pub mod process_filters;
 
 mod access;
 pub use access::accessibility_options;

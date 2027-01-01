@@ -7,8 +7,8 @@ use eframe::{
     wgpu,
 };
 use egui::{Context, FullOutput, RawInput, Rect, vec2};
+use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_native::{project::Scope, scenario, session::Session};
-use metatorio_factorio_project::{FactoryId, ProjectId};
 use metatorio_runtime::Runtime;
 use std::{
     path::Path,

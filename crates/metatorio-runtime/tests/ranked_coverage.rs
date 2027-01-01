@@ -15,15 +15,16 @@ mod planner;
 #[path = "../../../tests/support/order.rs"]
 mod order;
 
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
     DualVar, IdWithQuality, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location,
     RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::{
-    AppMessage, Diagnostic, ExternalInputId, FactoryId, MechanicId, MechanicKind, ProductionEntry,
-    ProjectDocument, SettingAction, TargetId, settings,
+use metatorio_factorio_model::{
+    Diagnostic, ExternalInputId, FactoryId, MechanicId, ProductionEntry, TargetId,
 };
+use metatorio_factorio_project::{AppMessage, ProjectDocument, SettingAction, settings};
 use metatorio_runtime::*;
 use metatorio_solver::FailureReason;
 use order::{F, P, U};

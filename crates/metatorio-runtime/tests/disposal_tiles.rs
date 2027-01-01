@@ -4,10 +4,12 @@
 
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
-use metatorio_factorio_project::{
-    AppDocument, ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, MechanicKind,
-    ProductionEntry, ProjectId, RuntimeError, TargetId,
+use metatorio_core::mechanic::MechanicKind;
+use metatorio_factorio_model::{
+    ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
+    RuntimeError, TargetId,
 };
+use metatorio_factorio_project::AppDocument;
 #[path = "support/planner.rs"]
 mod planner;
 

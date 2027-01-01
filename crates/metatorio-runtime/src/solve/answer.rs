@@ -2,7 +2,7 @@
 //! The compact input version is kept beside the immutable point, never on
 //! its (independently cloneable and pageable) diagnostics.
 use super::{AutoPlanReport, InputVersion, SolveResult};
-use metatorio_factorio_project::ProjectId;
+use metatorio_factorio_model::ProjectId;
 use serde::{Deserialize, Serialize};
 
 /// A read-only point from one calculation. Serialization and `into_result`
@@ -61,7 +61,7 @@ impl specta::Type for ScopedSolution {
 }
 
 impl ScopedSolution {
-    pub fn scope_key(&self) -> (ProjectId, metatorio_factorio_project::FactoryId) {
+    pub fn scope_key(&self) -> (ProjectId, metatorio_factorio_model::FactoryId) {
         (self.project, self.scope)
     }
 

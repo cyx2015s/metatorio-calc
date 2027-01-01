@@ -5,7 +5,8 @@
 use metatorio_core::PlanColumn;
 use metatorio_core::{BeaconConfig, BoilerMechanic, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::{AppDocument, FactoryId, MechanicId, ProductionEntry, ProjectId};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProductionEntry, ProjectId};
+use metatorio_factorio_project::AppDocument;
 use metatorio_runtime::Runtime;
 use serde_json::json;
 

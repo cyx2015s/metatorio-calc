@@ -4,14 +4,16 @@ use super::{FactorioEditor, ensure_context_for_project_offlock, with_runtime};
 use metatorio_core::mechanic::{ComponentValues, MechanicComponents};
 use metatorio_core::resource::Resource;
 use metatorio_factorio_catalog::prototype::DeviceControls;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::{Diagnostic, MechanicId, ProjectId};
 use metatorio_factorio_project::editor::PreviewRows;
 pub use metatorio_factorio_project::editor::{MechanicColumn, MechanicPreview};
+use metatorio_factorio_project::validate;
 use metatorio_factorio_project::{
-    AppMessage, Diagnostic, MechanicId, ProjectId, ScopeAction,
+    AppMessage, ScopeAction,
     editor::{ProcessSite, UnitExpansion},
     state::read::{ReadRow, ReadScope},
 };
-use metatorio_factorio_project::{FactoryId, validate};
 use metatorio_runtime::InputVersion;
 #[cfg(test)]
 use metatorio_runtime::universe;

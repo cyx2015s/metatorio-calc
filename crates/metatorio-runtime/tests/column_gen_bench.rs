@@ -42,10 +42,9 @@ use metatorio_core::dual_var::role as port;
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_project::document::{
-    AppDocument, AutoBeaconPlan, PlanningPreferences, ProjectDocument, ProjectSettings,
-};
-use metatorio_factorio_project::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
+use metatorio_factorio_model::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
+use metatorio_factorio_model::{AutoBeaconPlan, PlanningPreferences};
+use metatorio_factorio_project::document::{AppDocument, ProjectDocument, ProjectSettings};
 use metatorio_runtime::solve::{Runtime, SolveStatus};
 use metatorio_solver::LpSolver;
 
@@ -59,7 +58,7 @@ fn bench_factory(rt: &Runtime) -> ReadScope<'_> {
 fn assert_infeasible_plan(rt: &mut Runtime, project: ProjectId, target: FactoryId) {
     let before = rt.state().checkpoint();
     let error =
-        metatorio_factorio_project::Diagnostic::from(rt.auto_plan(project, target).unwrap_err());
+        metatorio_factorio_model::Diagnostic::from(rt.auto_plan(project, target).unwrap_err());
     assert_eq!(
         error.reason,
         Some(metatorio_solver::FailureReason::Infeasible),
@@ -284,8 +283,9 @@ fn make_universe_project(
     beacons: Vec<AutoBeaconPlan>,
 ) -> AppDocument {
     use metatorio_core::{Location, Resource};
-    use metatorio_factorio_project::document::{FactoryDocument, FlowTarget};
-    use metatorio_factorio_project::id::FactoryId;
+    use metatorio_factorio_model::FlowTarget;
+    use metatorio_factorio_model::id::FactoryId;
+    use metatorio_factorio_project::document::FactoryDocument;
 
     let project_id = ProjectId(1);
     let universe_id = FactoryId(10);
@@ -319,7 +319,7 @@ fn make_universe_project(
         Location::planet("aquilo"),
         Location::space(),
     ] {
-        external_inputs.push(metatorio_factorio_project::document::ExternalInput {
+        external_inputs.push(metatorio_factorio_model::ExternalInput {
             id: ExternalInputId(next_ext),
             flow: Resource::new(loc, DualVar::electricity()),
             penalty: 1e-6,

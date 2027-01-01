@@ -8,10 +8,10 @@ mod order;
 mod planner;
 
 use metatorio_core::{Accessible, DualVar};
-use metatorio_factorio_project::{
-    AppMessage, ExternalInputId, LpSolver, Milestone, SettingAction, TargetId,
-};
+use metatorio_factorio_model::{ExternalInputId, TargetId};
+use metatorio_factorio_project::{AppMessage, Milestone, SettingAction};
 use metatorio_runtime::*;
+use metatorio_solver::LpSolver;
 use order::{F, P, U};
 use planner::PlanMode;
 use serde_json::json;

@@ -7,8 +7,8 @@
 ))]
 
 use metatorio_core::Resource;
+use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_factorio_project::FactoryId;
 #[path = "support/plan_meter.rs"]
 mod meter;
 #[path = "support/planner.rs"]
@@ -17,8 +17,10 @@ mod planner;
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{AIndexMap, DualVar};
 use metatorio_data::dump::Source;
-use metatorio_factorio_project::{LpSolver, ProjectId, ProjectImport};
+use metatorio_factorio_model::ProjectId;
+use metatorio_factorio_project::ProjectImport;
 use metatorio_runtime::{Runtime, SolveResult, SolveStatus};
+use metatorio_solver::LpSolver;
 use meter::measure;
 use planner::PlanMode;
 use serde_json::{Value, json};

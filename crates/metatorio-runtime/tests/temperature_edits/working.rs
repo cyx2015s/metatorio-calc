@@ -1,7 +1,7 @@
 //! Changing either half of the machine/medium pair changes the window.
 //! The old numerical choices must not silently disappear at expansion.
 use super::*;
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
 
 fn heating(row: Value) -> Runtime {
     let mut rt = runtime(row);

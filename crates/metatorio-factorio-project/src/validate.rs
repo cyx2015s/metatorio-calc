@@ -12,33 +12,54 @@
 //! 未命中时再查目录，已知键允许重复删除，拼错名称或品质则报错。
 
 use metatorio_core::dual_var::role;
-use metatorio_core::{
-    BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Location, Processes, ResourceId,
-};
+use metatorio_core::{BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, Location};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_factorio_catalog::preset::SelectionEdit;
 
 use crate::ScopeAction;
-use crate::document::AutoBeaconPlan;
-use crate::id::MechanicId;
 use crate::message::{
     AppMessage, ExternalInputAction, FactoryContextAction, PlanningAction, SettingAction,
     TargetAction, TargetExpressionAction,
 };
-use crate::state::RuntimeError;
 use metatorio_core::resource::Resource;
 use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, TemperatureEdit};
+use metatorio_factorio_model::RuntimeError;
+use metatorio_factorio_model::id::MechanicId;
 
 mod category;
 pub use category::allowed_machines;
 pub(crate) use category::machine_pair;
 mod module_edit;
 mod picker;
+use metatorio_factorio_model::validate::{
+    check_dimensions, invalid_flow, missing, persisted_flow, profile, require, require_id,
+    require_quality, validate_beacon_plan, validate_location,
+};
 pub use picker::{MechanicOptions, MechanicPicker, ModuleOptions, beacon_options, module_options};
-mod profile;
-pub use profile::check_profile_row;
-pub use profile::frame_profile;
-pub(crate) use profile::{check_profile_content, scope_profile};
+pub(crate) fn check_profile_content(
+    store: &PrototypeStore,
+    row: crate::state::read::ReadRow<'_>,
+) -> Result<(), RuntimeError> {
+    profile::check_refs(store, row.id, row.content.references())
+}
+
+/// Validate the original World before a plan can discard rows or
+/// replace their IDs. Scope restrictions also apply to cancelling terms.
+pub(crate) fn scope_profile(
+    store: &PrototypeStore,
+    scope: crate::state::read::ReadScope<'_>,
+    preserve: bool,
+) -> Result<(), RuntimeError> {
+    for key in scope.balance_keys() {
+        profile::check_balance(store, key)?;
+    }
+    if preserve && store.restrictions().is_some() {
+        for row in scope.rows().filter(|r| r.enabled) {
+            check_profile_content(store, row)?;
+        }
+    }
+    Ok(())
+}
 
 /// 校验一条消息里引用的原型名。只校验**本次要写入的字段**——文档里已有的
 /// 其它引用（可能来自别的上下文/旧 modpack）不受影响。
@@ -120,7 +141,7 @@ pub(crate) fn unique_prices<'a>(
     let mut seen = metatorio_solver::AIndexSet::default();
     for key in prices {
         if !seen.insert(key.supply_key_at(default)) {
-            return Err(crate::supply::duplicate_price(
+            return Err(metatorio_factorio_model::supply::duplicate_price(
                 "同一地点和结算维度下的资源只能有一条外供价格。".into(),
             ));
         }
@@ -140,23 +161,6 @@ pub(crate) fn unique_terms<'a>(
     Ok(())
 }
 
-fn check_dimensions(
-    store: Option<&PrototypeStore>,
-    dimensions: &metatorio_core::dimensions::Dimensions,
-) -> Result<(), RuntimeError> {
-    if let Some(store) = store {
-        for assignment in dimensions.iter() {
-            if !metatorio_core::Processes::active(store).knows_dimension(assignment) {
-                return Err(RuntimeError::InvalidValue(format!(
-                    "目录未声明结算维度 {} 的成员 {}",
-                    assignment.axis, assignment.member
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn validate_resource(
     store: Option<&PrototypeStore>,
     resource: &Resource,
@@ -169,22 +173,9 @@ pub fn validate_resource(
         .and_then(|_| valid_reference(store, &resource.flow))
         .map_err(|error| invalid_flow(resource, error.to_string()))
 }
-/// Empty names are invalid even without a catalog. A nonempty name
-/// may be an unavailable mod planet and is preserved offline.
-pub fn validate_location(
-    store: Option<&PrototypeStore>,
-    location: &metatorio_core::Location,
-) -> Result<(), RuntimeError> {
-    match store {
-        Some(store) => location.access_node(store).map(|_| ()),
-        None => location.check(),
-    }
-    .map_err(RuntimeError::InvalidValue)
-}
-
 pub fn validate_budgets(
     store: &PrototypeStore,
-    budgets: &[crate::budget::Budget],
+    budgets: &[metatorio_factorio_model::budget::Budget],
 ) -> Result<(), RuntimeError> {
     indicators(store, budgets.iter().map(|b| &b.metric))
 }
@@ -203,16 +194,16 @@ fn require_pollutant(store: &PrototypeStore, name: &str) -> Result<(), RuntimeEr
 /// machine or quality must never silently turn a cap into 0 <= max.
 pub fn indicators<'a>(
     store: &PrototypeStore,
-    metrics: impl IntoIterator<Item = &'a crate::budget::Indicator>,
+    metrics: impl IntoIterator<Item = &'a metatorio_factorio_model::budget::Indicator>,
 ) -> Result<(), RuntimeError> {
     check_indicators(Some(store), metrics)
 }
 
 fn check_indicators<'a>(
     store: Option<&PrototypeStore>,
-    metrics: impl IntoIterator<Item = &'a crate::budget::Indicator>,
+    metrics: impl IntoIterator<Item = &'a metatorio_factorio_model::budget::Indicator>,
 ) -> Result<(), RuntimeError> {
-    use crate::budget::{Indicator, Measure};
+    use metatorio_factorio_model::budget::{Indicator, Measure};
 
     let check_id = |group, kind, id: &IdWithQuality| {
         if id.id.is_empty() || id.quality.is_empty() {
@@ -308,35 +299,6 @@ fn check_indicators<'a>(
     Ok(())
 }
 
-fn missing(kind: &str, name: &str) -> RuntimeError {
-    RuntimeError::InvalidValue(format!("{kind} {name} 不存在于当前游戏上下文"))
-}
-
-fn require(
-    store: &PrototypeStore,
-    group: PrototypeGroup,
-    kind: &str,
-    name: &str,
-) -> Result<(), RuntimeError> {
-    if let Some(issue) = profile::retired(store, group, name) {
-        Err(RuntimeError::InvalidValue(issue))
-    } else if store.get(group, name).is_some() {
-        Ok(())
-    } else {
-        Err(missing(kind, name))
-    }
-}
-
-fn require_id(
-    store: &PrototypeStore,
-    group: PrototypeGroup,
-    kind: &str,
-    id: &IdWithQuality,
-) -> Result<(), RuntimeError> {
-    require(store, group, kind, &id.id)?;
-    require_quality(store, &id.quality)
-}
-
 fn require_tile(store: &PrototypeStore, tile: &str) -> Result<(), RuntimeError> {
     require(store, PrototypeGroup::Tile, "地格", tile)
 }
@@ -359,17 +321,6 @@ fn require_disposal_tile(store: &PrototypeStore, tile: &str) -> Result<(), Runti
 }
 
 /// 品质名必须在该仓库的品质顺序里（仓库没有品质原型时不做限制）。
-fn require_quality(store: &PrototypeStore, quality: &str) -> Result<(), RuntimeError> {
-    let order = store.quality_order();
-    if order.is_empty() || order.iter().any(|candidate| candidate == quality) {
-        Ok(())
-    } else {
-        Err(RuntimeError::InvalidValue(format!(
-            "品质 {quality} 不存在于当前游戏上下文"
-        )))
-    }
-}
-
 fn require_fuel(store: &PrototypeStore, fuel: &Option<Fuel>) -> Result<(), RuntimeError> {
     match fuel {
         None => Ok(()),
@@ -748,7 +699,7 @@ pub(crate) fn validate_setting(
             }
             if let Some(filters) = value.get::<fields::ProcessFilters>() {
                 let existing = previous.and_then(|v| v.get::<fields::ProcessFilters>());
-                crate::settings::process_filters::resolve(
+                metatorio_factorio_model::process_filters::resolve(
                     store,
                     filters
                         .iter()
@@ -856,85 +807,10 @@ fn validate_planning(
     }
 }
 
-/// Template references must exist before the geometry picks a tower count.
-/// Count and share can still be placeholders in saved automatic layouts.
-pub fn validate_beacon_plan(
-    store: &PrototypeStore,
-    plan: &AutoBeaconPlan,
-) -> Result<(), RuntimeError> {
-    if let Some(issue) = profile::retired_config(store, &plan.module_config) {
-        return Err(RuntimeError::InvalidValue(issue));
-    }
-    if !plan.module_config.modules.is_empty() {
-        return Err(RuntimeError::InvalidOperation(
-            "插件塔规划模板没有机器插件槽",
-        ));
-    }
-    for beacon in &plan.module_config.beacons {
-        require_id(store, PrototypeGroup::Entity, "插件塔", &beacon.beacon)?;
-        for (module, _) in &beacon.modules {
-            require_id(store, PrototypeGroup::Item, "插件", module)?;
-        }
-    }
-    Ok(())
-}
-
 /// Check one new game flow against the active catalog. IPC hosts doing
 /// preflight validation must use the same rules as a World transaction.
 pub fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), RuntimeError> {
     validate_resource(Some(store), &Resource::from(flow.clone()))
-}
-
-/// Even a draft that cannot currently be solved must round-trip its key.
-/// Solver-only variables have no file representation. JSON maps NaN to null.
-pub(crate) fn persisted_flow(flow: &DualVar) -> Result<(), RuntimeError> {
-    if flow.internal() {
-        return Err(RuntimeError::InvalidValue(
-            "工程不能引用求解器的内部平衡行".into(),
-        ));
-    }
-    if flow
-        .get::<role::HeatAt>()
-        .is_some_and(|heat| !heat.temperature.0.is_finite())
-    {
-        return Err(RuntimeError::InvalidValue("供热温度必须是有限数".into()));
-    }
-    Ok(())
-}
-
-/// Preserve an explicit interval as a key. It can deliberately be wider
-/// than the catalog, for instance a legacy wildcard or a generic meter.
-/// With no overlap, even an external order would describe an impossible
-/// fluid. A sub-zero or fractional boundary is compared exactly.
-fn fluid_issue(
-    store: &PrototypeStore,
-    name: &str,
-    [lo, hi]: [metatorio_core::Temperature; 2],
-) -> Option<String> {
-    if lo > hi {
-        return Some(format!("{name} 的温度下限 {lo}℃ 高于上限 {hi}℃"));
-    }
-    let fluid = store
-        .get(PrototypeGroup::Fluid, name)?
-        .component::<metatorio_data::FluidComponent>()?;
-    let [min, max] = fluid.input_bounds(None, None);
-    if min <= max && lo.degrees() <= max && hi.degrees() >= min {
-        return None;
-    }
-    Some(format!(
-        "流体 {name} 的温度区间 [{lo}, {hi}] ℃ 与原型的 [{min}, {max}] ℃ 没有交集，请核对游戏数据和温度"
-    ))
-}
-
-fn resource_issue(store: &PrototypeStore, id: &ResourceId) -> Option<String> {
-    (!Processes::active(store).knows_resource(id))
-        .then(|| format!("当前生产方式未声明资源 {id}，请核对已启用的扩展和资源契约版本"))
-}
-
-fn invalid_flow(key: &Resource, message: String) -> RuntimeError {
-    let mut diagnostic = crate::Diagnostic::new("invalid-flow", message);
-    diagnostic.flows.push(key.clone());
-    RuntimeError::Diagnostic(Box::new(diagnostic))
 }
 
 // A name can remain unresolved while no catalog is selected. Bounds and
@@ -1072,11 +948,11 @@ pub(crate) fn validate_initial(
 pub(crate) fn validate_destination(
     store: Option<&PrototypeStore>,
     location: Option<&metatorio_core::Location>,
-    kind: crate::MechanicKind,
+    kind: metatorio_core::mechanic::MechanicKind,
 ) -> Result<(), RuntimeError> {
     check_site(store, location)?;
     if let (Some(catalog), Some(site)) = (store, location)
-        && kind != crate::MechanicKind::Process
+        && kind != metatorio_core::mechanic::MechanicKind::Process
     {
         metatorio_core::expand::installation(catalog, None, Some(site))
             .map_err(RuntimeError::InvalidValue)?;
@@ -1196,12 +1072,12 @@ pub(crate) fn validate_mechanic_site(
 #[derive(Clone, Copy)]
 pub(crate) enum ModuleSite<'a> {
     Device(&'a IdWithQuality, Option<&'a IdWithQuality>),
-    Plan(crate::BeaconLayoutStrategy),
+    Plan(metatorio_core::beacon::BeaconLayoutStrategy),
 }
 
 impl ModuleSite<'_> {
     pub(crate) fn automatic(&self) -> bool {
-        matches!(self, Self::Plan(strategy) if *strategy != crate::BeaconLayoutStrategy::Custom)
+        matches!(self, Self::Plan(strategy) if *strategy != metatorio_core::beacon::BeaconLayoutStrategy::Custom)
     }
 
     /// Test only interference introduced by this row. Existing conflicts
@@ -1273,7 +1149,7 @@ pub(crate) fn module_config(
                 "插件塔规划模板没有机器插件槽",
             ));
         }
-        if strategy != crate::BeaconLayoutStrategy::Custom {
+        if strategy != metatorio_core::beacon::BeaconLayoutStrategy::Custom {
             automatic_layout(store, config.beacons.iter())?;
         }
         return validate_towers(store, &config.beacons);
@@ -1312,9 +1188,7 @@ fn known_slots(store: &PrototypeStore, tower: &BeaconConfig) -> Option<usize> {
         .entity(&id.id)?
         .component::<metatorio_data::BeaconComponent>()?;
     require_quality(store, &id.quality).ok()?;
-    Some(crate::beacon_strategy::effective_beacon_module_slots(
-        store, id,
-    ))
+    Some(metatorio_factorio_model::beacon_strategy::effective_beacon_module_slots(store, id))
 }
 
 /// Effect aggregation also computes each tower's slots × all affecting towers.
@@ -1472,12 +1346,12 @@ mod tests {
             DualVar::default(),
         ] {
             let error = require_flow(&store(), &flow).unwrap_err();
-            let diagnostic = crate::Diagnostic::from(error);
+            let diagnostic = metatorio_factorio_model::Diagnostic::from(error);
             assert_eq!(diagnostic.code, "invalid-flow");
             assert_eq!(diagnostic.flows, [Resource::from(flow)]);
             let json = serde_json::to_value(&diagnostic).unwrap();
             assert_eq!(
-                serde_json::from_value::<crate::Diagnostic>(json).unwrap(),
+                serde_json::from_value::<metatorio_factorio_model::Diagnostic>(json).unwrap(),
                 diagnostic
             );
         }
@@ -1512,10 +1386,10 @@ mod tests {
 
     fn mechanic_action(action: MechanicAction) -> AppMessage {
         AppMessage::edit(
-            crate::id::ProjectId(1),
-            crate::id::FactoryId(1),
+            metatorio_factorio_model::id::ProjectId(1),
+            metatorio_factorio_model::id::FactoryId(1),
             crate::ScopeAction::Mechanic {
-                mechanic: crate::id::MechanicId(1),
+                mechanic: metatorio_factorio_model::id::MechanicId(1),
                 action,
             },
         )
@@ -1585,7 +1459,7 @@ mod tests {
         let store = store();
         let bad_tech = AppMessage::Settings {
             target: None,
-            project: crate::id::ProjectId(1),
+            project: metatorio_factorio_model::id::ProjectId(1),
             action: SettingAction::SetInfiniteTechLevel {
                 level: crate::document::InfiniteTechLevel {
                     tech: "not-a-real-tech".to_string(),
@@ -1597,7 +1471,7 @@ mod tests {
 
         let bad_recipe = AppMessage::Settings {
             target: None,
-            project: crate::id::ProjectId(1),
+            project: metatorio_factorio_model::id::ProjectId(1),
             action: SettingAction::SetRecipeProductivity {
                 productivity: crate::document::RecipeProductivity {
                     recipe: "not-a-real-recipe".to_string(),
@@ -1608,8 +1482,8 @@ mod tests {
         assert!(validate_message(&store, &bad_recipe).is_err());
 
         let bad_planet = AppMessage::edit(
-            crate::id::ProjectId(1),
-            crate::id::FactoryId(1),
+            metatorio_factorio_model::id::ProjectId(1),
+            metatorio_factorio_model::id::FactoryId(1),
             ScopeAction::Context(FactoryContextAction::SetPlanet {
                 planet: Some("not-a-real-planet".to_string()),
             }),
@@ -1622,7 +1496,7 @@ mod tests {
         let store = store();
         let remove = |name: &str| AppMessage::Settings {
             target: None,
-            project: crate::id::ProjectId(1),
+            project: metatorio_factorio_model::id::ProjectId(1),
             action: SettingAction::Planning(PlanningAction::RemoveEnumeratedModule {
                 module: IdWithQuality::new(name, "normal"),
             }),
@@ -1643,7 +1517,7 @@ mod tests {
         let store = store();
         let project = |action: SettingAction| AppMessage::Settings {
             target: None,
-            project: crate::id::ProjectId(1),
+            project: metatorio_factorio_model::id::ProjectId(1),
             action,
         };
 
@@ -1703,7 +1577,11 @@ mod tests {
     fn flows_reference_existing_prototypes() {
         let store = store();
         let factory = |action: ScopeAction| {
-            AppMessage::edit(crate::id::ProjectId(1), crate::id::FactoryId(1), action)
+            AppMessage::edit(
+                metatorio_factorio_model::id::ProjectId(1),
+                metatorio_factorio_model::id::FactoryId(1),
+                action,
+            )
         };
         let item = |id: &str| DualVar::item(IdWithQuality::new(id, "normal"));
         let fluid = |name: &str| DualVar::fluid(name.to_string(), [15.into(); 2]);
@@ -1732,21 +1610,21 @@ mod tests {
         // Unknown 是占位：任何位置出现都要报错，而不是写进文档。
         let unknown = target(DualVar::default());
         let error = validate_message(&store, &unknown).unwrap_err();
-        let diagnostic = crate::Diagnostic::from(error);
+        let diagnostic = metatorio_factorio_model::Diagnostic::from(error);
         assert_eq!(diagnostic.code, "invalid-flow");
         assert_eq!(diagnostic.flows, [Resource::from(DualVar::default())]);
 
         // A reserved document key does not change validation.
         for (name, ok) in [("coal", true), ("not-a-real-item", false)] {
             let reserved = factory(ScopeAction::Target(TargetAction::Add {
-                id: Some(crate::TargetId(1)),
+                id: Some(metatorio_factorio_model::TargetId(1)),
                 resource: item(name).into(),
                 amount: 1.,
             }));
             assert_eq!(validate_message(&store, &reserved).is_ok(), ok);
         }
         let bad = factory(ScopeAction::Target(TargetAction::SetFlow {
-            target: crate::id::TargetId(1),
+            target: metatorio_factorio_model::id::TargetId(1),
             resource: item("not-a-real-item").into(),
         }));
         assert!(validate_message(&store, &bad).is_err());
@@ -1754,7 +1632,7 @@ mod tests {
         // ExternalInput::Add / SetFlow。
         assert!(validate_message(&store, &input(item("not-a-real-item"))).is_err());
         let bad = factory(ScopeAction::ExternalInput(ExternalInputAction::SetFlow {
-            input: crate::id::ExternalInputId(1),
+            input: metatorio_factorio_model::id::ExternalInputId(1),
             resource: item("not-a-real-item").into(),
         }));
         assert!(validate_message(&store, &bad).is_err());
@@ -1782,8 +1660,8 @@ mod tests {
         assert!(validate_message(&store, &expression(item("not-a-real-item"))).is_err());
         let bad = factory(ScopeAction::TargetExpression(
             TargetExpressionAction::SetTermFlow {
-                expression: crate::id::TargetExpressionId(1),
-                term: crate::id::TargetTermId(1),
+                expression: metatorio_factorio_model::id::TargetExpressionId(1),
+                term: metatorio_factorio_model::id::TargetTermId(1),
                 resource: fluid("not-a-real-fluid").into(),
             },
         ));
@@ -1803,7 +1681,7 @@ mod tests {
             "mining-drill":{"drill":{}},
         }))
         .unwrap();
-        use crate::MechanicKind as Kind;
+        use metatorio_core::mechanic::MechanicKind as Kind;
         for (kind, name) in [
             (Kind::Solar, "panel"),
             (Kind::Reactor, "nuclear-reactor"),
@@ -1852,9 +1730,11 @@ mod tests {
 
     #[test]
     fn switching_processes_keeps_compatible_ports_and_checks_the_resolved_host() {
-        use crate::{FactoryId, MechanicKind, ProjectId, editor::PreviewRows};
+        use crate::editor::PreviewRows;
+        use metatorio_core::mechanic::MechanicKind;
         use metatorio_core::process::{offshore, orbital_drop, orbital_export};
         use metatorio_factorio_catalog::preset::NewMechanic;
+        use metatorio_factorio_model::{FactoryId, ProjectId};
         let store = process_catalog();
         let mut state = crate::RuntimeState::new(
             serde_json::from_value(json!({
@@ -1972,10 +1852,10 @@ mod tests {
                 let result = edit_world(
                     &mut state,
                     AppMessage::edit(
-                        crate::ProjectId(1),
-                        crate::FactoryId(2),
+                        metatorio_factorio_model::ProjectId(1),
+                        metatorio_factorio_model::FactoryId(2),
                         crate::ScopeAction::Mechanic {
-                            mechanic: crate::MechanicId(id),
+                            mechanic: metatorio_factorio_model::MechanicId(id),
                             action: if id == 3 {
                                 MechanicAction::Select(SelectionEdit::Process(
                                     metatorio_core::process::offshore::Choice {
@@ -1993,7 +1873,10 @@ mod tests {
                 assert_eq!(result.is_ok(), allowed, "{tile} at row {id}: {result:?}");
                 if allowed {
                     let rows = state
-                        .read_scope(crate::ProjectId(1), crate::FactoryId(2))
+                        .read_scope(
+                            metatorio_factorio_model::ProjectId(1),
+                            metatorio_factorio_model::FactoryId(2),
+                        )
                         .unwrap();
                     let row = rows.row((id - 3) as usize).content;
                     if id == 3 {

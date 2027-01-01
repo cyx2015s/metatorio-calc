@@ -16,11 +16,11 @@ use metatorio_core::{
     RecipeMechanic,
 };
 use metatorio_factorio_catalog::preset::{MechanicAction, TemperatureEdit};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProductionEntry, ProjectId, RuntimeError};
 use metatorio_factorio_project::settings::{SettingField as _, fields};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, DispatchResult, DocumentUpdate, FactoryDocument, FactoryId,
-    HistoryAction, MechanicId, MechanicListAction, ProductionEntry, ProjectAction, ProjectDocument,
-    ProjectId, RuntimeError, RuntimeState, ScopeAction, SettingAction,
+    AppDocument, AppMessage, DispatchResult, DocumentUpdate, FactoryDocument, HistoryAction,
+    MechanicListAction, ProjectAction, ProjectDocument, RuntimeState, ScopeAction, SettingAction,
 };
 use metatorio_runtime::*;
 use serde::Serialize;

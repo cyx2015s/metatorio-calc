@@ -7,7 +7,7 @@ use metatorio_core::{Accessible, IdWithQuality, ProcessKey, ProcessMechanic, pro
 use metatorio_data::store::PrototypeCatalog;
 use metatorio_factorio_candidates::equipment::{Equipment, Variants};
 use metatorio_factorio_catalog::processes;
-use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_project::document::Milestone;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::{factorio, solve::factory_candidates};

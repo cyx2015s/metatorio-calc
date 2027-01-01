@@ -2,8 +2,8 @@
 //! usable operating point, independent of the currently selected grade.
 use super::*;
 use metatorio_data::store::PrototypeGroup;
-use metatorio_factorio_project::ExternalInput;
-use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_model::ExternalInput;
+use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_project::validate::{MechanicOptions, MechanicPicker};
 use std::collections::BTreeSet;
 

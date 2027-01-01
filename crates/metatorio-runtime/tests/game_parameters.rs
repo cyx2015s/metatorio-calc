@@ -1,7 +1,7 @@
 //! Exercise the same document, provider selection and JSON transport as
 //! an external host. No desktop, auto-plan, file writer or background jobs.
 use ecs_app::App;
-use metatorio_factorio_project::FactoryId;
+use metatorio_factorio_model::FactoryId;
 use metatorio_games::{Games, Preference, Provider, Session};
 use metatorio_runtime::factorio::{self, Parameter, Parameters, Project};
 use serde_json::{Value, json};
@@ -333,9 +333,8 @@ fn a_host_can_replace_disable_or_omit_the_editor_without_losing_the_writer() {
 // project nor needs the built-in parameters service or a workspace.
 mod shifts {
     use super::*;
-    use metatorio_factorio_project::{
-        AppMessage, ProjectId, RuntimeError, ScopeAction, TargetAction,
-    };
+    use metatorio_factorio_model::{ProjectId, RuntimeError};
+    use metatorio_factorio_project::{AppMessage, ScopeAction, TargetAction};
     use metatorio_games::{Capability, Editable, Editor, Service};
 
     struct Shift;
@@ -451,9 +450,10 @@ mod shifts {
 
     #[test]
     fn a_late_or_ignored_failure_cannot_publish_a_partial_proposal() {
+        use metatorio_factorio_model::TargetId;
         use metatorio_factorio_project::{
-            CleanupAction, HistoryAction, ProjectAction, SettingAction, SolveAction, TargetId,
-            TimeScale, settings::fields,
+            CleanupAction, HistoryAction, ProjectAction, SettingAction, SolveAction, TimeScale,
+            settings::fields,
         };
         let games = installation();
         let source = open(&games, ORDERS, LOCAL);
@@ -548,8 +548,8 @@ fn notes_belong_to_the_current_draft_and_scope_even_when_file_ids_are_equal() {
     let doc = native(&document);
     let p = doc.id();
     let f = doc.scope();
-    assert_eq!(f, metatorio_factorio_project::FactoryId(2));
-    let u = metatorio_factorio_project::FactoryId(5);
+    assert_eq!(f, metatorio_factorio_model::FactoryId(2));
+    let u = metatorio_factorio_model::FactoryId(5);
     let entity = |s: &ReadSnapshot, scope| s.scope(p, scope).unwrap().row_entity(0).unwrap();
     let source = doc.runtime().state().read_snapshot();
     let rename = || {

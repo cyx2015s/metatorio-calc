@@ -3,18 +3,20 @@ use metatorio_core::{Location, Processes};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_host::app::{self, CatalogLabels, FactorioEditor};
+use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId};
 use metatorio_factorio_project::state::read::ReadSnapshot;
 pub(crate) use metatorio_factorio_project::state::read::{ReadRow as Row, ReadScope as Rows};
-use metatorio_factorio_project::{
-    AppMessage, FactoryId, MechanicId, MechanicListAction, ProjectId, ScopeAction, SolveAction,
-};
-#[cfg(test)]
-use metatorio_factorio_project::{ApplicationAction, MechanicKind, ProjectAction};
+use metatorio_factorio_project::{AppMessage, MechanicListAction, ScopeAction, SolveAction};
 use metatorio_runtime::factorio::labels;
 use metatorio_runtime::*;
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
+};
+#[cfg(test)]
+use {
+    metatorio_core::mechanic::MechanicKind,
+    metatorio_factorio_project::{ApplicationAction, ProjectAction},
 };
 
 /// Captured while the lock is held, then rendered without a lock. If a

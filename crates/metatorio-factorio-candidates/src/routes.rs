@@ -14,7 +14,7 @@ use metatorio_core::{
     process::ItemRoute,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_factorio_project::document::OrbitalTransportCosts;
+use metatorio_factorio_model::OrbitalTransportCosts;
 use metatorio_sparse::{AIndexMap, AIndexSet};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -76,7 +76,7 @@ impl RouteIndex {
         allows: impl Fn(&ProcessKey) -> bool,
     ) -> Result<Self, String> {
         let store = inputs.store;
-        let effective = inputs.settings;
+        let effective = inputs.rules;
         let doc = inputs.frame();
         let mut hosts: AIndexMap<_, _> = sites
             .iter()
@@ -101,7 +101,7 @@ impl RouteIndex {
             store,
             links,
             &qualities,
-            effective.settings.orbital_transport_costs.clone(),
+            effective.costs,
             inputs.lifts(),
             |key, mode, host| {
                 let Some((machines, build_site)) = hosts.get_mut(host) else {
@@ -641,7 +641,7 @@ impl RouteIndex {
 pub fn device_cost(
     installed: f64,
     items_per_second: f64,
-    costs: &metatorio_factorio_project::document::OrbitalTransportCosts,
+    costs: &metatorio_factorio_model::OrbitalTransportCosts,
 ) -> f64 {
     let rate = costs.item_flow_penalty_per_sec;
     if rate > 0. {

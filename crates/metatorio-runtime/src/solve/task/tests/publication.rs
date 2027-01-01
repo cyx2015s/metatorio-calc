@@ -1,16 +1,15 @@
 use super::*;
+use metatorio_factorio_model::ExternalInputId;
 use metatorio_factorio_project::{
-    ExternalInputAction, ExternalInputId, HistoryAction, TimeScale,
+    ExternalInputAction, HistoryAction, TimeScale,
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact, fields},
 };
 use std::{cell::Cell, sync::Mutex};
 #[cfg(any(feature = "highs", feature = "microlp"))]
 use {
     crate::analysis::AnalysisQuery,
-    metatorio_factorio_project::{
-        CleanupAction,
-        budget::{Budget, Indicator},
-    },
+    metatorio_factorio_model::budget::{Budget, Indicator},
+    metatorio_factorio_project::CleanupAction,
 };
 
 // A shared field can be read or compared without ever being cloned.
@@ -156,7 +155,7 @@ fn sealed_frontier_apply_preserves_earlier_budgets_and_avoids_reprojection() {
         let commit = run.prepare_point(0, Some(previous)).unwrap();
         let error = commit(&mut live).unwrap_err();
         assert_eq!(
-            metatorio_factorio_project::Diagnostic::from(error).code,
+            metatorio_factorio_model::Diagnostic::from(error).code,
             "stale-budgets"
         );
         assert_eq!(live.input_version(), original);

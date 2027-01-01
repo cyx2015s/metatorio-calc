@@ -3,8 +3,8 @@ use metatorio_core::resource::Resource;
 use metatorio_core::{
     DualVar, IdWithQuality, Location, ProcessKey, dimensions::Dimensions, mechanic::MechanicRefs,
 };
-use metatorio_factorio_project::RuntimeError;
-use metatorio_factorio_project::budget::{LinearIndicator, Measure, in_display_units};
+use metatorio_factorio_model::RuntimeError;
+use metatorio_factorio_model::budget::{LinearIndicator, Measure, in_display_units};
 use metatorio_solver::CompensatedSum;
 use std::collections::HashMap;
 type PortWeights<'a> = HashMap<(Option<&'a Location>, &'a DualVar, &'a Dimensions), f64>;

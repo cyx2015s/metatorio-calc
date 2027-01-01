@@ -1,8 +1,9 @@
 //! An optional row review editor. Only the display payload uses this
 //! extension's schema. The game owns the rows, links and preference layers.
 use ecs_app::App;
+use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_project::{
-    AppMessage, FactoryId, InspectionAction, SettingKey,
+    AppMessage, InspectionAction, SettingKey,
     settings::{Definition, InspectionRegistry, Setting, SettingField, SettingImpact},
     state::{
         DisplayAnnotation, Entity, RowAnnotation,

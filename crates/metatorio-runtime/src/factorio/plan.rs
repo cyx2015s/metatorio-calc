@@ -9,14 +9,14 @@ use crate::{
     },
 };
 use metatorio_core::PlanColumn;
-use metatorio_factorio_project::RuntimeError;
-use metatorio_factorio_project::plan::PlanEntry;
+use metatorio_factorio_model::RuntimeError;
+use metatorio_factorio_model::plan::PlanEntry;
 use metatorio_games::{Empty, Operation, Proposal, ReportView, Response, Selected, present};
 
 #[derive(serde::Serialize)]
 pub(super) struct Plan {
     report: AutoPlanReport,
-    #[serde(serialize_with = "metatorio_factorio_project::plan::present_rows")]
+    #[serde(serialize_with = "metatorio_factorio_model::plan::present_rows")]
     mechanics: Vec<PlanColumn>,
     preserve: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

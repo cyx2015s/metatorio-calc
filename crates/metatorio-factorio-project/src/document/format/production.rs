@@ -1,15 +1,15 @@
 //! Keep track of legacy shipments only while checking the input contract.
 //! They gain a ProcessKey during migration, but the old writer never used one.
-use crate::document::{MechanicRows, ProductionEntry};
 use metatorio_core::{
     IdWithQuality, LocalActivity, Location, PlanColumn, ProcessMechanic, process,
 };
+use metatorio_factorio_model::{MechanicRows, ProductionEntry};
 use serde::{Deserialize, Deserializer, de};
 
 #[derive(Deserialize)]
 #[serde(default)]
 struct Entry {
-    id: crate::MechanicId,
+    id: metatorio_factorio_model::MechanicId,
     enabled: bool,
     #[serde(deserialize_with = "read_column")]
     mechanic: (PlanColumn, bool),

@@ -4,12 +4,12 @@
 use super::*;
 use metatorio_core::Location;
 use metatorio_core::Resource;
-use metatorio_factorio_project::ExternalInput;
+use metatorio_factorio_model::ExternalInput;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::FlowTarget;
+use metatorio_factorio_model::TargetExpression;
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_factorio_project::FactoryId;
-use metatorio_factorio_project::FlowTarget;
 use metatorio_factorio_project::ScopeAction;
-use metatorio_factorio_project::TargetExpression;
 
 use metatorio_runtime::SolveStatus;
 use serde_json::{Value, json};
@@ -316,8 +316,8 @@ fn small_net_return_is_not_hidden_by_the_gross_catalyst_flow() {
 
 #[test]
 fn signed_expression_and_zero_member_match_in_both_scopes() {
-    use metatorio_factorio_project::document::{TargetExpression, TargetTerm};
-    use metatorio_factorio_project::id::TargetTermId;
+    use metatorio_factorio_model::id::TargetTermId;
+    use metatorio_factorio_model::{TargetExpression, TargetTerm};
     // The upgraded steady-state column consumes 0.25 normal and produces
     // 0.25 rare. Thus (-2 normal + rare) = 3 needs four machines.
     // A zero coefficient leaves the grid closed. Only an explicit free
@@ -742,7 +742,7 @@ fn check_transport(
     source: Option<(Resource, f64)>,
     expected: f64,
 ) {
-    use metatorio_factorio_project::document::TargetTerm;
+    use metatorio_factorio_model::TargetTerm;
     column_generation_session(|| {
         let store = if with_local_recipe {
             sample_store(
@@ -877,8 +877,8 @@ fn signed_weight_capacity_target_prices_unmentioned_cargo() {
 #[test]
 fn preserving_disabled_mechanic_excludes_it_from_pricing() {
     use metatorio_core::{LocalActivity, RecipeMechanic};
-    use metatorio_factorio_project::document::ProductionEntry;
-    use metatorio_factorio_project::id::MechanicId;
+    use metatorio_factorio_model::ProductionEntry;
+    use metatorio_factorio_model::id::MechanicId;
 
     column_generation_session(|| {
         let mut data = sample_data(json!({"type":"void"}), json!({"speed":1}), json!([]));

@@ -4,7 +4,7 @@ use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::{BeaconConfig, BoilerMechanic, GeneratorMechanic, ModuleConfig};
 use metatorio_factorio_catalog::preset::SelectionEdit;
-use metatorio_factorio_project::ProductionEntry;
+use metatorio_factorio_model::ProductionEntry;
 
 fn retained(p: &mut ProjectDocument, row: &LocalActivity, enabled: bool) {
     p.planning.preserve_existing_mechanics = true;

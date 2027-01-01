@@ -9,7 +9,7 @@ use metatorio_core::{
     BeaconConfig, Context, Fuel, IdWithQuality, LocalActivity, Location, ModuleConfig,
     RecipeMechanic,
 };
-use metatorio_factorio_project::{MechanicId, RuntimeError, check_solve_cancelled};
+use metatorio_factorio_model::{MechanicId, RuntimeError, check_solve_cancelled};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
