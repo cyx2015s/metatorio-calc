@@ -37,5 +37,5 @@ module.exports = {
   dspSession: host('METATORIO_DSP_SESSION', 'metatorio-headless', {example:'game_session', features:dsp}),
   kiln: host('METATORIO_KILN', 'metatorio-game-mcp', {example:'kiln', features:'stdio'}),
   editSession: host('METATORIO_EDIT_SESSION', 'metatorio-factorio-host', {example:'edit_session', features:'highs'}),
-  replay: host('METATORIO_DOCUMENT_REPLAY', 'metatorio-native', {example:'document_replay', features:'workspace,highs'}),
+  replay: host('METATORIO_DOCUMENT_REPLAY', 'metatorio-factorio-native', {example:'document_replay', features:'highs'}),
 };

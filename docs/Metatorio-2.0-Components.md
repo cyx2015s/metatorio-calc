@@ -51,7 +51,7 @@
 
 - 物品、设备、地格等由组件选择器生成。入口温度、邻居数、储能与装填使用各自值域的控件。固定流体可以显示继承值，未显式选择时不把它写回工程。设备或目录变化后，仍能看到需要修复的旧选择。
 - 提供者可为每个完整工作点声明一组 `Facet`。键和值定义筛选，标签负责显示。两个提供者用相同参数名、同一标签或不同语言都不会串选。只有完整选择才能提交，不能把设备 ID 与模式 ID 分两次提交。预览按键从当前安装展开，不缓存一份可被误用的设备计算结果。
-- [Web](../metatorio-app/src/lib/mechanics/editor.ts)和[原生](../crates/metatorio-native/src/editor/fields/production.rs)现在都可从空工厂新建。手工编辑、推荐和规划读取相同的设备能力。手工编辑允许保留待修复的字段，求解和自动选机再按各自需要检查物理可用性。展示排序、窗口布局、键盘和搜索交互仍是具体界面的职责。
+- [Web](../metatorio-app/src/lib/mechanics/editor.ts)和[原生](../crates/metatorio-factorio-native/src/editor/fields/production.rs)现在都可从空工厂新建。手工编辑、推荐和规划读取相同的设备能力。手工编辑允许保留待修复的字段，求解和自动选机再按各自需要检查物理可用性。展示排序、窗口布局、键盘和搜索交互仍是具体界面的职责。
 - 界面仍有手工实现的复合控件，包括信标配置、燃料入口和运输方向。若新属性需要独立连续求值、多个行之间的交互或专属画布，不能靠枚举工作点的筛选器解决。下一步应拿一个实际的复杂面板验证编辑接口。
 
 ### 选择和恢复默认值
@@ -199,7 +199,7 @@ cargo run -p metatorio-app --no-default-features --features dsp-tools,highs,taur
 - [设备选择](../crates/metatorio-runtime/src/prototype/equipment.rs)使用通配导入。只搜索 `MechanicKind::` 会漏掉这种分派。原生设备的编辑条件仍需在这里声明。
 - [设备计数](../crates/metatorio-factorio-output/src/rows.rs)读取活动实际绑定的设备。两件正在变质的库存可以占用物料流，但[分区](../crates/metatorio-factorio-network/src/lib.rs)不会把它们算成两台设备。连续解给出的设备当量仍需与实际建造数量区分。
 
-**旧文档类型的去向。** `FactoryDocument` 与 `UniverseDocument` 是[文件数据别名](../crates/metatorio-runtime/src/document.rs)。[兼容读取](../crates/metatorio-runtime/src/solve/files/tagged.rs)和[把输入行装入 World](../crates/metatorio-runtime/src/state/world/rows.rs)仍使用它们。[原生演示](../crates/metatorio-native/src/scenario.rs)也会构造这种输入。`located.rs`、`edit_bench.rs` 和 `limits/physical` 则由上级模块限制在测试中。仅删除这两个别名既不会减少求解时的工作，也不能消除两份 `table_data` 中相同的字段映射。下一次增加作用域字段时应先让该映射只写一份。
+**旧文档类型的去向。** `FactoryDocument` 与 `UniverseDocument` 是[文件数据别名](../crates/metatorio-runtime/src/document.rs)。[兼容读取](../crates/metatorio-runtime/src/solve/files/tagged.rs)和[把输入行装入 World](../crates/metatorio-runtime/src/state/world/rows.rs)仍使用它们。[原生演示](../crates/metatorio-factorio-native/src/scenario.rs)也会构造这种输入。`located.rs`、`edit_bench.rs` 和 `limits/physical` 则由上级模块限制在测试中。仅删除这两个别名既不会减少求解时的工作，也不能消除两份 `table_data` 中相同的字段映射。下一次增加作用域字段时应先让该映射只写一份。
 
 ### 6.5 哪些能力真正可以拆开
 

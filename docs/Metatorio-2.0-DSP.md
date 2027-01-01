@@ -38,7 +38,7 @@ python -B scripts/verify-dsp.py --headless $exe --stdio --all-targets --all-devi
 pnpm.cmd --dir metatorio-app games:build
 cargo run -p metatorio-dsp-desktop --features custom-protocol
 # 用原生渲染的工作台
-cargo run -p metatorio-native --bin metatorio-workbench --no-default-features --features desktop,dsp-logistics,dsp-tools,highs
+cargo run -p metatorio-native --no-default-features --features desktop,dsp-logistics,dsp-tools,highs
 ```
 
 要核对原有手工产线，选择 `dsp`、安装目录和[铁块订单](../crates/metatorio-dsp/examples/iron.json)。在原订单上直接求解，普通矿机六个矿脉，三台电弧熔炉，产铁锭 3/s，合计 4 台、工作功率 1500 kW。开启自动规划后默认允许高级设备，等效负荷为 1.5 台。预览中的“采纳”提交那次结果里的实际选择，走普通文档编辑、撤销和重做。采纳本身不重新择优。实时工作表在提交后另算一份当前结果。保存的订单包含选择、需求、规则和已配置产线的物理回放，重开时仍需配套数据。同样可试[分馏](../crates/metatorio-dsp-logistics/examples/deuterium.json)和[轨道采集器](../crates/metatorio-dsp-logistics/examples/collector.json)。

@@ -12,7 +12,7 @@ pub use local::{
 };
 use metatorio_games::{Document, Games, ReplacementCheck, SavedDocument, Session, Source};
 use metatorio_tasks::Tasks;
-pub use sessions::{Editor, TabStamp, WorkspaceExit, WorkspaceTabs};
+pub use sessions::{Editor, TabId, TabStamp, WorkspaceExit, WorkspaceTabs};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, MutexGuard},
@@ -241,7 +241,7 @@ pub struct Companion {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct GameDocumentTicket {
     /// Stable for this open tab. A session is specific to a revision.

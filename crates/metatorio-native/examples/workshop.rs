@@ -1,8 +1,8 @@
 //! cargo run -p metatorio-native --no-default-features --features desktop,workshop --example workshop
 //! Replace workshop with workshop-highs to add on-demand dispatch and export.
 use ecs_app::App;
+use metatorio_game_native::desktop;
 use metatorio_games::Games;
-use metatorio_native::desktop;
 
 fn installation() -> Result<Games, String> {
     let app = App::new().add(metatorio_foundry::install);
@@ -12,13 +12,17 @@ fn installation() -> Result<Games, String> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    desktop::run_games("Metatorio · 黄铜混料", installation()?)
+    desktop::run(
+        "Metatorio · 黄铜混料",
+        std::sync::Arc::new(metatorio_workspace::DocumentHost::new(installation()?)),
+        |_, _| Ok(vec![]),
+    )
 }
 
 #[test]
 fn document_window_and_native_orders_share_one_installation() {
+    use metatorio_game_native::Window;
     use metatorio_games::Source;
-    use metatorio_native::games::Window;
 
     let games = installation().unwrap();
     let registered = games.descriptors();
@@ -27,9 +31,13 @@ fn document_window_and_native_orders_share_one_installation() {
     assert_eq!(game.id, "foundry");
     let runtime = desktop::workers().unwrap();
     let ctx = egui::Context::default();
-    let mut window = Window::new(&ctx, games.clone(), runtime.handle().clone(), |_| {
-        panic!("rendering a frame must not open a dialog")
-    })
+    let mut window = Window::new(
+        &ctx,
+        std::sync::Arc::new(metatorio_workspace::DocumentHost::new(games.clone())),
+        runtime.handle().clone(),
+        |_| panic!("rendering a frame must not open a dialog"),
+        [],
+    )
     .unwrap();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(

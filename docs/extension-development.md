@@ -178,4 +178,4 @@ cargo test --locked -p metatorio-extensions --features lua
 | 数值 | 近零系数、大数抵消、单位换算、非有限数及重复贡献。不同支撑集按可行性和目标值复核 |
 | 宿主 | 重复安装、缺依赖、缺 GUI、未同意近似、撤销后重做、切换输入后旧结果晚到 |
 
-可运行 [Foundry 独立对照](../crates/metatorio-foundry/README.md)、[求解器独立小模型检查](../crates/metatorio-solver/tests/activity_oracle.rs)、[装配测试](../crates/metatorio-factorio-host/tests/extensions.rs)、[原生试算台测试](../crates/metatorio-native/src/process/tests.rs) 和 [Svelte 实际命令行回归](../metatorio-app/tests/activity-catalog-browser.cjs)。
+可运行 [Foundry 独立对照](../crates/metatorio-foundry/README.md)、[求解器独立小模型检查](../crates/metatorio-solver/tests/activity_oracle.rs)、[装配测试](../crates/metatorio-factorio-host/tests/extensions.rs)、[原生试算台测试](../crates/metatorio-activity-native/src/process/tests.rs) 和 [Svelte 实际命令行回归](../metatorio-app/tests/activity-catalog-browser.cjs)。

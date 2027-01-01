@@ -10,7 +10,7 @@ cargo build --locked --release -p metatorio-native --features desktop
 & .\target\release\metatorio-native.exe
 ```
 
-从仓库根目录启动，或运行仓库 `target/debug`、`target/release` 中的程序，默认用 `assets/data-raw-dump.json` 打开「冶炼与电路」和「Nauvis → Fulgora」。仓外启动且未指定原型时，选择本机的 Factorio 原型 JSON，取消即退出。选定后可在空工作区点「导入工程副本」。如果已传入 `--project` 或 `--rows`，则直接打开指定工程或基准场景。
+不带参数时先打开游戏选择页。可以在同一个窗口依次打开 Factorio、戴森球计划和黄铜混料，使用「＋ 打开」回到选择页。只打开戴森球计划时无需提供 Factorio 数据。若要直接看冶炼与星际运输示例，可在仓库根目录运行 `.\target\release\metatorio-native.exe --dump .\assets\data-raw-dump.json`。
 
 关窗后可换下面一种启动方式。使用自己的工程时请传入该工程使用的原型数据，示例路径按实际情况替换。`--context-id` 可选，使用内容 ID 时会检查是否匹配。旧工程有自定义别名，只有明确知道来源相同时才应手填别名。
 
@@ -23,10 +23,10 @@ $env:METATORIO_LUA_ADAPTERS = (Resolve-Path .\example\extensions\twin-mill\adapt
 
 - **生产工程** 左边选普通或宇宙工厂，中间搜索与启停，右边检查单位负荷的输入输出、可用温度和插件或净流。可展开查看目标、核查设备、撤销、重做并请求后台重算。列表用稳定行 ID 维持选择。草稿过期会要求核对。按 Enter 的同一帧发生冲突也不允许旧值写入。
 - **换机与改配方** 在已选行上搜索新配方、矿物或设备。预览会说明将移除多少插件、哪些字段会清空、保留项中有哪些冲突。确认后按原凭据提交。换成不同地点、行被删除后又撤销或目录重新安装时，应重新核对。普通和宇宙工厂的试算与正式桌面、MCP 调用同一个 Rust 入口，不执行整厂求解。
-- **更换物品和流体** 在本地生产行使用「更换物品」或「更换流体」。种植行会保留当前种子的品质，切换种子无需重新指定。锅炉和流体发电机按入口过滤，固体燃料发电机没有工作流体。目录中没有当前选项时仍可放弃草稿或选择其他值。见[真实 egui 帧回归](../crates/metatorio-native/tests/workbench/production.rs)。
+- **更换物品和流体** 在本地生产行使用「更换物品」或「更换流体」。种植行会保留当前种子的品质，切换种子无需重新指定。锅炉和流体发电机按入口过滤，固体燃料发电机没有工作流体。目录中没有当前选项时仍可放弃草稿或选择其他值。见[真实 egui 帧回归](../crates/metatorio-factorio-native/tests/workbench/production.rs)。
 - **工厂设置** 进入「当前工厂」或「项目默认」。试着把品质上限复制到本地，保持里程碑跟随项目，再切到另一工厂核对。可单项或全部恢复跟随。详见[设置作用域](settings-scopes.md)。
 - **扩展试算台** 在生产工程内可用，也可用 `--processes` 独立运行，不加载 Factorio 数据。启动示例为黄铜。展开假设并接受近似后求解，成本应为 625。选择「载入模型」可换游戏，读取[双电网矿磨](lua-adapters.md)。分别试[朝向与镜像](../crates/metatorio-foundry/fixtures/brass-oriented.json)、[恢复工程包](activity-projects.md)和[联合试算](factory-exchange.md)。联合试算须从已打开普通工厂的会话进入。
-- **文件** 导入生产工程只处理副本，不接管原路径。另存后自动保存到新路径。生产模型试算有自己的原生文档、历史与另存操作，使用独立的 `.mactivity`。冻结目录复算不会把原包的可编辑输入改写为目录。关闭程序会检查未保存记录和进行中的写入。首轮使用仍建议保留备份。
+- **文件** 「打开工程」接管可安全覆写的单项目文件，「导入工程副本」保留原件。受保护的旧文件需另存。原生文档和 Factorio 工程共用同一条标签栏、保存状态、关闭确认和退出检查。工厂订单与外供可以点选数值再应用。产线试算台的 `.mactivity` 输入单独保存。
 
 这版用于验证大型编辑、状态一致性和加载器。正式桌面的完整机制编辑、网络图、文件关联和全套分析尚未迁移。原生窗口没有承诺与现有 Tauri 应用相同的安装体验。
 
@@ -59,9 +59,9 @@ Windows，Intel Core Ultra 7 155H，Intel Arc Graphics，Vulkan，Rust 1.103.0-n
 | 撤销 | 4.30 / 5.83 | 9.95 / 15.24 | 6.2 / 7.4 | 5.5 / 6.9 |
 | 重做 | 4.15 / 6.71 | 9.54 / 12.98 | 5.2 / 8.0 | 5.6 / 6.7 |
 
-- [无窗口 CPU 测试](../crates/metatorio-native/examples/editor_benchmark.rs)分开记命令、快照和 egui 构帧。32 行、万行第一次生成绘制数据分别约 16.6、18.2 ms，均只显示首屏 15 行。它不驱动系统事件循环，也不提交 GPU。
-- [渲染与后台计算](../crates/metatorio-native/tests/offscreen/measure.rs)从发命令开始，等待修订，同时要求可见区域小于 24 行和过滤结果正确。1280×800 真实 wgpu 离屏纹理，等待队列完成和 CPU 可读。第二个时间从同一开始时刻累计，包含后台求解、单位预览与显示结果，不能与首帧相加。SE 工程副本 2,372 行，加载工程和原型约 421 ms，首帧 13.8 ms，带结果 54.8 ms，成本 1,340,023.545919775。无窗口合成器、显示器与键鼠延迟。
-- [浏览器回放](../metatorio-app/tests/document-sync-browser.cjs)使用 [Rust 生成的输入及回执](../crates/metatorio-native/examples/document_replay.rs)，在 Chromium 生产构建里模拟 IPC，包括 JSON 编解码、状态更新、Svelte tick 和读取布局，未计真实 WebView、Rust 求解或最终像素。将两个界面用时相除没有端到端意义。万行列表关闭合并时，差量回传下温度 23.7 / 27.6 ms，插件 46.3 / 50.4 ms，撤销 48.9 / 54.3 ms，后两项超过预设的 P95。搜索仍有百毫秒量级样本。
+- [无窗口 CPU 测试](../crates/metatorio-factorio-native/examples/editor_benchmark.rs)分开记命令、快照和 egui 构帧。32 行、万行第一次生成绘制数据分别约 16.6、18.2 ms，均只显示首屏 15 行。它不驱动系统事件循环，也不提交 GPU。
+- [渲染与后台计算](../crates/metatorio-factorio-native/tests/offscreen/measure.rs)从发命令开始，等待修订，同时要求可见区域小于 24 行和过滤结果正确。1280×800 真实 wgpu 离屏纹理，等待队列完成和 CPU 可读。第二个时间从同一开始时刻累计，包含后台求解、单位预览与显示结果，不能与首帧相加。SE 工程副本 2,372 行，加载工程和原型约 421 ms，首帧 13.8 ms，带结果 54.8 ms，成本 1,340,023.545919775。无窗口合成器、显示器与键鼠延迟。
+- [浏览器回放](../metatorio-app/tests/document-sync-browser.cjs)使用 [Rust 生成的输入及回执](../crates/metatorio-factorio-native/examples/document_replay.rs)，在 Chromium 生产构建里模拟 IPC，包括 JSON 编解码、状态更新、Svelte tick 和读取布局，未计真实 WebView、Rust 求解或最终像素。将两个界面用时相除没有端到端意义。万行列表关闭合并时，差量回传下温度 23.7 / 27.6 ms，插件 46.3 / 50.4 ms，撤销 48.9 / 54.3 ms，后两项超过预设的 P95。搜索仍有百毫秒量级样本。
 - 原生与 Web 的普通工厂都保留正确性断言。真实输入法、文件对话框、窗口缩放、平台无障碍与多显示器行为没有实测。曾有一次离屏测试生成八张完整图后进程以访问异常结束。同一二进制后续 12 次不写图及 4 次写图均正常退出，本次重编后的两类测试也正常。尚不能确定原因，不能宣布已解决。
 
 第二次独立测量使用更新后的代码，三项 GPU 测试均通过。万行首帧 P95 为 8.58–12.47 ms，带解 69.97–75.28 ms。SE 工程与游戏载入 390 ms，首帧 10.24 ms，带解 43.22 ms。供对比的逐项记录见[实施报告](Metatorio-2.0-Implementation.md)。早期访问异常的根因仍未知。
@@ -84,20 +84,25 @@ pnpm test:desktop
 在根目录执行。显卡测量需要可用的 Vulkan 或其他 wgpu 后端，真实工程测试需另备匹配的数据。截图输出目录需事先存在。
 
 ```powershell
-cargo test --locked --release -p metatorio-native --features desktop --tests
-cargo run --locked --release -p metatorio-native --features desktop --example editor_benchmark
+cargo test --locked --release -p metatorio-native -p metatorio-game-native -p metatorio-factorio-native -p metatorio-activity-native --features desktop --lib --tests
+# 可选。使用本机安装的戴森球计划和仓库的 Factorio dump 驱动同一个窗口
+$env:METATORIO_DSP_ROOT = 'D:\Steam\steamapps\common\Dyson Sphere Program'
+cargo test --locked --release -p metatorio-native --features desktop --test workspace -- --ignored
+# 不链接 Factorio 的独立发行版
+cargo build --locked --release -p metatorio-native --no-default-features --features desktop,dsp-tools,dsp-logistics,highs
+cargo run --locked --release -p metatorio-factorio-native --features desktop --example editor_benchmark
 $env:METATORIO_CAPTURE_DIR = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))).FullName
-cargo test --locked --release -p metatorio-native --features desktop --test offscreen -- render_project_delivery_and_extension --ignored --nocapture
-cargo test --locked --release -p metatorio-native --features desktop --test offscreen -- editing_while_solving_and_filtering --ignored --nocapture
+cargo test --locked --release -p metatorio-factorio-native --features desktop --test offscreen -- render_project_delivery_and_extension --ignored --nocapture
+cargo test --locked --release -p metatorio-factorio-native --features desktop --test offscreen -- editing_while_solving_and_filtering --ignored --nocapture
 $env:METATORIO_NATIVE_PROJECT = (Resolve-Path .\current-factory.metatorio).Path
 $env:METATORIO_NATIVE_DUMP = (Resolve-Path .\data-raw-dump.json).Path
-cargo test --locked --release -p metatorio-native --features desktop --test offscreen -- render_saved_factory --ignored --nocapture
+cargo test --locked --release -p metatorio-factorio-native --features desktop --test offscreen -- render_saved_factory --ignored --nocapture
 ```
 
 浏览器需要安装前端依赖和有 Chromium 的 Playwright。`PLAYWRIGHT_MODULE` 也可指向已有驱动的模块目录。命令使用独立文件夹保存回执，避免 Windows PowerShell 重编码模型原文。
 
 ```powershell
-cargo build --locked --release -p metatorio-native --features desktop --example document_replay
+cargo build --locked --release -p metatorio-factorio-native --features desktop --example document_replay
 $env:SYNC_HOST_DIR = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))).FullName
 foreach ($n in 32,10000) {
     Start-Process -FilePath (Resolve-Path .\target\release\examples\document_replay.exe).Path -WindowStyle Hidden -Wait -ArgumentList "$n" -RedirectStandardOutput "$env:SYNC_HOST_DIR\rows-$n.json"

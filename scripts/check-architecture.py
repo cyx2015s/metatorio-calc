@@ -18,10 +18,11 @@ def packages(names):
     return {"metatorio-" + name for name in names.split()}
 
 
-GUI = packages("app native game-tauri factorio-tauri dsp-desktop") | {
+NATIVE = packages("native game-native activity-native factorio-native")
+GUI = NATIVE | packages("app game-tauri factorio-tauri dsp-desktop") | {
     "tauri", "egui", "eframe", "webkit2gtk", "gtk", "webview2-com",
 }
-EDITORS = packages("factorio-host factorio-tauri")
+EDITORS = packages("factorio-host factorio-tauri factorio-native")
 MCP = packages("game-mcp") | {"rmcp"}
 STDIO = packages("game-mcp/stdio") | {"rmcp/transport-io"}
 SERVER = packages("game-mcp/http") | {"axum", "rmcp/transport-streamable-http-server"}
@@ -46,7 +47,7 @@ STANDALONE = PRODUCT | FACTORIO | packages("bundle")
 SCRIPTS = packages("lua factorio-lua") | {"mlua", "mlua-sys", "metatorio-extensions/lua"}
 # Webview transports may themselves use HTTP. The independent adapter and
 # window must not install the product services or its update lifecycle.
-PRODUCT_SERVICES = PRODUCT | packages("native") | {
+PRODUCT_SERVICES = PRODUCT | NATIVE | {
     "tauri-plugin-updater", "tauri-plugin-opener", "tauri-plugin-single-instance",
     "tauri-plugin-process",
 }
@@ -177,7 +178,18 @@ CHECKS = [
     ("factorio-host", "mcp", HOST_EXTRAS | BACKENDS, DOCUMENTS | MCP),
     ("factorio-tauri", "*", MCP | DEFAULTS | BACKENDS | SCRIPTS,
      DOCUMENTS | packages("factorio-host/specta game-tauri/activities")),
-    ("native", "workspace,microlp", MCP | SERVER | OTHER_BACKENDS, DOCUMENTS | packages("factorio-host")),
+    # Test the reusable views on their own as well as in the product. A
+    # worksheet needs the documents SDK, but neither a game nor an LP backend.
+    ("game-native", "*", STANDALONE | SCRIPTS | MATH | ADAPTERS | packages("activity-native app native game-tauri"),
+     DOCUMENTS | {"eframe"}),
+    ("activity-native", "desktop,highs", STANDALONE | SCRIPTS | FOUNDRY | DSP |
+     packages("game-native native games workspace"), packages("activity-io solver") | {"highs"}),
+    ("factorio-native", "desktop,microlp", DEFAULTS | MCP | SERVER | SCRIPTS | OTHER_BACKENDS |
+     packages("native app"), DOCUMENTS | packages("game-native activity-native factorio-host")),
+    ("native", "desktop,activities,highs", MCP | FACTORIO | DSP | FOUNDRY | SCRIPTS,
+     DOCUMENTS | packages("activity-native game-native")),
+    ("native", "desktop,workspace,microlp", MCP | SERVER | OTHER_BACKENDS,
+     DOCUMENTS | packages("factorio-host factorio-native game-native activity-native")),
     ("native", "", STANDALONE | MATH | ADAPTERS),
     ("native", "desktop,workshop", STANDALONE | OTHER_BACKENDS | SCRIPTS),
     ("native", "desktop,workshop-highs", STANDALONE | SCRIPTS),
@@ -226,6 +238,9 @@ ADAPTER = SDK | packages("activity-io")
 EXECUTABLE = ADAPTER | packages("game-mcp bundle factorio-host")
 LOCAL_DEPS = {
     "workspace": SDK,
+    "game-native": SDK,
+    "activity-native": packages("activity-io tasks solver"),
+    "native": SDK | packages("game-native activity-native factorio-native bundle foundry"),
     "game-tauri": ADAPTER,
     "game-mcp": ADAPTER,
     "headless": EXECUTABLE,

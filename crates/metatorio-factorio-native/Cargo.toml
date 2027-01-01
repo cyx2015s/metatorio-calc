@@ -1,0 +1,36 @@
+[package]
+name = "metatorio-factorio-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Factorio project and rules views for the native Metatorio workspace"
+
+[features]
+default = ["highs"]
+desktop = ["metatorio-activity-native/desktop", "dep:rfd", "dep:clap"]
+highs = ["metatorio-factorio-host/highs", "metatorio-activity-native/highs"]
+microlp = ["metatorio-factorio-host/microlp", "metatorio-activity-native/microlp"]
+
+[dependencies]
+metatorio-game-native.workspace = true
+metatorio-activity-native.workspace = true
+metatorio-factorio-host = { path = "../metatorio-factorio-host", default-features = false }
+metatorio-extensions.workspace = true
+metatorio-games.workspace = true
+metatorio-workspace.workspace = true
+metatorio-core = { path = "../metatorio-core" }
+metatorio-data = { path = "../metatorio-data" }
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
+egui.workspace = true
+rfd = { workspace = true, optional = true }
+clap = { version = "4", features = ["derive"], optional = true }
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tempfile = "3"
+
+[dev-dependencies]
+metatorio-bundle = { workspace = true, features = ["product"] }
+ecs-app.workspace = true
+eframe.workspace = true
+png = "0.18"
+serde = { version = "1", features = ["derive"] }

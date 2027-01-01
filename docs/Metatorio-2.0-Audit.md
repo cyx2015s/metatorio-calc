@@ -104,7 +104,7 @@
 | 接收器关闭，求解不计插件效果与塔占地，采购却照买 | [同一组开关](../crates/metatorio-core/src/modules.rs)供校验、展开、规划、预览和前沿分析使用。只有存在停用配置才附加信息，清单复用现有批量预览。原配置保留可编辑。每工序正负荷都向上取整，`1.0000005` 台不再少买一台。按地点、品质和实际机内、塔内装配分别对账。缺失预览单独提示 |
 | 两种插件、两个品质共用译名，分析显示一种插件装了 4 枚 | [安装量](../metatorio-app/src/lib/mechanics/inventory.ts)按原型及品质合并。编辑器、备料与分析使用同一分组，冲突时追加原始标识。核对机内数量 2、1、1 和塔内数量 1、2 |
 | 将铁板的译名人为设为 `steam`，或注册仅分隔符有别的物品，原来的检索结果首项可能劫持订单 | [MCP](mcp-design.md)先认原始 ID，别名必须唯一。省略类型仍有歧义时拒绝，用品质或温度指明种类。塔、插件、外供等类型化字段只接受原生 ID。排除列表未命中时普通物品不能冒充插件，仍可清理旧引用。[反例](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/identities.rs)验证拒绝无副作用、实际订单和独立重算 |
-| 组合命令安装红、绿、蓝，只启用蓝和红，两种工作台仍让用户选绿 | [原生](../crates/metatorio-native/src/games.rs)和 [Svelte](../metatorio-app/src/lib/documents/GameDocument.svelte)区分已安装清单和可用贡献。原生测试点选蓝色并验收独立命令实际返回。普通的非组合服务保留显式选择 |
+| 组合命令安装红、绿、蓝，只启用蓝和红，两种工作台仍让用户选绿 | [原生](../crates/metatorio-game-native/src/lib.rs)和 [Svelte](../metatorio-app/src/lib/documents/GameDocument.svelte)区分已安装清单和可用贡献。原生测试点选蓝色并验收独立命令实际返回。普通的非组合服务保留显式选择 |
 
 ### 第三方设备能否从编辑走到交付
 
@@ -187,7 +187,7 @@ node metatorio-app/tests/target-edit-browser.cjs
 
 ### 用户可以做什么
 
-- [Svelte](../metatorio-app/src/lib/documents/GameDocument.svelte) 和[原生面板](../crates/metatorio-native/src/games/worksheet.rs)从同一份工作表读取行、可选值、默认求解方式和授权。改变现有目标行与另加一行是两个操作。每次编辑先通过原生文档事务，后算当前版本。求解失败保留订单、历史和后续修正能力。丢弃或撤销后，旧的解与待采纳动作都不能转移到新版本。
+- [Svelte](../metatorio-app/src/lib/documents/GameDocument.svelte) 和[原生面板](../crates/metatorio-game-native/src/worksheet.rs)从同一份工作表读取行、可选值、默认求解方式和授权。改变现有目标行与另加一行是两个操作。每次编辑先通过原生文档事务，后算当前版本。求解失败保留订单、历史和后续修正能力。丢弃或撤销后，旧的解与待采纳动作都不能转移到新版本。
 - [独立能源插件](../crates/metatorio-dsp-logistics/src/energy.rs)附加充放电设置，只能修改本机制的参数。轨道采集器测试核对的是制造时的电池用量。0.005 台/s 对应 0.1 只满电蓄电器/s，等于 54 MW 外网充电。供电 53,999 kW 无解，54,000 kW 恰好用满。在巨行星上靠采集物自供能的运行阶段没有加入这笔费用。
 - [Foundry 的独立实现](../crates/metatorio-foundry/src/game/worksheet.rs)验证另一套规则。先允许平均燃料等近似，再改订单、机器、应力和供应单价。限制单一设备或移去采购都可能无解，修正后每秒 40 件的例子恢复到成本 280，保存重开后保持。未经同意不会自动调用近似求解。
 - 当前版本不支持的操作由游戏提供者声明原因。普通活动文件和带作者编辑器的 Lua 文件可以在同一安装中分别表现为仅下载与可编辑。普通工厂的网络分区实现不会在宇宙工厂上假装可用。默认实现受阻时既不自动换算法，也不提供失效的采纳按钮。

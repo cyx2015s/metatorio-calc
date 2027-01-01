@@ -122,7 +122,34 @@ pub struct WorkspaceTabs {
     pub tabs: Vec<GameDocumentTicket>,
 }
 
+/// Stable within an open workspace. The session token changes on edit,
+/// and IDs from different mounted editors are allowed to coincide.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TabId {
+    pub game: String,
+    pub id: String,
+}
+
+impl TabId {
+    pub fn matches(&self, tab: &GameDocumentTicket) -> bool {
+        self.id == tab.id && self.game == tab.game
+    }
+}
+
+impl From<&GameDocumentTicket> for TabId {
+    fn from(tab: &GameDocumentTicket) -> Self {
+        Self {
+            game: tab.game.clone(),
+            id: tab.id.clone(),
+        }
+    }
+}
+
 impl WorkspaceTabs {
+    pub fn get(&self, key: &TabId) -> Option<&GameDocumentTicket> {
+        self.tabs.iter().find(|tab| key.matches(tab))
+    }
+
     pub fn stamps(&self) -> Vec<TabStamp> {
         self.tabs.iter().map(TabStamp::from).collect()
     }

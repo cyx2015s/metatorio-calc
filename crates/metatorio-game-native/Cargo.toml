@@ -1,0 +1,25 @@
+[package]
+name = "metatorio-game-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Native document window and worksheet editor for an installed Metatorio workspace"
+
+[features]
+default = []
+desktop = ["dep:eframe", "dep:rfd"]
+
+[dependencies]
+metatorio-games.workspace = true
+metatorio-workspace.workspace = true
+egui.workspace = true
+eframe = { workspace = true, optional = true }
+rfd = { workspace = true, optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+png = "0.18"
+serde_json.workspace = true
+
+[dev-dependencies]
+ecs-app.workspace = true
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"

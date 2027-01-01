@@ -4,7 +4,7 @@
 //   SYNC_MODE=production SYNC_FIXTURES=small.json,large.json SYNC_OUT=result.json node tests/document-sync-browser.cjs
 //   SYNC_MODE=production SYNC_FIXTURES=small.json,large.json SYNC_SEARCH=only node tests/document-sync-browser.cjs
 // Generate the UTF-8 fixtures from the workspace root for N = 32 and 10000:
-//   cargo run --release --locked -p metatorio-native --example document_replay -- N > fixture.json
+//   cargo run --release --locked -p metatorio-factorio-native --example document_replay -- N > fixture.json
 // Set PLAYWRIGHT_MODULE if playwright is installed outside the app.
 // A fixture is {document, revision, history, edits: DocumentSync[], tasks: string[]}.
 // Use matching Rust replies in order, never synthesize edits for those runs.

@@ -1,298 +1,54 @@
+//! The binary selects providers. File ownership and window behavior live in the workspace.
 use clap::Parser;
-use metatorio_activity_native::ProcessPanel;
-use metatorio_factorio_host::app::FactorioEditor;
-use metatorio_native::{
-    configure,
-    desktop::{self, CloseGuard},
-    games::Window,
-    profiles::ProfilePanel,
-    scenario,
-    session::Session,
-};
-use metatorio_runtime::Runtime;
-use std::{
-    error::Error,
-    path::{Path, PathBuf},
-};
+use metatorio_game_native::desktop;
+use std::error::Error;
 
 #[derive(Parser)]
-#[command(about = "Metatorio 原生编辑器。命令行工程以副本导入，窗口内可选择打开并自动保存。")]
+#[command(about = "Metatorio 原生编辑器")]
 struct Options {
-    /// Open a detached copy instead of the example
+    #[cfg(feature = "workspace")]
+    #[command(flatten)]
+    projects: metatorio_factorio_native::desktop::Startup,
+    /// 独立打开产线试算台
+    #[cfg(feature = "activities")]
     #[arg(long)]
-    project: Option<PathBuf>,
-    /// Factorio data-raw-dump.json (repository fixture or file picker if omitted)
-    #[arg(long)]
-    dump: Option<PathBuf>,
-    /// Review a force capture or replayable rules against the original --dump
-    #[arg(long, requires = "dump", conflicts_with_all = ["context_id", "project", "processes", "rows"])]
-    capture: Option<PathBuf>,
-    /// Check the dump's content ID, or use an explicit legacy alias
-    #[arg(long, requires = "dump")]
-    context_id: Option<String>,
-    /// Run the independent workbench without loading any Factorio data
-    #[arg(long, conflicts_with_all = ["project", "dump", "rows"])]
+    #[cfg_attr(feature = "workspace", arg(conflicts_with = "factorio"))]
     processes: bool,
-    /// Start at the document chooser without loading Factorio data or a demo
-    #[arg(long, conflicts_with_all = ["project", "dump", "rows", "processes", "capture", "context_id"])]
-    games: bool,
-    /// Use the repeated-furnace benchmark instead of the short demo
-    #[arg(long, conflicts_with = "project")]
-    rows: Option<usize>,
-}
-
-enum Tool {
-    Processes(Box<ProcessPanel>),
-    Profiles(Box<ProfilePanel>),
-}
-
-struct ToolWindow {
-    tool: Tool,
-    close: CloseGuard,
-}
-
-impl eframe::App for ToolWindow {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        let (unsaved, pending) = match &mut self.tool {
-            Tool::Profiles(panel) => {
-                egui::CentralPanel::default().show(ctx, |ui| panel.show(ui, choose_profile_path));
-                (panel.unsaved(), panel.pending())
-            }
-            Tool::Processes(panel) => {
-                egui::CentralPanel::default().show(ctx, |ui| panel.show(ui));
-                (panel.unsaved(), panel.writing())
-            }
-        };
-        self.close.check(ctx, unsaved, pending);
-    }
-}
-
-// Invoked on the profile worker, never in an egui frame.
-fn choose_profile_path() -> Result<Option<PathBuf>, String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(rt.block_on(async {
-        rfd::AsyncFileDialog::new()
-            .set_title("另存规则副本 · 请选择新文件名")
-            .add_filter("Factorio 原型数据", &["json"])
-            .set_file_name("profile-dump.json")
-            .save_file()
-            .await
-            .map(|file| file.path().to_owned())
-    }))
-}
-
-// Only use a local checkout. A packaged binary must never consult its builder's paths.
-fn repository_dump(cwd: Option<&Path>, exe: Option<&Path>) -> Option<PathBuf> {
-    let fixture = |root: &Path| {
-        let path = root.join("assets/data-raw-dump.json");
-        (root.join("crates/metatorio-native/Cargo.toml").is_file() && path.is_file())
-            .then_some(path)
-    };
-    cwd.and_then(fixture).or_else(|| {
-        let profile = exe?.parent()?;
-        let target = profile.parent()?;
-        if !matches!(profile.file_name()?.to_str()?, "debug" | "release")
-            || target.file_name()? != "target"
-        {
-            return None;
-        }
-        fixture(target.parent()?)
-    })
-}
-
-fn load_project(
-    options: Options,
-    sample: impl FnOnce() -> Option<PathBuf>,
-    pick: impl FnOnce() -> Option<PathBuf>,
-) -> Result<Option<FactorioEditor>, Box<dyn Error>> {
-    if options.rows.is_some_and(|n| n < 3) {
-        return Err("--rows 至少为 3".into());
-    }
-    let dump = options.dump.or_else(sample);
-    // A manually chosen catalog may not support the demo recipes. Allow the
-    // user to import their own project in the existing empty editor instead.
-    let demo = options.project.is_none() && (dump.is_some() || options.rows.is_some());
-    let Some(dump) = dump.or_else(pick) else {
-        return Ok(None);
-    };
-    if options
-        .context_id
-        .as_ref()
-        .is_some_and(|id| id.trim().is_empty())
-    {
-        return Err("上下文 ID 不能为空".into());
-    }
-    let runtime = if demo {
-        Runtime::from_document(options.rows.map_or_else(scenario::demo, scenario::document))?
-    } else {
-        Runtime::new()
-    };
-    Ok(Some(
-        FactorioEditor::configured(metatorio_bundle::BUNDLED)?
-            .with_workspace(runtime)?
-            .with_local_dump(
-                &dump,
-                options.context_id.as_deref(),
-                options.project.as_deref(),
-            )?,
-    ))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    const TITLE: &str = "Metatorio · 原生实验编辑器";
+    const TITLE: &str = "Metatorio · 原生编辑器";
     let options = Options::parse();
-    let profile = options.dump.clone().zip(options.capture.clone());
-    let projects = if options.games {
-        Some(FactorioEditor::configured(metatorio_bundle::BUNDLED)?)
-    } else if options.processes || profile.is_some() {
-        None
-    } else {
-        let Some(state) = load_project(
-            options,
-            || {
-                repository_dump(
-                    std::env::current_dir().ok().as_deref(),
-                    std::env::current_exe().ok().as_deref(),
-                )
-            },
-            || {
-                rfd::FileDialog::new()
-                    .set_title("选择 Factorio 原型数据 data-raw-dump.json · 取消退出")
-                    .add_filter("JSON", &["json"])
-                    .pick_file()
-            },
-        )?
-        else {
-            return Ok(());
-        };
-        Some(state)
-    };
-    let workers = projects.is_some().then(desktop::workers).transpose()?;
-    let project_host = projects.zip(workers.as_ref().map(|w| w.handle().clone()));
-    eframe::run_native(
-        TITLE,
-        desktop::options(),
-        Box::new(move |cc| {
-            configure(&cc.egui_ctx);
-            if let Some((state, handle)) = project_host {
-                let session = Session::from_state(state, &cc.egui_ctx, handle)?;
-                let mut window = Window::with_projects(&cc.egui_ctx, session, desktop::game_path)?;
-                window.solve_initial_project();
-                return Ok(Box::new(window));
-            }
-            let tool = match profile {
-                Some((dump, capture)) => {
-                    Tool::Profiles(Box::new(ProfilePanel::open(dump, capture)))
-                }
-                None => Tool::Processes(Box::new(ProcessPanel::from_providers(
-                    metatorio_bundle::CATALOG.configured().loaders,
-                ))),
-            };
-            Ok(Box::new(ToolWindow {
-                tool,
-                close: CloseGuard::default(),
-            }))
-        }),
-    )?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn game_documents_do_not_accept_workspace_arguments() {
-        let games = ["native", "--games"];
-        assert!(Options::try_parse_from(games).unwrap().games);
-        for other in ["--processes", "--project=file", "--dump=raw", "--rows=10"] {
-            assert!(Options::try_parse_from(games.into_iter().chain([other])).is_err());
-        }
-    }
-
-    #[test]
-    fn a_packaged_executable_does_not_search_its_build_tree() {
-        let root = tempfile::tempdir().unwrap();
-        let repo = root.path();
-        let dump = repo.join("assets/data-raw-dump.json");
-        std::fs::create_dir(repo.join("assets")).unwrap();
-        std::fs::write(&dump, "{}").unwrap();
-        let packaged = repo.join("target/py-turd/metatorio-native.exe");
-        assert_eq!(repository_dump(Some(repo), Some(&packaged)), None);
-        std::fs::create_dir_all(repo.join("crates/metatorio-native")).unwrap();
-        std::fs::write(repo.join("crates/metatorio-native/Cargo.toml"), "").unwrap();
-        assert_eq!(repository_dump(Some(repo), None).as_ref(), Some(&dump));
-        for profile in ["debug", "release"] {
-            let exe = repo
-                .join("target")
-                .join(profile)
-                .join("metatorio-native.exe");
-            assert_eq!(repository_dump(None, Some(&exe)).as_ref(), Some(&dump));
-        }
-        assert_eq!(repository_dump(packaged.parent(), Some(&packaged)), None);
-    }
-
-    #[test]
-    fn selecting_dump_opens_empty_editor_or_requested_project_without_demo_rows() {
-        let temp = tempfile::tempdir().unwrap();
-        let raw = include_bytes!("../../../example/extensions/line-exchange/dump.json");
-        let dump = temp.path().join("dump.json");
-        let project = temp.path().join("factory.metatorio");
-        std::fs::write(&dump, raw).unwrap();
-        std::fs::write(
-            &project,
-            include_bytes!("../../../example/extensions/line-exchange/factory.metatorio"),
-        )
-        .unwrap();
-
-        let options = || Options::parse_from(["native"]);
-        let pick = || Some(dump.clone());
-        let never = || -> Option<PathBuf> { panic!("unexpected fallback") };
-        assert!(load_project(options(), || None, || None).unwrap().is_none());
-        let empty = load_project(options(), || None, pick).unwrap().unwrap();
-        let id = metatorio_factorio_host::profiles::context_id(raw);
-        empty
-            .try_read(|r| {
-                assert_eq!(r.active_context(), Some(id.as_str()));
-                assert_eq!(r.state().project_rows().len(), 0);
-            })
-            .unwrap()
-            .unwrap();
-
-        let imported = load_project(
-            Options {
-                project: Some(project),
-                ..options()
-            },
-            || None,
-            pick,
-        )
-        .unwrap()
-        .unwrap();
-        imported
-            .try_read(|r| {
-                assert_eq!(r.state().project_rows().len(), 1);
-                assert_eq!(
-                    r.state().project_rows().next().unwrap().name(),
-                    "铁板联合生产"
-                );
-            })
-            .unwrap()
-            .unwrap();
-        let example = load_project(options(), pick, never).unwrap().unwrap();
-        assert_eq!(
-            example
-                .try_read(|r| r.state().project_rows().len())
-                .unwrap(),
-            Some(1)
+    #[cfg(feature = "activities")]
+    if options.processes {
+        let mut panel = metatorio_activity_native::ProcessPanel::from_providers(
+            metatorio_bundle::CATALOG.configured().loaders,
         );
-        let invalid = Options {
-            dump: Some(temp.path().join("missing.json")),
-            ..options()
-        };
-        assert!(load_project(invalid, never, never).is_err());
+        return desktop::run_tool("Metatorio · 产线试算台", move |ui| {
+            panel.show(ui);
+            (panel.unsaved(), panel.writing())
+        });
+    }
+    #[cfg(feature = "workspace")]
+    {
+        use metatorio_bundle::BUNDLED;
+        if let Some(mut panel) = options.projects.profile(BUNDLED) {
+            return desktop::run_tool("Metatorio · 规则编辑", move |ui| {
+                panel.show(ui, metatorio_factorio_native::desktop::save_profile);
+                (panel.unsaved(), panel.pending())
+            });
+        }
+        let projects = options.projects.open(BUNDLED)?;
+        desktop::run(TITLE, projects.documents().clone(), move |ctx, workers| {
+            Ok(vec![
+                metatorio_factorio_native::desktop::attach(projects, ctx, workers)?.mount(),
+            ])
+        })
+    }
+    #[cfg(not(feature = "workspace"))]
+    {
+        let _ = options;
+        let host = metatorio_workspace::DocumentHost::new(metatorio_bundle::configured_games()?);
+        desktop::run(TITLE, std::sync::Arc::new(host), |_, _| Ok(vec![]))
     }
 }

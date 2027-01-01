@@ -160,7 +160,7 @@ flowchart TB
 
 一次离线绑定也需要代次。某项目固定到尚未安装的 A，若 B 安装、成为默认值、再被移除，A 的离线编辑不应受影响。A 真正载入后再卸载，即使用户从未看到中间画面，旧草稿也必须失效。早期版本用了一个全局离线计数器，误伤了用户主动绑定缺失数据的操作。现在已载入代次、未载入项目的编辑代次分开发布，只有前者能接受数值解。卸载时只给还被打开项目固定的 ID 记住上次卸载版本。跟随默认数据的项目另查默认版本。
 
-有一条原生回归原来声称在测试重装，实际上项目没有默认数据，也没有绑定测试里的游戏。把它分成真正的重装和无关安装，再加上首次激活、仅卸载另一份数据、离线到在线再回离线等共十种交错，在按 Enter 的同一帧检查。看 [Rust 凭据测试](../crates/metatorio-runtime/tests/edit_guard.rs)、[原生工作台](../crates/metatorio-native/tests/workbench.rs)和[浏览器回放](../metatorio-app/tests/document-sync-browser.cjs)。
+有一条原生回归原来声称在测试重装，实际上项目没有默认数据，也没有绑定测试里的游戏。把它分成真正的重装和无关安装，再加上首次激活、仅卸载另一份数据、离线到在线再回离线等共十种交错，在按 Enter 的同一帧检查。看 [Rust 凭据测试](../crates/metatorio-runtime/tests/edit_guard.rs)、[原生工作台](../crates/metatorio-factorio-native/tests/workbench.rs)和[浏览器回放](../metatorio-app/tests/document-sync-browser.cjs)。
 
 ## 4. 新游戏和 Mod 怎样接入
 
@@ -187,7 +187,7 @@ flowchart TB
 
 我另在干净副本中提取织带示例的加载、编辑和注册部分，新建 `ribbon` 库，仅在宿主清单增加依赖，在当时的 `Extensions::loaders` 增加一次注册。命令行与真实 MCP 进程都把 7 米改成 8 米。两端都拒收 1.5 米和旧预览。扣除命令行最后一个换行，产出的[工程包](../example/extensions/weaving.mactivity)逐字节相同。我把这个文件保留下来，作为[不依赖当前写入器的读档测试](../crates/metatorio-headless/tests/activities/project.rs)。将工程交给没有 `ribbon` 的另一个构建，能取回 `ribbon 8` 的原文，冻结目录的全量和列生成仍算出 13。这个实验没有把织带游戏永久装入主程序。内置桌面加载器使用 JSON。最初文件选择和下载也假设原生文件一定是 JSON，导致拿回来的 `ribbon 8` 扩展名错误。这次把导入提示改为模型文本，保留 `.mactivity` 的优先核对。下载原文时检查 JSON 语法仅用于建议后缀，不参与数据编译。
 
-- 没有插件时，[原生界面](../crates/metatorio-native/src/process/tests/bundle.rs)复制原文，[Web](../metatorio-app/tests/activity-project-browser.cjs) 下载为 `.txt`。两端得到 `ribbon 8`，冻结复算为 13，另存的完整工程保持原字节。
+- 没有插件时，[原生界面](../crates/metatorio-activity-native/src/process/tests/bundle.rs)复制原文，[Web](../metatorio-app/tests/activity-project-browser.cjs) 下载为 `.txt`。两端得到 `ribbon 8`，冻结复算为 13，另存的完整工程保持原字节。
 - 浏览器测试另接装有织带插件的真实 CLI，打开 `order.ribbon`，将 7 米改到 8 米，再撤销、重做和打开新包。成本依次是 11、13、11、13。第一次比较重新生成的工程包时失败，原因是命令行在输出后加了一次换行。现在明确检查这一处差异，包内和其余字节必须一致。实际 WebView2 烟测用的是内置与 Lua 加载器。
 - 原生端另用一个声明电力上限的测试加载器，粘贴 `drive 6`，改成 `drive 16`，再撤销和重做。成本为 39 和 27。保存并用同一插件重开后又看到 16。试验中曾用通用 JSON 树重新构造活动目录，丢了数值原文，严格读取器拒绝该值。测试构造的目录改用文本进入校验。没有验证任意二进制文件、复杂图形编辑器或所有系统的本地输入法。
 
@@ -277,7 +277,7 @@ flowchart TB
 
 交叉审查发现早期 Rust 回调拿到了可修改的 `Evaluation`。它能误设近似授权或去掉预览版本要求。现在公开给回调的是[不可重配的请求](../crates/metatorio-activity-io/src/presentation.rs)，返回值绑定到这次调用的生命周期。两条编译失败测试覆盖授权改写和跨次缓存。原生 Rust 插件仍有进程权限，这个接口约束的是正常使用时的误操作。
 
-另一个反例来自只装部分插件的宿主。若按显示顺序优先打开可编辑示例，首次进入面板可能执行脚本。当前由宿主显式选定启动示例，原生试算台默认选择内置黄铜，Web 的默认加载器为 `catalog`。保留 ID `catalog` 要求内置解码器，不能用同名自定义回调占位。错误清单使该组原生加载器不可用，发现和点名调用都会报错。内置目录复算与联合试算仍可进行，普通工厂、内置检查器也保持可用。重新加载清单需重启。查看[装配测试](../crates/metatorio-activity-io/src/loaders/tests.rs)、[原生恢复测试](../crates/metatorio-native/src/process/tests/bundle.rs)、[浏览器重放](../metatorio-app/tests/activity-project-browser.cjs)和[MCP 联合复算](../crates/metatorio-shell/src/mcp/activities/tests/exchange.rs)。
+另一个反例来自只装部分插件的宿主。若按显示顺序优先打开可编辑示例，首次进入面板可能执行脚本。当前由宿主显式选定启动示例，原生试算台默认选择内置黄铜，Web 的默认加载器为 `catalog`。保留 ID `catalog` 要求内置解码器，不能用同名自定义回调占位。错误清单使该组原生加载器不可用，发现和点名调用都会报错。内置目录复算与联合试算仍可进行，普通工厂、内置检查器也保持可用。重新加载清单需重启。查看[装配测试](../crates/metatorio-activity-io/src/loaders/tests.rs)、[原生恢复测试](../crates/metatorio-activity-native/src/process/tests/bundle.rs)、[浏览器重放](../metatorio-app/tests/activity-project-browser.cjs)和[MCP 联合复算](../crates/metatorio-shell/src/mcp/activities/tests/exchange.rs)。
 
 ### 4.6 Factorio 的规则副本与游戏内接口
 

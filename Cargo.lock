@@ -3734,6 +3734,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-factorio-native"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "ecs-app",
+ "eframe",
+ "egui",
+ "metatorio-activity-native",
+ "metatorio-bundle",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-extensions",
+ "metatorio-factorio-host",
+ "metatorio-game-native",
+ "metatorio-games",
+ "metatorio-runtime",
+ "metatorio-workspace",
+ "png 0.18.1",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "metatorio-factorio-network"
 version = "0.1.0"
 dependencies = [
@@ -3852,6 +3878,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-game-native"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "eframe",
+ "egui",
+ "metatorio-games",
+ "metatorio-workspace",
+ "png 0.18.1",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "metatorio-game-tauri"
 version = "0.1.0"
 dependencies = [
@@ -3953,22 +3996,14 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ecs-app",
- "eframe",
  "egui",
  "metatorio-activity-native",
  "metatorio-bundle",
- "metatorio-core",
- "metatorio-data",
- "metatorio-factorio-host",
+ "metatorio-factorio-native",
  "metatorio-foundry",
+ "metatorio-game-native",
  "metatorio-games",
- "metatorio-runtime",
- "metatorio-solver",
- "metatorio-tasks",
  "metatorio-workspace",
- "png 0.18.1",
- "rfd",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",

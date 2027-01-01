@@ -42,6 +42,8 @@ members = [
     "crates/metatorio-factorio-tauri",
     "crates/metatorio-headless",
     "crates/metatorio-activity-native",
+    "crates/metatorio-game-native",
+    "crates/metatorio-factorio-native",
     "crates/metatorio-native",
     "metatorio-app/src-tauri",
     "metatorio-app/game-host",
@@ -68,6 +70,11 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+egui = "0.31.1"
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
+rfd = "0.16"
+metatorio-game-native = { path = "crates/metatorio-game-native" }
+metatorio-activity-native = { path = "crates/metatorio-activity-native" }
 metatorio-sparse = { path = "crates/metatorio-sparse" }
 metatorio-reachability = { path = "crates/metatorio-reachability" }
 metatorio-browser = { path = "crates/metatorio-browser" }

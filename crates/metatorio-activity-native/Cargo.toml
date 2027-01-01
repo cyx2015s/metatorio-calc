@@ -15,10 +15,10 @@ microlp = ["metatorio-activity-io/microlp", "metatorio-bundle/microlp"]
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 metatorio-tasks.workspace = true
-egui = "0.31.1"
+egui.workspace = true
 tempfile = "3"
 serde_json.workspace = true
-rfd = { version = "0.16", optional = true }
+rfd = { workspace = true, optional = true }
 
 [dev-dependencies]
 metatorio-bundle = { workspace = true, features = ["lua-adapters", "foundry"] }
