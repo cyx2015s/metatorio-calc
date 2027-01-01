@@ -29,8 +29,10 @@ mod tests {
     #[test]
     #[ignore = "explicitly regenerate checked-in frontend bindings"]
     fn export_frontend_bindings() {
-        let generated =
-            crate::interfaces().map(|api| (directory().join(api.file), render(api.bindings())));
+        let generated = crate::interfaces()
+            .into_iter()
+            .map(|api| (directory().join(api.file), render(api.bindings())))
+            .collect::<Vec<_>>();
         for (path, source) in generated {
             if fs::read(&path).ok().as_deref() == Some(source.as_bytes()) {
                 continue;

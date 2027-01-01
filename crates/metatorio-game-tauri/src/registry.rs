@@ -26,7 +26,7 @@ impl Interface {
         self.schema.commands(self.commands)
     }
 
-    pub fn mount_events(&self, app: &tauri::App) {
+    pub(super) fn mount_events(&self, app: &tauri::AppHandle) {
         self.schema.mount_events(app);
     }
 }
@@ -34,7 +34,7 @@ impl Interface {
 /// Tauri consumes Invoke even for an unrecognized command. Select the
 /// handler before passing it the unmodified request. Use the wire names
 /// (including tauri::command renames) already resolved by tauri-specta.
-pub fn handler(
+pub(super) fn handler(
     interfaces: &[Interface],
 ) -> Result<impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static + use<>, String> {
     let mut routes = HashMap::new();

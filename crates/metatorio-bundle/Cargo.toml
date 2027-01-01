@@ -41,10 +41,10 @@ dsp-editors = ["dsp", "metatorio-dsp/editors"]
 dsp-tools = ["dsp-editors", "metatorio-dsp/tools"]
 dsp-logistics = ["dsp", "dep:metatorio-dsp-logistics"]
 
-highs = ["metatorio-dsp?/highs", "metatorio-foundry?/highs", "metatorio-factorio?/highs", "metatorio-activity-io?/highs"]
-microlp = ["metatorio-dsp?/microlp", "metatorio-foundry?/microlp", "metatorio-factorio?/microlp", "metatorio-activity-io?/microlp"]
-clarabel = ["metatorio-dsp?/clarabel", "metatorio-foundry?/clarabel", "metatorio-factorio?/clarabel", "metatorio-activity-io?/clarabel"]
-soplex = ["metatorio-dsp?/soplex", "metatorio-foundry?/soplex", "metatorio-factorio?/soplex", "metatorio-activity-io?/soplex"]
+highs = ["metatorio-dsp?/highs", "metatorio-foundry?/highs", "metatorio-factorio?/highs", "metatorio-factorio-host?/highs", "metatorio-activity-io?/highs"]
+microlp = ["metatorio-dsp?/microlp", "metatorio-foundry?/microlp", "metatorio-factorio?/microlp", "metatorio-factorio-host?/microlp", "metatorio-activity-io?/microlp"]
+clarabel = ["metatorio-dsp?/clarabel", "metatorio-foundry?/clarabel", "metatorio-factorio?/clarabel", "metatorio-factorio-host?/clarabel", "metatorio-activity-io?/clarabel"]
+soplex = ["metatorio-dsp?/soplex", "metatorio-foundry?/soplex", "metatorio-factorio?/soplex", "metatorio-factorio-host?/soplex", "metatorio-activity-io?/soplex"]
 
 [dependencies]
 dirs = { version="7", optional=true }

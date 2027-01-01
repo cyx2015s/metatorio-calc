@@ -152,7 +152,11 @@ CHECKS = [
     ("app", "dsp-tools,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("activity-io dsp-logistics")),
     ("app", "foundry-layout,microlp", DOCUMENT_APP_EXTRAS | DSP | OTHER_BACKENDS),
     ("app", "factorio,highs", PRODUCT_SERVICES | SCRIPTS | PROVIDERS | ADAPTERS | packages("icons extensions")),
-    ("app", "factorio-editor,highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS | STDIO,
+    ("app", "factorio-editor,highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS | MCP | SERVER,
+     DOCUMENTS | packages("factorio-tauri factorio-host game-tauri/activities")),
+    ("app", "dsp,mcp,highs", FACTORIO | FOUNDRY | STDIO | SCRIPTS | packages("activity-io"),
+     DOCUMENTS | SERVER | packages("dsp game-tauri")),
+    ("app", "factorio-mcp,highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS | STDIO,
      DOCUMENTS | FACTORY_TOOLS | SERVER | packages("factorio-tauri game-tauri/activities")),
     ("app", "factorio-editor,network,highs", DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
      packages("factorio-network network factorio-tauri factorio-host")),
@@ -255,7 +259,7 @@ LOCAL_DEPS = {
     "game-tauri": ADAPTER,
     "game-mcp": ADAPTER,
     "headless": EXECUTABLE | packages("extensions"),
-    "app": EXECUTABLE | packages("game-tauri factorio-tauri"),
+    "app": (EXECUTABLE - packages("factorio-host")) | packages("game-tauri factorio-tauri"),
 }
 
 

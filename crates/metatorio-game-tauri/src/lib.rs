@@ -32,7 +32,7 @@ impl CompanionPicker {
 }
 
 mod registry;
-pub use registry::{Interface, handler};
+pub use registry::Interface;
 
 pub fn ipc() -> Interface {
     Interface::new(
@@ -73,17 +73,23 @@ pub fn workspace(
     builder: tauri::Builder<tauri::Wry>,
     documents: Arc<DocumentHost>,
     requests: Vec<OpenRequest<PathBuf>>,
-) -> tauri::Builder<tauri::Wry> {
+    interfaces: Vec<Interface>,
+) -> Result<tauri::Builder<tauri::Wry>, String> {
     use tauri::{Emitter, Manager};
     use tauri_specta::Event;
     // Register the inbox before the first plugin initializes. Single-instance
     // forwarding can race plugin setup on a second launch.
-    builder
+    let invoke = registry::handler(&interfaces)?;
+    Ok(builder
+        .invoke_handler(invoke)
         .manage(startup::OpenRequests(std::sync::Mutex::new(requests)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("metatorio-workspace")
                 .setup(move |app, _| {
+                    for api in &interfaces {
+                        api.mount_events(app);
+                    }
                     let sender = app.clone();
                     app.manage(documents.changes.listen(move |notice| {
                         let _ = sender.emit(WorkspaceChangedEvent::NAME, notice);
@@ -111,14 +117,17 @@ pub fn workspace(
                     }
                 })
                 .build(),
-        )
+        ))
 }
 
-pub fn desktop(games: Games, requests: Vec<OpenRequest<PathBuf>>) -> tauri::Builder<tauri::Wry> {
+pub fn desktop(
+    games: Games,
+    requests: Vec<OpenRequest<PathBuf>>,
+) -> Result<tauri::Builder<tauri::Wry>, String> {
     workspace(
         tauri::Builder::default(),
         Arc::new(DocumentHost::new(games)),
         requests,
+        vec![ipc()],
     )
-    .invoke_handler(ipc().bindings().invoke_handler())
 }

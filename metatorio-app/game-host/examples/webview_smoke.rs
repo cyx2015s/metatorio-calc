@@ -84,7 +84,7 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
     let ready = confirmed.clone();
     let saved = profile.join("edited.json");
     let picker_file = metatorio_game_tauri::DocumentPicker::new(move |_| Ok(Some(saved.clone())));
-    let app = metatorio_game_tauri::desktop(games, vec![launch])
+    let app = metatorio_game_tauri::desktop(games, vec![launch])?
         .manage(picker_file)
         .manage(picker)
         .setup(move |app| {

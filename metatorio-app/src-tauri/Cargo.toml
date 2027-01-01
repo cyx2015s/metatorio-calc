@@ -18,11 +18,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # The shared document window only needs the game host. The product adds
 # the Factorio project workspace, its desktop integration and MCP server.
 default = ["product", "all-lp"]
-product = ["factorio-editor", "metatorio-bundle/product"]
+product = ["factorio-mcp", "metatorio-bundle/product"]
+mcp = ["metatorio-game-mcp/http-cli"]
+factorio-mcp = ["factorio-editor", "mcp", "dep:metatorio-factorio-mcp"]
 factorio-editor = [
-    "factorio", "metatorio-bundle/factorio-editor", "dep:metatorio-factorio-host",
-    "dep:metatorio-factorio-tauri", "metatorio-game-tauri/activities", "dep:metatorio-factorio-mcp",
-    "metatorio-game-mcp/activities", "metatorio-game-mcp/http-cli",
+    "catalog", "factorio", "metatorio-bundle/factorio-editor", "dep:metatorio-factorio-tauri",
     "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater",
     "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance",
 ]
@@ -36,16 +36,16 @@ factorio-lua = ["factorio", "metatorio-bundle/factorio-lua"]
 lua = ["factorio-editor", "factorio-lua", "metatorio-bundle/lua"]
 foundry = ["metatorio-bundle/foundry"]
 foundry-layout = ["foundry", "metatorio-bundle/foundry-layout"]
-catalog = ["metatorio-bundle/catalog"]
+catalog = ["metatorio-bundle/catalog", "metatorio-game-tauri/activities", "metatorio-game-mcp?/activities"]
 lua-adapters = ["catalog", "metatorio-bundle/lua-adapters"]
 dsp = ["metatorio-bundle/dsp-editors"]
 dsp-tools = ["dsp", "metatorio-bundle/dsp-tools"]
 dsp-logistics = ["dsp", "metatorio-bundle/dsp-logistics"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
-clarabel = ["metatorio-bundle/clarabel", "metatorio-factorio-host?/clarabel"]
-highs = ["metatorio-bundle/highs", "metatorio-factorio-host?/highs"]
-microlp = ["metatorio-bundle/microlp", "metatorio-factorio-host?/microlp"]
-soplex = ["metatorio-bundle/soplex", "metatorio-factorio-host?/soplex"]
+clarabel = ["metatorio-bundle/clarabel"]
+highs = ["metatorio-bundle/highs"]
+microlp = ["metatorio-bundle/microlp"]
+soplex = ["metatorio-bundle/soplex"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -54,13 +54,12 @@ tauri-build = { version = "2", features = [] }
 metatorio-factorio-mcp = { workspace = true, optional = true }
 serde_json.workspace = true
 metatorio-game-tauri = { path = "../../crates/metatorio-game-tauri" }
-metatorio-bundle.workspace = true
+metatorio-bundle = { workspace = true, features = ["sessions"] }
 tauri = { version = "2", features = [] }
 clap = { version = "4.6.6", features = ["derive", "env"] }
 
 metatorio-factorio-tauri = { path = "../../crates/metatorio-factorio-tauri", optional=true }
 metatorio-game-mcp = { path = "../../crates/metatorio-game-mcp", optional=true }
-metatorio-factorio-host = { path = "../../crates/metatorio-factorio-host", default-features = false, features = ["specta"], optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-updater = { version = "2", optional = true }
@@ -70,6 +69,7 @@ tauri-plugin-process = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 
 [dev-dependencies]
+metatorio-factorio-host = { path = "../../crates/metatorio-factorio-host", default-features = false }
 tempfile = "3"
 specta-typescript = "=0.0.13"
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }

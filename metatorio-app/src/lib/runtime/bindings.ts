@@ -2695,10 +2695,10 @@ export type ModuleReception = {
 	beacons: boolean,
 };
 
-/**  新增与首次配置共享一次事务。 */
+/**  还未放置的行模板，可用于新增或原位替换。 */
 export type NewMechanic = NewMechanic_Serialize | NewMechanic_Deserialize;
 
-/**  新增与首次配置共享一次事务。 */
+/**  还未放置的行模板，可用于新增或原位替换。 */
 export type NewMechanic_Deserialize = {
 	kind: MechanicKind,
 	/**
@@ -2708,7 +2708,7 @@ export type NewMechanic_Deserialize = {
 	fields?: MechanicAction_Deserialize[],
 };
 
-/**  新增与首次配置共享一次事务。 */
+/**  还未放置的行模板，可用于新增或原位替换。 */
 export type NewMechanic_Serialize = {
 	kind: MechanicKind,
 	/**
@@ -2927,7 +2927,7 @@ export type PlanningAction_Deserialize = ({ "add-machine-preference": {
 /**
  *  用当前作用域可达的各类别最高 tier 插件替换枚举列表。同 tier 按名称取最小者。
  *  品质由调用方显式提供，解锁品质并不保证能量产该品质的插件。
- *  计算依赖原型和可达性，由 [crate::Runtime] 准备并在提交前校验输入代次。
+ *  计算依赖原型和可达性，由 `Runtime` 准备并在提交前校验输入代次。
  */
 ({ "use-best-modules": {
 	quality: string,
@@ -2964,7 +2964,7 @@ export type PlanningAction_Serialize = ({ "add-machine-preference": {
 /**
  *  用当前作用域可达的各类别最高 tier 插件替换枚举列表。同 tier 按名称取最小者。
  *  品质由调用方显式提供，解锁品质并不保证能量产该品质的插件。
- *  计算依赖原型和可达性，由 [crate::Runtime] 准备并在提交前校验输入代次。
+ *  计算依赖原型和可达性，由 `Runtime` 准备并在提交前校验输入代次。
  */
 ({ "use-best-modules": {
 	quality: string,
@@ -4283,7 +4283,7 @@ export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"
  *  把里程碑整体重置为「默认集合」（实验室消耗的科技瓶物品，全部解锁）。
  *
  *  默认集合由原型仓库推导，而 reducer 不持有 store，因此本变体在
- *  [`crate::Runtime::dispatch`] 进入 reducer 之前被拦截解析；reducer 层
+ *  `Runtime::dispatch` 进入 reducer 之前被拦截解析；reducer 层
  *  的同名分支只兜底报错（见 `RuntimeState::dispatch`）。
  */
 "set-default-milestones" | ({ "set-recipe-productivity": {
@@ -4315,7 +4315,7 @@ export type SettingAction_Serialize = ({ "set-value": { field: "major_quality"; 
  *  把里程碑整体重置为「默认集合」（实验室消耗的科技瓶物品，全部解锁）。
  *
  *  默认集合由原型仓库推导，而 reducer 不持有 store，因此本变体在
- *  [`crate::Runtime::dispatch`] 进入 reducer 之前被拦截解析；reducer 层
+ *  `Runtime::dispatch` 进入 reducer 之前被拦截解析；reducer 层
  *  的同名分支只兜底报错（见 `RuntimeState::dispatch`）。
  */
 "set-default-milestones" | ({ "set-recipe-productivity": {

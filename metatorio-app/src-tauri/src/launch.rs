@@ -1,5 +1,5 @@
 use clap::Parser;
-#[cfg(feature = "factorio-editor")]
+#[cfg(feature = "mcp")]
 use metatorio_game_mcp as mcp;
 use metatorio_game_tauri::OpenRequest;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ pub struct Cli {
     #[arg(long, conflicts_with = "files")]
     pub games: bool,
 
-    #[cfg(feature = "factorio-editor")]
+    #[cfg(feature = "mcp")]
     #[command(flatten)]
     pub http: mcp::ServerConfig,
     #[cfg(feature = "factorio-editor")]
@@ -28,7 +28,7 @@ pub struct Cli {
     #[arg(long, env = "METATORIO_SOLVE_TIMEOUT_MS")]
     pub solve_timeout_ms: Option<u64>,
 
-    #[cfg(feature = "factorio-editor")]
+    #[cfg(feature = "mcp")]
     /// 不启动 MCP 端点（只想要 GUI、不开本地端口时用）。
     #[arg(long = "no-mcp", env = "METATORIO_NO_MCP")]
     pub no_mcp: bool,
@@ -71,7 +71,7 @@ pub fn validate(cli: &Cli) -> Result<(), String> {
     if cli.game.as_ref().is_some_and(|id| id.trim().is_empty()) {
         return Err("--game 需要指定游戏 ID".into());
     }
-    #[cfg(feature = "factorio-editor")]
+    #[cfg(feature = "mcp")]
     if !cli.no_mcp {
         cli.http.validate()?;
     }
@@ -113,7 +113,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "factorio-editor")]
+    #[cfg(feature = "mcp")]
     #[test]
     fn desktop_checks_the_endpoint_only_if_enabled() {
         let bind = ["app", "--mcp-bind", "0.0.0.0"];
