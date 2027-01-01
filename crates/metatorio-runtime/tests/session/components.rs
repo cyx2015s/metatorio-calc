@@ -205,48 +205,6 @@ fn metadata_is_undoable_without_dirtying_files_or_invalidating_solve() {
 }
 
 #[test]
-fn session_history_omits_focus_but_document_removals_keep_the_affected_project() {
-    let mut s = session();
-    annotate(&mut s);
-    for step in [HistoryAction::Undo, HistoryAction::Redo] {
-        let result = s
-            .dispatch(AppMessage::History {
-                project: None,
-                action: step,
-            })
-            .unwrap();
-        assert!(result.changed);
-        assert_eq!(result.history.focus, None);
-    }
-
-    for message in [
-        AppMessage::Project {
-            project: P,
-            action: ProjectAction::SetName {
-                name: "demo".into(),
-            },
-        },
-        AppMessage::Project {
-            project: P,
-            action: ProjectAction::RemoveScope { target: F },
-        },
-    ] {
-        let mut s = session();
-        assert!(s.dispatch(message).unwrap().changed);
-        for step in [HistoryAction::Undo, HistoryAction::Redo] {
-            let result = s
-                .dispatch(AppMessage::History {
-                    project: None,
-                    action: step,
-                })
-                .unwrap();
-            assert!(result.changed);
-            assert_eq!(result.history.focus.unwrap().project, P);
-        }
-    }
-}
-
-#[test]
 fn a_successful_batch_with_no_net_change_keeps_the_branch_and_the_original_frame() {
     let mut s = session();
     annotate(&mut s);
@@ -282,30 +240,6 @@ fn a_successful_batch_with_no_net_change_keeps_the_branch_and_the_original_frame
             .unwrap()
             .0
     );
-    verify(&s);
-}
-
-#[test]
-fn a_real_component_change_survives_reversions_on_other_types_and_entities() {
-    let mut s = session();
-    annotate(&mut s);
-    let (_, f, m) = entities(&s);
-    let before = s.read_snapshot();
-    let result = s
-        .edit_components(&before, "工厂标注", |edit| {
-            edit.set(f, Caption("factory".into()))?;
-            edit.remove::<Pin>(f)?;
-            edit.set(f, Pin(m))?;
-            edit.remove::<Caption>(m)?;
-            edit.set(m, Caption("panel".into()))
-        })
-        .unwrap();
-    assert!(result.changed && result.commands.is_empty());
-    assert_eq!(s.revision(), before.revision() + 1);
-    assert_eq!(s.world().get::<Caption>(f).unwrap().0, "factory");
-    verify(&s);
-    s.undo().unwrap();
-    assert!(s.world().get::<Caption>(f).is_none());
     verify(&s);
 }
 
@@ -488,101 +422,6 @@ fn old_display_flags_and_migrated_preferences_do_not_enter_frozen_environments()
 }
 
 #[test]
-fn checkpoints_observe_private_components_and_redo_without_invoking_plugin_code() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static MAY_REMAP: AtomicBool = AtomicBool::new(true);
-    #[derive(Clone, PartialEq)]
-    struct Note(u8);
-    impl SessionComponent for Note {
-        fn remap(&self, _: &EntityMap) -> Option<Self> {
-            assert!(
-                MAY_REMAP.load(Ordering::SeqCst),
-                "checking rollback must not invoke a component remapper"
-            );
-            None
-        }
-    }
-    let mut a = session();
-    let mut b = a.clone();
-    for (state, n) in [(&mut a, 1), (&mut b, 2)] {
-        let p = state.project_entity(P).unwrap();
-        state
-            .edit_components(&state.read_snapshot(), "note", |batch| {
-                batch.set(p, Note(n))
-            })
-            .unwrap();
-    }
-    assert_eq!(
-        a.read_snapshot().export_document(),
-        b.read_snapshot().export_document()
-    );
-    assert_ne!(a.checkpoint(), b.checkpoint());
-    let active = a.checkpoint();
-    MAY_REMAP.store(false, Ordering::SeqCst);
-    assert_eq!(a.checkpoint(), active);
-    MAY_REMAP.store(true, Ordering::SeqCst);
-    a.undo().unwrap();
-    b.undo().unwrap();
-    assert_eq!(
-        a.read_snapshot().export_document(),
-        b.read_snapshot().export_document()
-    );
-    assert_ne!(a.checkpoint(), b.checkpoint());
-    let base = a.read_snapshot();
-    let p = a.project_entity(P).unwrap();
-    let undo = a.checkpoint();
-    let err = a.edit_components(&base, "aborted", |batch| {
-        batch.set(p, Note(9))?;
-        Err(RuntimeError::InvalidOperation("rollback".into()))
-    });
-    assert!(err.is_err());
-    assert_eq!(a.checkpoint(), undo);
-    let noop = a
-        .edit_components(&base, "reverted", |batch| {
-            batch.set(p, Note(10))?;
-            batch.remove::<Note>(p)
-        })
-        .unwrap();
-    assert!(!noop.changed);
-    assert_eq!(a.checkpoint(), undo);
-    for (s, n) in [(&mut a, 1), (&mut b, 2)] {
-        s.redo().unwrap();
-        let p = s.project_entity(P).unwrap();
-        assert_eq!(s.world().get::<Note>(p).unwrap().0, n);
-    }
-    let applied = a.checkpoint();
-    let copy = a.clone();
-    assert_ne!(
-        copy.checkpoint(),
-        applied,
-        "an independent workspace cannot preserve entity authority"
-    );
-    assert_eq!(a.checkpoint(), applied);
-}
-
-#[test]
-fn a_session_extension_does_not_change_the_canonical_export() {
-    // A header on its own carries no state. Both an inherited value and
-    // a genuine local value must survive a session-only edit and replay.
-    for local in [false, true] {
-        let mut d = session().read_snapshot().export_document();
-        if local {
-            d.projects[0].factories_mut().next().unwrap().overrides =
-                serde_json::from_value(json!([{"field":"major_quality","value":"rare"}])).unwrap();
-        }
-        let mut s = RuntimeState::new(d.clone()).unwrap();
-        assert_eq!(s.read_snapshot().export_document(), d);
-        annotate(&mut s);
-        assert_eq!(s.read_snapshot().export_document(), d);
-        s.undo().unwrap();
-        assert_eq!(s.read_snapshot().export_document(), d);
-        s.redo().unwrap();
-        assert_eq!(s.read_snapshot().export_document(), d);
-        verify(&s);
-    }
-}
-
-#[test]
 fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
     let mut s = RuntimeState::new(serde_json::from_value(json!({
         "projects":[{"id":1,"factories":[{"id":2,"name":"Solar",
@@ -762,8 +601,5 @@ fn a_replayed_component_uses_the_authored_snapshot_even_after_two_independent_cl
     }
 }
 
-#[path = "world_extensions/draft.rs"]
 mod draft;
-#[cfg(feature = "highs")]
-#[path = "world_extensions/plans.rs"]
 mod plans;

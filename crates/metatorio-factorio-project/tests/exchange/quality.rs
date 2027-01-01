@@ -1,7 +1,5 @@
 //! Live quality floors are a projection, not an automatic edit. Use stores
 //! with independent quality chains to expose lower or formerly unknown names.
-#[path = "support/route.rs"]
-mod route;
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{
@@ -21,7 +19,7 @@ use metatorio_factorio_project::{
     AppDocument, AppMessage, ExpressionTerm, ExternalInputAction, FactoryDocument, ProjectDocument,
     RuntimeState, ScopeAction, TargetAction, TargetExpressionAction,
 };
-use metatorio_runtime::*;
+
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -86,7 +84,15 @@ fn transport(id: u64, key: ProcessKey, name: &str) -> ProductionEntry {
     ProductionEntry {
         id: MechanicId(id),
         enabled: false,
-        mechanic: route::shipment(key, Location::planet("planet"), item(name)),
+        mechanic: PlanColumn::placed(
+            LocalActivity::process(metatorio_core::ProcessMechanic {
+                process: key,
+                item: Some(item(name)),
+                peer: Some(Location::space()),
+                ..Default::default()
+            }),
+            Some(Location::planet("planet")),
+        ),
     }
 }
 
@@ -211,16 +217,14 @@ fn orbital_items_and_locations_are_independent_world_components() {
     let mut u = FactoryDocument::default();
     u.mechanics.push(transport(5, orbital_export(), "rare"));
     u.mechanics.push(transport(6, orbital_drop(), "normal"));
-    let mut rt = Runtime::from_document(document(FactoryDocument::default(), u)).unwrap();
+    let mut rt = RuntimeState::new(document(FactoryDocument::default(), u)).unwrap();
     let store = PrototypeStore::load(&json!({
         "planet":{"planet":{}, "other":{}},
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
         "item":{"part":{"stack_size":50,"weight":1000}}
     }))
     .unwrap();
-    rt.install_context("freight".into(), store).unwrap();
-    rt.set_active_context(Some("freight".into()));
-    let before = rt.state().read_snapshot();
+    let before = rt.read_snapshot();
     let rows = before.scope(P, U).unwrap();
     let export = rows.row_entity(0).unwrap();
     let w = before.world();
@@ -230,7 +234,7 @@ fn orbital_items_and_locations_are_independent_world_components() {
     assert_eq!(initial.location, Some(&Location::planet("planet")));
     assert_eq!(initial.content.item, Some(&item("rare")));
     assert_eq!(initial.content.peer, Some(&Location::space()));
-    assert_eq!(rt.state().production(export), Some(initial.content));
+    assert_eq!(rt.production(export), Some(initial.content));
     assert_eq!(
         mechanism::rows::<Item>(w)
             .filter(|(p, scope, ..)| (*p, *scope) == (P, U))
@@ -245,11 +249,18 @@ fn orbital_items_and_locations_are_independent_world_components() {
             location: Some(location),
         })
     };
-    assert!(rt.dispatch(relocate(Location::space())).is_err());
-    assert!(before.is_current(rt.state()));
+    assert!(
+        rt.dispatch_in(relocate(Location::space()), Some(&store), None)
+            .is_err()
+    );
+    assert!(before.is_current(&rt));
     let next = Location::planet("other");
-    assert!(rt.dispatch(relocate(next.clone())).unwrap().changed);
-    let moved = rt.state().read_snapshot();
+    assert!(
+        rt.dispatch_in(relocate(next.clone()), Some(&store), None)
+            .unwrap()
+            .changed
+    );
+    let moved = rt.read_snapshot();
     let row = moved.scope(P, U).unwrap().row(0);
     assert_eq!(row.location, Some(&next));
     assert_eq!(row.content, initial.content);
@@ -261,9 +272,13 @@ fn orbital_items_and_locations_are_independent_world_components() {
             action: MechanicAction::Select(SelectionEdit::Item(item("normal"))),
         },
     );
-    assert!(rt.dispatch(change.clone()).unwrap().changed);
-    assert!(!rt.dispatch(change).unwrap().changed);
-    let after = rt.state().read_snapshot();
+    assert!(
+        rt.dispatch_in(change.clone(), Some(&store), None)
+            .unwrap()
+            .changed
+    );
+    assert!(!rt.dispatch_in(change, Some(&store), None).unwrap().changed);
+    let after = rt.read_snapshot();
     let edited = after.scope(P, U).unwrap().row(0);
     assert_eq!(edited.location, Some(&next));
     assert_eq!(edited.content.item, Some(&item("normal")));
@@ -276,20 +291,17 @@ fn orbital_items_and_locations_are_independent_world_components() {
     for snapshot in [&moved, &before] {
         rt.undo().unwrap();
         assert_eq!(
-            rt.state().read_snapshot().export_document(),
+            rt.read_snapshot().export_document(),
             snapshot.export_document()
         );
     }
     rt.redo().unwrap();
     rt.redo().unwrap();
     assert_eq!(
-        rt.state().read_snapshot().export_document(),
+        rt.read_snapshot().export_document(),
         after.export_document()
     );
-    assert_eq!(
-        rt.state().read_scope(P, U).unwrap().row_entity(0),
-        Some(export)
-    );
+    assert_eq!(rt.read_scope(P, U).unwrap().row_entity(0), Some(export));
 }
 
 #[test]

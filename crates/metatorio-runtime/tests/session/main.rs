@@ -257,4 +257,11 @@ fn partial_repeated_and_foreign_row_orders_do_not_commit() {
         Some(MechanicId(3))
     );
 }
+mod ceiling;
+mod components;
 mod files;
+mod flows;
+mod inspection;
+mod inspectors;
+mod precision;
+mod settings;

@@ -46,38 +46,43 @@ fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
 
     // The same file on an installed game must be no harder to repair than
     // the offline copy, even while another malformed default remains.
-    let mut runtime = mounted(doc.clone());
+    let (mut runtime, store) = mounted(doc.clone());
     for recipe in ["", "bad"] {
         let action = SettingAction::RemoveRecipeProductivity {
             recipe: recipe.into(),
         };
         assert!(
             runtime
-                .dispatch(AppMessage::Settings {
-                    project,
-                    target: None,
-                    action
-                })
+                .dispatch_in(
+                    AppMessage::Settings {
+                        project,
+                        target: None,
+                        action
+                    },
+                    Some(&store),
+                    None
+                )
                 .unwrap()
                 .changed
         );
     }
     assert!(
         runtime
-            .state()
             .setting::<fields::RecipeProductivity>(project, None)
             .unwrap()
             .is_empty()
     );
     runtime.undo().unwrap();
     runtime.undo().unwrap();
-    assert_eq!(
-        runtime.state().export_project(project).unwrap(),
-        doc.projects[0]
-    );
+    assert_eq!(runtime.export_project(project).unwrap(), doc.projects[0]);
 }
 
-fn mounted(document: metatorio_factorio_project::AppDocument) -> metatorio_runtime::Runtime {
+fn mounted(
+    document: metatorio_factorio_project::AppDocument,
+) -> (
+    metatorio_factorio_project::RuntimeState,
+    metatorio_data::store::PrototypeStore,
+) {
     use metatorio_data::store::PrototypeStore;
     let store = PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0}},
@@ -86,12 +91,10 @@ fn mounted(document: metatorio_factorio_project::AppDocument) -> metatorio_runti
         "technology":{"current":{"enabled":true}}
     }))
     .unwrap();
-    let mut runtime = metatorio_runtime::Runtime::from_document(document).unwrap();
-    runtime
-        .install_context("replacement".into(), store)
-        .unwrap();
-    runtime.set_active_context(Some("replacement".into()));
-    runtime
+    (
+        metatorio_factorio_project::RuntimeState::new(document).unwrap(),
+        store,
+    )
 }
 
 #[test]
@@ -107,7 +110,7 @@ fn mounted_cleanup_matches_the_visible_key_even_after_a_mod_or_quality_disappear
     let factory = FactoryId(2);
     let universe = FactoryId(3);
     for target in [None, Some(factory), Some(universe)] {
-        let mut r = mounted(serde_json::from_value(json!({"projects":[{
+        let (mut r, store) = mounted(serde_json::from_value(json!({"projects":[{
             "id":1, "context_id":"replacement", "factories":[{"id":2}], "universes":[{"id":3}],
             "settings":{
                 "infinite_levels":[{"tech":"old-tech","level":3}],
@@ -128,7 +131,7 @@ fn mounted_cleanup_matches_the_visible_key_even_after_a_mod_or_quality_disappear
                 module: IdWithQuality::new(id, quality),
             })
         };
-        let before = r.state().read_snapshot();
+        let before = r.read_snapshot();
         for action in [
             RemoveRecipeProductivity {
                 recipe: "old-recpe".into(),
@@ -164,18 +167,22 @@ fn mounted_cleanup_matches_the_visible_key_even_after_a_mod_or_quality_disappear
                 module: module.clone(),
             }),
         ] {
-            assert!(r.dispatch(edit(action)).is_err());
-            assert!(before.is_current(r.state()));
+            assert!(r.dispatch_in(edit(action), Some(&store), None).is_err());
+            assert!(before.is_current(&r));
         }
         // The current catalog knows this name, so removal is idempotent.
         assert!(
-            !r.dispatch(edit(RemoveInfiniteTechLevel {
-                tech: "current".into()
-            }))
+            !r.dispatch_in(
+                edit(RemoveInfiniteTechLevel {
+                    tech: "current".into()
+                }),
+                Some(&store),
+                None
+            )
             .unwrap()
             .changed
         );
-        assert!(before.is_current(r.state()));
+        assert!(before.is_current(&r));
 
         let removals = [
             RemoveRecipeProductivity {
@@ -192,15 +199,22 @@ fn mounted_cleanup_matches_the_visible_key_even_after_a_mod_or_quality_disappear
             remove_module("old", "normal"),
         ];
         for action in &removals {
-            assert!(r.dispatch(edit(action.clone())).unwrap().changed);
-            let after = r.state().read_snapshot();
+            assert!(
+                r.dispatch_in(edit(action.clone()), Some(&store), None)
+                    .unwrap()
+                    .changed
+            );
+            let after = r.read_snapshot();
             // The old key is now absent, even if the parent still contains it.
-            assert!(r.dispatch(edit(action.clone())).is_err());
-            assert!(after.is_current(r.state()));
+            assert!(
+                r.dispatch_in(edit(action.clone()), Some(&store), None)
+                    .is_err()
+            );
+            assert!(after.is_current(&r));
         }
         for view in [None, Some(factory), Some(universe)] {
             let repaired = target.is_none() || target == view;
-            let state = r.state();
+            let state = &r;
             assert_eq!(
                 state
                     .setting::<fields::RecipeProductivity>(project, view)
@@ -235,31 +249,29 @@ fn mounted_cleanup_matches_the_visible_key_even_after_a_mod_or_quality_disappear
         }
         for child in [factory, universe] {
             assert_eq!(
-                r.state()
-                    .read_scope(project, child)
-                    .unwrap()
-                    .local_fields()
-                    .count(),
+                r.read_scope(project, child).unwrap().local_fields().count(),
                 0
             );
         }
         assert_eq!(
-            r.state()
-                .setting::<fields::EnumerateModules>(project, target)
+            r.setting::<fields::EnumerateModules>(project, target)
                 .unwrap()
                 .len(),
             3
         );
         assert!(
-            r.dispatch(edit(remove_module("speed", "lost-typo")))
-                .is_err()
+            r.dispatch_in(
+                edit(remove_module("speed", "lost-typo")),
+                Some(&store),
+                None
+            )
+            .is_err()
         );
         for _ in &removals {
             r.redo().unwrap();
         }
         assert_eq!(
-            r.state()
-                .setting::<fields::EnumerateModules>(project, target)
+            r.setting::<fields::EnumerateModules>(project, target)
                 .unwrap(),
             &[IdWithQuality::new("speed", "normal")]
         );

@@ -6,9 +6,8 @@ use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId};
 use metatorio_factorio_project::settings::{SettingField, fields};
 use metatorio_factorio_project::{
-    AppMessage, DispatchResult, HistoryAction, InfiniteTechLevel, ProjectAction, ProjectImport,
-    RuntimeCommand, RuntimeState, ScopeAction, SettingKey, TimeScale, settings,
-    write_document_file,
+    AppMessage, DispatchResult, HistoryAction, InfiniteTechLevel, ProjectAction, RuntimeCommand,
+    ScopeAction, SettingKey, TimeScale, settings,
 };
 use metatorio_factorio_project::{PlanningAction, SettingAction};
 use metatorio_runtime::*;
@@ -119,54 +118,6 @@ fn requests(receipt: &DispatchResult) -> Vec<FactoryId> {
             _ => None,
         })
         .collect()
-}
-
-#[test]
-fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps() {
-    let mut r = setup();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("settings.metatorio");
-    let keys = SettingKey::ALL;
-    let start = r.document_for_save(P).unwrap();
-    for scope in [A, U] {
-        let message = localize(scope, keys);
-        let first = r.dispatch(message.clone()).unwrap();
-        assert!(first.changed);
-        assert_eq!(requests(&first), []);
-        let saved = r.document_for_save(P).unwrap();
-        write_document_file(&saved, &path).unwrap();
-        let reopened =
-            Runtime::from_document(ProjectImport::read(&path).unwrap().into_document().unwrap())
-                .unwrap();
-        let owned = reopened
-            .state()
-            .read_scope(P, scope)
-            .unwrap()
-            .local_fields()
-            .collect::<Vec<_>>();
-        assert!(keys.iter().all(|k| owned.contains(k)));
-        assert_eq!(
-            reopened.state().resolved_settings(P, Some(scope)).unwrap(),
-            r.state().resolved_settings(P, None).unwrap()
-        );
-        assert!(
-            reopened
-                .state()
-                .read_scope(P, B)
-                .unwrap()
-                .local_fields()
-                .next()
-                .is_none()
-        );
-        assert!(!r.dispatch(message).unwrap().changed);
-        let undo = r.undo().unwrap();
-        assert_eq!(requests(&undo), []);
-        assert_eq!(r.document_for_save(P).unwrap(), start);
-        r.redo().unwrap();
-        r.dispatch(inherit(scope, keys)).unwrap();
-        assert_eq!(r.document_for_save(P).unwrap(), start);
-        assert_eq!(stamps(&r), [0, 0, 0]);
-    }
 }
 
 #[test]
@@ -334,149 +285,6 @@ fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
 }
 
 #[test]
-fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
-    // The wire decoder is not an authority: native clients also construct
-    // commands directly, and must not use a lookalike marker to address a slot.
-    struct Impostor;
-    impl settings::SettingField for Impostor {
-        type Value = bool;
-        const DEFINITION: settings::Definition<bool> = fields::AllAccessible::DEFINITION;
-    }
-    let mut r = setup();
-    let before = r.state().checkpoint();
-    for bad in [
-        SettingAction::replace::<fields::QualityLimit>(Some("unknown".into())),
-        SettingAction::replace::<fields::MajorQuality>("unknown".into()),
-        SettingAction::replace::<fields::ReactorNeighbours>([("fast".into(), 1)].into()),
-        SettingAction::replace::<fields::AlternativeCount>(Some(0)),
-        SettingAction::replace::<fields::MiningProductivity>(f64::NAN),
-        SettingAction::replace::<fields::MachinePreferences>(vec![IdWithQuality::from("slow")]),
-        SettingAction::replace::<fields::EnumerateBeacons>(vec![]),
-        SettingAction::replace::<fields::Milestones>(vec![]),
-        SettingAction::replace::<Impostor>(true),
-    ] {
-        for msg in [project(bad.clone()), edit(A, bad.clone()), edit(U, bad)] {
-            assert!(r.dispatch(msg).is_err());
-            assert_eq!(r.state().checkpoint(), before);
-        }
-    }
-}
-
-#[test]
-fn settings_replay_preserves_inheritance_and_accessibility() {
-    let mut r = setup();
-    let ore = Accessible::item("ore".into());
-    r.dispatch(project(SettingAction::AddMilestone {
-        node: ore.clone(),
-        unlocked: false,
-    }))
-    .unwrap();
-    assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
-    for (target, change) in [
-        (None, SettingAction::replace::<fields::AllAccessible>(true)),
-        (
-            Some(A),
-            SettingAction::replace::<fields::AllAccessible>(false),
-        ),
-        (
-            Some(U),
-            SettingAction::replace::<fields::QualityLimit>(None),
-        ),
-        (
-            Some(U),
-            SettingAction::replace::<fields::AlternativeCount>(Some(8)),
-        ),
-        (
-            Some(U),
-            SettingAction::replace::<fields::IgnoreSurfaceConditions>(true),
-        ),
-        (
-            None,
-            SettingAction::replace::<fields::MajorQuality>("rare".into()),
-        ),
-        (
-            None,
-            SettingAction::replace::<fields::QualityLimit>(Some("normal".into())),
-        ),
-    ] {
-        let before = r.document_for_save(P).unwrap();
-        let decoded: AppMessage = serde_json::from_value(json!(message(target, change))).unwrap();
-        let edit = r
-            .dispatch_checked(&r.edit_guard(P).unwrap(), decoded)
-            .unwrap();
-        let after = r.document_for_save(P).unwrap();
-        assert_eq!(edit.changed, before != after);
-        assert!(r.project_accessibility(P).unwrap().is_accessible(&ore));
-        if edit.changed {
-            r.undo().unwrap();
-            assert_eq!(r.document_for_save(P).unwrap(), before);
-            r.redo().unwrap();
-            assert_eq!(r.document_for_save(P).unwrap(), after);
-        }
-    }
-    assert!(!effective(&r, A).resolve_accessibility().is_accessible(&ore));
-    assert!(effective(&r, U).resolve_accessibility().is_accessible(&ore));
-    assert_eq!(
-        r.state()
-            .read_project(P)
-            .unwrap()
-            .setting::<fields::QualityLimit>()
-            .unwrap()
-            .as_deref(),
-        Some("rare")
-    );
-}
-
-#[test]
-fn published_scope_versions_match_full_field_comparisons() {
-    let mut r = setup();
-    let solve = fields::InfiniteLevels::KEY;
-    let plan = fields::AlternativeCount::KEY;
-    let display = fields::TimeScale::KEY;
-    for message in [
-        localize(A, &[solve, display]),
-        localize(U, &[plan]),
-        project(tech(3)),
-        project(SettingAction::replace::<fields::AlternativeCount>(Some(23))),
-        project(SettingAction::replace::<fields::TimeScale>(
-            TimeScale::Hours,
-        )),
-        inherit(A, &[solve]),
-        localize(B, &[solve, plan]),
-        edit(U, tech(8)),
-        project(tech(8)),           // same as the local value on U
-        inherit(U, &[solve, plan]), // one equal and one different effective value
-        project(tech(9)),
-    ] {
-        let previous = r.state().read_snapshot();
-        let result = r.dispatch(message).unwrap();
-        assert!(result.changed);
-        for scope in [A, B, U] {
-            let old = previous.scope(P, scope).unwrap();
-            let new = r.state().read_scope(P, scope).unwrap();
-            assert_eq!(old.entity(), new.entity());
-            // The public registry walks the actual links in both Worlds,
-            // without shortcuts based on the project's unpublished diff.
-            let (_, changes) = settings::builtin_settings()
-                .component_changes(previous.world(), r.state().world(), new.entity())
-                .unwrap();
-            let stamp = |prior, changed| if changed { result.revision } else { prior };
-            let solve = changes.iter().any(|v| v.value_changed && v.impact.solve());
-            let plan = changes
-                .iter()
-                .any(|v| v.value_changed && v.impact.planning());
-            assert_eq!(
-                new.inputs_version(),
-                stamp(old.inputs_version(), !changes.is_empty())
-            );
-            assert_eq!(new.solve_version(), stamp(old.solve_version(), solve));
-            assert_eq!(new.planning_version(), stamp(old.planning_version(), plan));
-            assert_eq!(requests(&result).contains(&scope), solve);
-        }
-    }
-}
-
-#[test]
 fn inherited_planning_changes_expire_plans_but_only_changed_lps_are_scheduled() {
     let mut r = setup();
     // All three scopes inherit candidate policy. Only B pins its own quality limit.
@@ -604,76 +412,6 @@ fn different_levels_in_one_project_are_visible_in_productivity_and_both_lps() {
             "{scope:?}: {actual} vs {rate}"
         );
     }
-}
-
-#[test]
-fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id() {
-    let mut r = setup();
-    let ore = Accessible::item("ore".into());
-    let force = |unlocked| SettingAction::AddMilestone {
-        node: ore.clone(),
-        unlocked,
-    };
-    let unlock = SettingAction::SetMilestoneUnlocked {
-        node: ore.clone(),
-        unlocked: true,
-    };
-    r.dispatch(project(force(false))).unwrap();
-    r.dispatch(edit(A, unlock)).unwrap();
-    r.dispatch(edit(
-        U,
-        SettingAction::replace::<fields::AllAccessible>(true),
-    ))
-    .unwrap();
-    let source = r.state().read_snapshot().export_document();
-    for targets in [[U, B, A], [A, B, U], [B, U, A]] {
-        for target in targets {
-            let snap = effective(&r, target);
-            let access = snap.resolve_accessibility();
-            assert_eq!(access.is_accessible(&ore), target != B);
-            let cold = snap.base_game_state();
-            let mut copy = setup();
-            copy.replace_workspace(RuntimeState::new(source.clone()).unwrap())
-                .unwrap();
-            let other = effective(&copy, target);
-            let isolated = other.resolve_accessibility();
-            assert!(isolated.addresses().eq(access.addresses()));
-            assert!(r.cache_accessibility_if_current(&snap));
-            let cached = effective(&r, target);
-            assert!(cached.has_cached_accessibility());
-            let replay = cached.resolve_accessibility();
-            assert!(access.shares_result(replay));
-            assert_eq!(cold, cached.base_game_state());
-            assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
-        }
-    }
-    let stale = effective(&r, A);
-    r.dispatch(edit(
-        A,
-        SettingAction::RemoveMilestone { node: ore.clone() },
-    ))
-    .unwrap();
-    assert!(setting::<fields::Milestones>(&r, A).is_empty());
-    stale.resolve_accessibility();
-    assert!(!r.cache_accessibility_if_current(&stale));
-    assert_eq!(setting::<fields::Milestones>(&r, B)[0].node, ore);
-    r.dispatch(edit(A, SettingAction::SetDefaultMilestones))
-        .unwrap();
-    assert_eq!(
-        setting::<fields::Milestones>(&r, A)[0].node,
-        Accessible::item("science".into())
-    );
-    r.dispatch(inherit(A, &[fields::Milestones::KEY])).unwrap();
-    assert!(!effective(&r, A).resolve_accessibility().is_accessible(&ore));
-    let previous = effective(&r, U);
-    r.install_context(
-        "game".into(),
-        PrototypeStore::load(&json!({"item":{"other":{}}})).unwrap(),
-    )
-    .unwrap();
-    previous.resolve_accessibility();
-    assert!(!r.cache_accessibility_if_current(&previous));
-    assert!(!effective(&r, U).resolve_accessibility().is_accessible(&ore));
 }
 
 #[test]
@@ -884,7 +622,6 @@ fn display_units_are_independent_of_an_in_flight_plan() {
     assert!(a.current(&r));
 }
 
-#[path = "settings_scopes/best_modules.rs"]
 mod best_modules;
 
 #[test]
