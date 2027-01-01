@@ -19,7 +19,14 @@ fn dump() -> Value {
 #[test]
 fn ammonia_fluid_smelting_enumerates_only_input_capable_machines_even_when_preferred() {
     let mut raw = dump();
-    raw["recipe"]["dry-smelting"] = json!({"categories":["smelting"],"ingredients":[],"results":[{"type":"item","name":"iron-plate","amount":1}]});
+    raw["item"] = json!({
+        "iron-ore":{"stack_size":50},"iron-plate":{"stack_size":100},
+        "coal":{"stack_size":50,"fuel_category":"chemical","fuel_value":"4MJ"}
+    });
+    raw["recipe"]["dry-smelting"] = json!({"categories":["smelting"],
+        "ingredients":[{"type":"item","name":"iron-ore","amount":1}],
+        "results":[{"type":"item","name":"iron-plate","amount":1}]
+    });
     let store = PrototypeStore::load(&raw).unwrap();
     let game = GameState {
         qualities: vec!["normal".into()],

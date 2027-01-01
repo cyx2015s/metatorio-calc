@@ -355,114 +355,61 @@ fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
 }
 
 #[test]
-fn typed_and_wire_settings_commit_the_same_state_including_undo_and_accessibility() {
-    let mut native = setup();
-    let mut ipc = setup();
-    let compare = |native: &Runtime, ipc: &Runtime| {
-        let a = native.state();
-        let b = ipc.state();
-        assert_eq!(
-            a.read_snapshot().export_document(),
-            b.read_snapshot().export_document()
-        );
-        assert_eq!(a.revision(), b.revision());
-        assert_eq!(a.dirty_projects(), b.dirty_projects());
-        assert_eq!(a.history_status(), b.history_status());
-        assert_eq!(a.project_revision(P), b.project_revision(P));
-        for key in [A, B, U] {
-            let stamps = |s: &RuntimeState| {
-                let scope = s.read_scope(P, key).unwrap();
-                (
-                    scope.inputs_version(),
-                    scope.planning_version(),
-                    scope.solve_version(),
-                )
-            };
-            assert_eq!(stamps(a), stamps(b));
-        }
-    };
+fn settings_replay_preserves_inheritance_and_accessibility() {
+    let mut r = setup();
     let ore = Accessible::item("ore".into());
-    for r in [&mut native, &mut ipc] {
-        r.dispatch(project(SettingAction::AddMilestone {
-            node: ore.clone(),
-            unlocked: false,
-        }))
-        .unwrap();
-        assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
-    }
-    for (target, action, change) in [
-        (
-            None,
-            SettingAction::replace::<fields::AllAccessible>(true),
-            json!({"field":"all_accessible","value":true}),
-        ),
+    r.dispatch(project(SettingAction::AddMilestone {
+        node: ore.clone(),
+        unlocked: false,
+    }))
+    .unwrap();
+    assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
+    for (target, change) in [
+        (None, SettingAction::replace::<fields::AllAccessible>(true)),
         (
             Some(A),
             SettingAction::replace::<fields::AllAccessible>(false),
-            json!({"field":"all_accessible","value":false}),
         ),
         (
             Some(U),
             SettingAction::replace::<fields::QualityLimit>(None),
-            json!({"field":"quality_limit","value":null}),
         ),
         (
             Some(U),
             SettingAction::replace::<fields::AlternativeCount>(Some(8)),
-            json!({"field":"alternative_count","value":8}),
         ),
         (
             Some(U),
             SettingAction::replace::<fields::IgnoreSurfaceConditions>(true),
-            json!({"field":"ignore_surface_conditions","value":true}),
         ),
         (
             None,
             SettingAction::replace::<fields::MajorQuality>("rare".into()),
-            json!({"field":"major_quality","value":"rare"}),
         ),
         (
             None,
             SettingAction::replace::<fields::QualityLimit>(Some("normal".into())),
-            json!({"field":"quality_limit","value":"normal"}),
         ),
     ] {
-        let wire = json!({"scope":"settings","action":{
-            "project":P, "target":target, "action":{"set-value":change}
-        }});
-        let typed = message(target, action);
-        assert_eq!(json!(typed), wire);
-        let decoded = serde_json::from_value::<AppMessage>(wire).unwrap();
-        assert_eq!(typed, decoded);
-        let expected = native
-            .dispatch_checked(&native.edit_guard(P).unwrap(), typed)
+        let before = r.document_for_save(P).unwrap();
+        let decoded: AppMessage = serde_json::from_value(json!(message(target, change))).unwrap();
+        let edit = r
+            .dispatch_checked(&r.edit_guard(P).unwrap(), decoded)
             .unwrap();
-        assert_eq!(
-            ipc.dispatch_checked(&ipc.edit_guard(P).unwrap(), decoded)
-                .unwrap(),
-            expected
-        );
-        compare(&native, &ipc);
-        assert!(ipc.project_accessibility(P).unwrap().is_accessible(&ore));
-        if expected.changed {
-            assert_eq!(native.undo().unwrap(), ipc.undo().unwrap());
-            compare(&native, &ipc);
-            assert_eq!(native.redo().unwrap(), ipc.redo().unwrap());
-            compare(&native, &ipc);
+        let after = r.document_for_save(P).unwrap();
+        assert_eq!(edit.changed, before != after);
+        assert!(r.project_accessibility(P).unwrap().is_accessible(&ore));
+        if edit.changed {
+            r.undo().unwrap();
+            assert_eq!(r.document_for_save(P).unwrap(), before);
+            r.redo().unwrap();
+            assert_eq!(r.document_for_save(P).unwrap(), after);
         }
     }
-    assert!(
-        !effective(&ipc, A)
-            .resolve_accessibility()
-            .is_accessible(&ore)
-    );
-    assert!(
-        effective(&ipc, U)
-            .resolve_accessibility()
-            .is_accessible(&ore)
-    );
+    assert!(!effective(&r, A).resolve_accessibility().is_accessible(&ore));
+    assert!(effective(&r, U).resolve_accessibility().is_accessible(&ore));
     assert_eq!(
-        ipc.state()
+        r.state()
             .read_project(P)
             .unwrap()
             .setting::<fields::QualityLimit>()

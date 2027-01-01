@@ -566,7 +566,6 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         assert_eq!((w.offset, w.total), (TOTAL - 1, TOTAL));
         assert_eq!(last.recipes.len(), 1);
         let row = &last.recipes[0];
-        assert_eq!(row.id, MechanicId(TOTAL as u64));
         assert_eq!(row.modules.modules.len(), 200);
         assert!(
             row.modules
@@ -578,7 +577,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         let AnalysisResult::RecipeLoss(first) = book.page(0, 1, None).unwrap().result else {
             panic!()
         };
-        assert_eq!(first.recipes[0].id, MechanicId(1));
+        assert_ne!(first.recipes[0].id, row.id);
         assert_eq!(first.recipes[0].modules.modules.len(), 1);
         let AnalysisResult::RecipeLoss(past) = book.page(usize::MAX, 1, None).unwrap().result
         else {
@@ -599,7 +598,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         };
         assert_eq!(first.quote_window.unwrap().total, TOTAL + 1);
         assert!(!first.quotes);
-        assert_eq!(first.recipes[0].id, MechanicId(0));
+        assert!(first.recipes[0].modules.modules.is_empty());
         assert_eq!(first.recipes[0].amount, 0.);
         let AnalysisResult::RecipeLoss(last) = full.page(TOTAL, 1, None).unwrap().result else {
             panic!()

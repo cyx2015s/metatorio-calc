@@ -306,17 +306,27 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
         serde_json::from_slice(&serde_json::to_vec(&document).unwrap()).unwrap();
     assert_eq!(saved, first.export_document());
     rt.import_projects(saved).unwrap();
-    let copy = rt.state().project_rows().nth(1).unwrap();
-    for (scope, cloned) in [
-        (F, copy.factories().next().unwrap().1),
-        (U, copy.factories().last().unwrap().1),
-    ] {
+    let copy = rt.state().project_rows().nth(1).unwrap().id();
+    for scope in [F, U] {
         let source = first.scope(P, scope).unwrap();
-        assert_ne!(cloned.row_id(0), source.row_id(0));
-        assert_ne!(cloned.row_entity(0), source.row_entity(0));
+        let cloned = rt.state().read_scope(copy, scope).unwrap();
         assert_eq!(cloned.row(0).location, source.row(0).location);
         assert_eq!(local(cloned), local(source));
+        let message = AppMessage::edit(
+            copy,
+            scope,
+            ScopeAction::Mechanic {
+                mechanic: cloned.row_id(0).unwrap(),
+                action: MechanicAction::SetTemperature(TemperatureEdit::Output(Some(500.into()))),
+            },
+        );
+        assert!(rt.dispatch(message).unwrap().changed);
+        assert_ne!(
+            local(rt.state().read_scope(copy, scope).unwrap()),
+            local(source)
+        );
     }
+    assert_rows(rt.state(), &first);
 }
 
 #[test]

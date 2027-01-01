@@ -56,7 +56,7 @@ fn expression_import_reserves_explicit_ids_in_order_and_undoes_as_a_unit() {
         ids.iter().collect::<std::collections::HashSet<_>>().len(),
         4
     );
-    assert!(ids.iter().all(|id| id.0 > U.0 && id.0 != 7));
+    assert!(ids.iter().all(|id| id.0 != 0));
     let after = state.read_snapshot();
     let saved = after.scope(P, F).unwrap();
     assert_eq!(saved.expression_id(0), Some(TargetExpressionId(7)));

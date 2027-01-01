@@ -2,7 +2,7 @@
 //! table must not turn off force restrictions in solvers or old documents.
 #[path = "support/route.rs"]
 mod route;
-use metatorio_core::{Accessible, DualVar, IdWithQuality, Location};
+use metatorio_core::{Accessible, DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::profile::{context_id, prepare};
 use metatorio_runtime::SelectionEdit;
 #[cfg(feature = "highs")]
@@ -10,14 +10,15 @@ use metatorio_runtime::analysis::{Budget, Indicator, LinearIndicator, LinearTerm
 use metatorio_runtime::*;
 use serde_json::{Value, json};
 
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: FactoryId = FactoryId(3);
-const ROW: MechanicId = MechanicId(4);
-const LOCAL: MechanicId = MechanicId(5);
-
-fn recipe(name: &str, machine: &str) -> Value {
-    json!({"type":"recipe","recipe":IdWithQuality::from(name),"machine":IdWithQuality::from(machine)})
+#[path = "support/force.rs"]
+mod force;
+use force::{F, LOCAL, P, ROW, U};
+fn recipe(name: &str, machine: &str) -> RecipeMechanic {
+    RecipeMechanic {
+        recipe: name.into(),
+        machine: machine.into(),
+        ..Default::default()
+    }
 }
 
 fn replacement() -> Value {
@@ -54,17 +55,11 @@ fn load(mut selection: Value, doc: AppDocument) -> Runtime {
     rt
 }
 
-fn document(row: Value) -> AppDocument {
-    let target = DualVar::item("part".into());
-    serde_json::from_value(json!({"projects":[{
-        "id":P,"context_id":"force","settings":{"all_accessible":true},
-        "planning":{"preserve_existing_mechanics":true},
-        "factories":[{"id":F,"targets":[{"id":6,"flow":target,"amount":1}],
-            "mechanics":[{"id":ROW,"enabled":true,"mechanic":row}]}],
-        "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::space(),"flow":target},"amount":1}],
-            "mechanics":[{"id":LOCAL,"enabled":true,"mechanic":{
-                "type":"local","location":Location::space(),"mechanic":row}}]}]
-    }]})).unwrap()
+fn document(row: RecipeMechanic) -> AppDocument {
+    let activity = LocalActivity::recipe(row);
+    let mut doc = force::pair(DualVar::item("part".into()), activity.clone(), activity);
+    doc.projects[0].planning.preserve_existing_mechanics = true;
+    doc
 }
 
 #[cfg(feature = "highs")]
@@ -99,7 +94,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
     let disabled = json!({"disabled_recipes":["locked"]});
     let modules = |config: Value| {
         let mut row = recipe("assemble", "upgraded");
-        row["module_config"] = config;
+        row.module_config = serde_json::from_value(config).unwrap();
         row
     };
     let hidden_module = IdWithQuality::from("script-module");
@@ -189,23 +184,15 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             ))),
             key,
         );
-        let edit = |row: &Value| {
-            let activity: metatorio_core::LocalActivity =
-                serde_json::from_value(row.clone()).unwrap();
-            let recipe = activity.components();
-            assert_eq!(recipe.kind, MechanicKind::Recipe);
+        let edit = |recipe: &RecipeMechanic| {
             universe(
                 NewMechanic {
                     kind: MechanicKind::Recipe.into(),
                     fields: vec![
-                        MechanicAction::Select(SelectionEdit::Recipe(
-                            recipe.recipe.unwrap().clone(),
-                        )),
-                        MechanicAction::Select(SelectionEdit::Machine(
-                            recipe.machine.unwrap().clone(),
-                        )),
+                        MechanicAction::Select(SelectionEdit::Recipe(recipe.recipe.clone())),
+                        MechanicAction::Select(SelectionEdit::Machine(recipe.machine.clone())),
                         MechanicAction::Module(ModuleAction::ReplaceConfig {
-                            config: recipe.modules.unwrap().clone().into(),
+                            config: recipe.module_config.clone().into(),
                         }),
                     ],
                 }
@@ -360,14 +347,30 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     let flow = DualVar::item("script-module".into());
     let project = &mut doc.projects[0];
     project.planning.preserve_existing_mechanics = false;
-    project.factories_mut().next().unwrap().target_expressions = serde_json::from_value(json!([{
-        "id":8,"terms":[{"id":9,"flow":flow,"coefficient":1},{"id":10,"flow":flow,"coefficient":-1}]
-    }]))
-    .unwrap();
-    project.factories_mut().last().unwrap().external_inputs = serde_json::from_value(json!([{
-        "id":11,"flow":{"location":Location::space(),"flow":flow},"penalty":0
-    }]))
-    .unwrap();
+    // The item has opposite signs at two distinct ports. Dropping the
+    // placement before checking availability would hide both.
+    let orbit = metatorio_core::Resource::new(Location::space(), flow.clone());
+    project.scopes[0].target_expressions.push(TargetExpression {
+        id: TargetExpressionId(8),
+        constant: 0.,
+        terms: vec![
+            TargetTerm {
+                id: TargetTermId(9),
+                flow: flow.into(),
+                coefficient: 1.,
+            },
+            TargetTerm {
+                id: TargetTermId(10),
+                flow: orbit.clone(),
+                coefficient: -1.,
+            },
+        ],
+    });
+    project.scopes[1].external_inputs.push(ExternalInput {
+        id: ExternalInputId(11),
+        flow: orbit,
+        penalty: 0.,
+    });
     let mut rt = load(reserved(), doc.clone());
     reject(rt.solve(P, F), "script-module");
     reject(rt.solve(P, U), "script-module");

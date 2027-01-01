@@ -158,7 +158,10 @@ pub(super) fn interior(snap: AnalysisSnapshot) {
     assert_eq!(p.quote_window.unwrap().total, 1198);
     let fills: Vec<_> = p.recipes.iter().map(|r| r.modules.modules.len()).collect();
     assert_eq!(fills, [510, 512, 514]);
-    assert_eq!(p.recipes[1].id, MechanicId(510));
+    let AnalysisResult::RecipeLoss(overlap) = book.page(510, 1, None).unwrap().result else {
+        panic!()
+    };
+    assert_eq!(overlap.recipes[0].id, p.recipes[1].id);
     assert!((p.recipes[1].amount - 1.).abs() < 1e-8);
     assert_eq!(p.recipes[0].amount, 0.);
     assert_eq!(p.recipes[2].amount, 0.);

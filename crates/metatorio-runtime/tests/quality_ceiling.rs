@@ -1,6 +1,8 @@
 //! The LP must not change after writing a high quality plan, or after
 //! an unrelated toggle happens to reconcile the same configuration.
-use metatorio_core::{Accessible, DualVar, IdWithQuality};
+use metatorio_core::{
+    Accessible, DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic, Resource,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::settings::{SettingField as _, fields};
@@ -37,13 +39,53 @@ fn base_document() -> AppDocument {
         node,
         unlocked: true,
     });
-    serde_json::from_value(json!({"schema_version":{"game":"factorio","requires":[]},"projects":[{"id":1,"context_id":"game",
-       "settings":{"quality_limit":"normal","all_accessible":false,"milestones":milestones},
-       "factories":[{"id":2,"strict_source":true,
-          "targets":[{"id":4,"flow":{"Item":q("part","normal")},"amount":1.0}],
-          "external_inputs":[{"id":5,"flow":{"Item":q("ore","normal")},"penalty":1.0},
-              {"id":6,"flow":"Electricity","penalty":0.0}]}]}]}))
-    .unwrap()
+    let mut base = FactoryDocument {
+        id: F,
+        strict_source: true,
+        ..Default::default()
+    };
+    base.targets.push(FlowTarget {
+        id: TargetId(4),
+        flow: DualVar::item("part".into()).into(),
+        amount: 1.,
+    });
+    base.external_inputs = vec![
+        ExternalInput {
+            id: ExternalInputId(5),
+            flow: DualVar::item("ore".into()).into(),
+            penalty: 1.,
+        },
+        ExternalInput {
+            id: ExternalInputId(6),
+            flow: DualVar::electricity().into(),
+            penalty: 0.,
+        },
+    ];
+    AppDocument::from_projects(vec![ProjectDocument {
+        id: P,
+        context_id: Some("game".into()),
+        scopes: vec![base],
+        settings: ProjectSettings {
+            quality_limit: Some("normal".into()),
+            all_accessible: false,
+            milestones: milestones.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }])
+}
+
+fn disabled_row(id: u64, quality: &str, orbit: bool) -> ProductionEntry {
+    let activity = LocalActivity::recipe(RecipeMechanic {
+        machine: q("assembler", quality),
+        recipe: "part".into(),
+        ..Default::default()
+    });
+    ProductionEntry {
+        id: MechanicId(id),
+        enabled: false,
+        mechanic: analysis::PlanColumn::placed(activity, orbit.then(Location::space)),
+    }
 }
 
 fn setup() -> Runtime {
@@ -146,20 +188,39 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
         let p = &mut doc.projects[0];
         let rare = q("gain", "rare");
         match path {
-            "preferred"=>p.planning.machine_preferences.push(q("assembler","rare")),
-            "module"=>p.planning.enumerate_modules.push(rare),
-            "tower"|"tower-module"=>{
-                let mut b=metatorio_core::BeaconConfig::default();
-                if path=="tower" { b.beacon=q("b","rare"); } else {b.modules.push((rare,0));}
-                let mut template=document::AutoBeaconPlan::default();template.module_config.beacons.push(b);
+            "preferred" => p.planning.machine_preferences.push(q("assembler", "rare")),
+            "module" => p.planning.enumerate_modules.push(rare),
+            "tower" | "tower-module" => {
+                let mut b = metatorio_core::BeaconConfig::default();
+                if path == "tower" {
+                    b.beacon = q("b", "rare");
+                } else {
+                    b.modules.push((rare, 0));
+                }
+                let mut template = document::AutoBeaconPlan::default();
+                template.module_config.beacons.push(b);
                 p.planning.enumerate_beacons.push(template);
             }
-            "major"=>p.settings.major_quality="rare".into(),
-            "other-factory"=>p.scopes.push(serde_json::from_value(json!({"id":44,
-                "targets":[{"id":45,"amount":1.0,"flow":{"flow":{"Item":q("part","rare")}}}]})).unwrap()),
-            "located"=>p.scopes.push(serde_json::from_value(json!({"id":77,
-                "external_inputs":[{"id":78,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","rare")}},"penalty":1.0}]})).unwrap()),
-            _=>unreachable!()
+            "major" => p.settings.major_quality = "rare".into(),
+            "other-factory" => p.scopes.push(FactoryDocument {
+                id: FactoryId(44),
+                targets: vec![FlowTarget {
+                    id: TargetId(45),
+                    flow: DualVar::item(q("part", "rare")).into(),
+                    amount: 1.,
+                }],
+                ..Default::default()
+            }),
+            "located" => p.scopes.push(FactoryDocument {
+                id: FactoryId(77),
+                external_inputs: vec![ExternalInput {
+                    id: ExternalInputId(78),
+                    flow: Resource::new(Location::space(), DualVar::item(q("ore", "rare"))),
+                    penalty: 1.,
+                }],
+                ..Default::default()
+            }),
+            _ => unreachable!(),
         }
         let mut r = Runtime::from_document(doc.clone()).unwrap();
         r.install_context("game".into(), game()).unwrap();
@@ -246,20 +307,25 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
         for cleanup in [true, false] {
             let mut doc = base_document();
             let p = &mut doc.projects[0];
-            let old = json!({"type":"recipe","machine":q("assembler","rare"),"recipe":q("part","normal")});
             let scope = FactoryId(44);
-            let location = universe.then(|| json!({"kind":"space"}));
-            let ore = json!({"location":location,"flow":{"Item":q("ore","normal")}});
-            p.scopes.push(
-                serde_json::from_value(json!({
-                    "id":scope,"strict_source":true,
-                    "targets":[{"id":46,"flow":ore,"amount":1.0}],
-                    "external_inputs":[{"id":47,"flow":ore,"penalty":0.5}],
-                    "mechanics":[{"id":45,"enabled":false,"mechanic":{"type":"local",
-                        "location":location,"activity":old}}]
-                }))
-                .unwrap(),
-            );
+            let ore = Resource::from(DualVar::item("ore".into()))
+                .at_default(universe.then(Location::space).as_ref());
+            p.scopes.push(FactoryDocument {
+                id: scope,
+                strict_source: true,
+                targets: vec![FlowTarget {
+                    id: TargetId(46),
+                    flow: ore.clone(),
+                    amount: 1.,
+                }],
+                external_inputs: vec![ExternalInput {
+                    id: ExternalInputId(47),
+                    flow: ore,
+                    penalty: 0.5,
+                }],
+                mechanics: vec![disabled_row(45, "rare", universe)].into(),
+                ..Default::default()
+            });
             let mut r = Runtime::from_document(doc.clone()).unwrap();
             r.install_context("game".into(), game()).unwrap();
             let effective = |r: &Runtime| {
@@ -279,10 +345,8 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
                     .apply(&mut r)
                     .unwrap();
                 assert!(result.changed);
-            } else if universe {
-                r.auto_plan(P, FactoryId(44)).unwrap();
             } else {
-                r.auto_plan(P, FactoryId(44)).unwrap();
+                r.auto_plan(P, scope).unwrap();
             }
             assert_eq!(
                 effective(&r).as_deref(),
@@ -309,30 +373,39 @@ const U: FactoryId = FactoryId(3);
 const DETACHED: FactoryId = FactoryId(4);
 
 fn implicit_document(universe: bool, local: bool) -> AppDocument {
-    let local_limit = json!([{"field":"quality_limit","value":"normal"}]);
-    let owner = if local {
-        local_limit.clone()
-    } else {
-        json!([])
-    };
-    let row = json!({"type":"recipe","machine":q("assembler","rare"),"recipe":q("part","normal")});
-    let mut doc: AppDocument = AppDocument::from_projects(
-        serde_json::from_value(json!([{
-            "id":1,"context_id":"game","settings":{"all_accessible":false},
-            "factories":[{"id":2},{"id":4,"overrides":local_limit}],
-            "universes":[{"id":3}]
-        }]))
-        .unwrap(),
-    );
-    let p = &mut doc.projects[0];
-    let location = universe.then(|| json!({"kind":"space"}));
-    p.scopes.push(
-        serde_json::from_value(json!({"id":5,"overrides":owner,
-        "mechanics":[{"id":6,"enabled":false,"mechanic":{"type":"local",
-            "location":location,"activity":row}}]}))
-        .unwrap(),
-    );
-    doc
+    let limit =
+        || serde_json::from_value(json!([{"field":"quality_limit","value":"normal"}])).unwrap();
+    AppDocument::from_projects(vec![ProjectDocument {
+        id: P,
+        context_id: Some("game".into()),
+        settings: ProjectSettings {
+            all_accessible: false,
+            ..Default::default()
+        },
+        scopes: vec![
+            FactoryDocument {
+                id: F,
+                ..Default::default()
+            },
+            FactoryDocument {
+                id: DETACHED,
+                overrides: limit(),
+                ..Default::default()
+            },
+            FactoryDocument {
+                id: U,
+                discover_sites: true,
+                ..Default::default()
+            },
+            FactoryDocument {
+                id: FactoryId(5),
+                overrides: if local { limit() } else { Default::default() },
+                mechanics: vec![disabled_row(6, "rare", universe)].into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }])
 }
 
 fn implicit_runtime(universe: bool, local: bool) -> Runtime {
@@ -447,10 +520,11 @@ fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
     let mut doc = implicit_document(true, false);
     let project = &mut doc.projects[0];
     project.context_id = None;
-    project.factories_mut().next().unwrap().targets.push(
-        serde_json::from_value(json!({"id":7,"flow":{"Item":q("part","rare")},"amount":1.0}))
-            .unwrap(),
-    );
+    project.scopes[0].targets.push(FlowTarget {
+        id: TargetId(7),
+        flow: DualVar::item(q("part", "rare")).into(),
+        amount: 1.,
+    });
     let mut r = Runtime::from_document(doc).unwrap();
     r.install_context("game".into(), game()).unwrap();
     r.set_active_context(Some("game".into()));
@@ -654,22 +728,37 @@ fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file(
 fn ceiling_read_pins_the_world_and_catalog_and_disambiguates_reused_ids() {
     let mut doc = implicit_document(true, false);
     let other = ProjectId(8);
-    doc.projects.push(
-        serde_json::from_value(json!({
-            "id":8,"context_id":"game",
-            "settings":{"all_accessible":false,"quality_limit":"absent"},
-            "factories":[{"id":2}],
-            "universes":[{"id":3,"overrides":[{"field":"all_accessible","value":true}]}]
-        }))
-        .unwrap(),
-    );
+    doc.projects.push(ProjectDocument {
+        id: other,
+        context_id: Some("game".into()),
+        settings: ProjectSettings {
+            all_accessible: false,
+            quality_limit: Some("absent".into()),
+            ..Default::default()
+        },
+        scopes: vec![
+            FactoryDocument {
+                id: F,
+                ..Default::default()
+            },
+            FactoryDocument {
+                id: U,
+                discover_sites: true,
+                overrides: serde_json::from_value(json!([{"field":"all_accessible","value":true}]))
+                    .unwrap(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
     let mut r = Runtime::from_document(doc).unwrap();
     let f = Some(F);
-    let u = Some(FactoryId(3));
+    let u = Some(U);
     let offline = r.quality_limit_task(P, f);
     r.install_context("game".into(), game()).unwrap();
     assert_eq!(offline().unwrap(), None);
     for (p, scope, expected) in [
+        (P, u, "rare"),
         (P, f, "rare"),       // shared floor from a disabled sibling
         (other, f, "normal"), // unknown saved limit
         (other, u, "rare"),   // sibling with local all-accessible
@@ -686,7 +775,7 @@ fn ceiling_read_pins_the_world_and_catalog_and_disambiguates_reused_ids() {
         );
     }
     assert!(matches!(
-        r.effective_quality_limit(P, u),
+        r.effective_quality_limit(other, Some(DETACHED)),
         Err(RuntimeError::FactoryNotFound { .. })
     ));
     let saved = r.quality_limit_task(other, f);
@@ -721,16 +810,9 @@ fn ceiling_read_pins_the_world_and_catalog_and_disambiguates_reused_ids() {
 // universe. Give the two rows the same file ID to exercise scope ownership.
 fn quality_pair(local: bool) -> Runtime {
     let mut doc = implicit_document(true, local);
-    doc.projects[0].scopes[0].mechanics.push(ProductionEntry {
-        id: MechanicId(6),
-        enabled: false,
-        mechanic: metatorio_core::LocalActivity::recipe(metatorio_core::RecipeMechanic {
-            machine: q("assembler", "normal"),
-            recipe: q("part", "normal"),
-            ..Default::default()
-        })
-        .into(),
-    });
+    doc.projects[0].scopes[0]
+        .mechanics
+        .push(disabled_row(6, "normal", false));
     Runtime::from_document(doc).unwrap()
 }
 

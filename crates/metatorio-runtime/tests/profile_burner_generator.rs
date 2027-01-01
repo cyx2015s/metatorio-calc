@@ -1,27 +1,27 @@
 //! A historical generator row is not a request to discard a fluid choice
 //! when its machine is replaced with a different force's burner prototype.
-use metatorio_core::{DualVar, IdWithQuality, Location};
+use metatorio_core::{DualVar, GeneratorMechanic, IdWithQuality, LocalActivity};
 use metatorio_data::profile::{context_id, prepare};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::*;
 use serde_json::json;
 
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: FactoryId = FactoryId(3);
-
-fn generator(machine: &str, fluid: &str, temperature: Option<i32>) -> serde_json::Value {
-    json!({"type":"generator","generator":IdWithQuality::from(machine),"fluid":fluid,"temperature":temperature})
+#[path = "support/force.rs"]
+mod force;
+use force::{F, P, U};
+fn generator(machine: &str, fluid: &str, temperature: Option<i32>) -> GeneratorMechanic {
+    GeneratorMechanic {
+        generator: machine.into(),
+        fluid: fluid.into(),
+        temperature: temperature.map(Into::into),
+    }
 }
-
-fn document(factory_row: &serde_json::Value, universe_row: &serde_json::Value) -> AppDocument {
-    serde_json::from_value(json!({"schema_version":{"game":"factorio","requires":[]},"projects":[{
-        "id":P,"context_id":"force","settings":{"all_accessible":true},
-        "factories":[{"id":F,"targets":[{"id":6,"flow":DualVar::electricity(),"amount":1}],
-            "mechanics":[{"id":4,"enabled":true,"mechanic":factory_row}]}],
-        "universes":[{"id":U,"targets":[{"id":7,"flow":{"location":Location::space(),"flow":DualVar::electricity()},"amount":1}],
-            "mechanics":[{"id":5,"enabled":true,"mechanic":{"type":"local","location":Location::space(),"mechanic":universe_row}}]}]
-    }]})).unwrap()
+fn document(a: &GeneratorMechanic, b: &GeneratorMechanic) -> AppDocument {
+    force::pair(
+        DualVar::electricity(),
+        LocalActivity::generator(a.clone()),
+        LocalActivity::generator(b.clone()),
+    )
 }
 
 fn runtime(machine: &str, fluid: &str, temperature: Option<i32>) -> Runtime {
@@ -29,7 +29,7 @@ fn runtime(machine: &str, fluid: &str, temperature: Option<i32>) -> Runtime {
     runtime_with_rows(&row, &row)
 }
 
-fn runtime_with_rows(factory_row: &serde_json::Value, universe_row: &serde_json::Value) -> Runtime {
+fn runtime_with_rows(factory_row: &GeneratorMechanic, universe_row: &GeneratorMechanic) -> Runtime {
     let burner = json!({
         "burner":{"type":"burner","fuel_categories":["chemical"],"fuel_inventory_size":1,"effectivity":1.},
         "energy_source":{"type":"electric","usage_priority":"secondary-output"},
@@ -164,7 +164,10 @@ fn offline_state_cannot_infer_that_a_new_machine_name_removes_the_inlet() {
 fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     let mut rt = runtime("new-generator", "", None);
     let before = rt.state().checkpoint();
-    let row = json!({"type":"generator","generator":IdWithQuality::new("new-generator", "rare")});
+    let row = GeneratorMechanic {
+        generator: IdWithQuality::new("new-generator", "rare"),
+        ..Default::default()
+    };
     let edit = AppMessage::edit(
         P,
         U,
@@ -178,7 +181,7 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     );
     assert!(rt.dispatch(edit).unwrap_err().to_string().contains("rare"));
     assert_eq!(rt.state().checkpoint(), before);
-    let normal = json!({"type":"generator","generator":IdWithQuality::from("new-generator")});
+    let normal = generator("new-generator", "", None);
     let rt = runtime_with_rows(&row, &normal);
     let review = rt.machine_review_snapshot(P, F).unwrap().inspect().unwrap();
     assert_eq!(review.issues.len(), 1);

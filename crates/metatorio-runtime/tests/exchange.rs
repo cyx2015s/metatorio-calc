@@ -58,17 +58,40 @@ fn open(input: FactoryDocument) -> Runtime {
 }
 
 fn factory() -> FactoryDocument {
-    serde_json::from_value(json!({
-            "id":F, "strict_source":true,"strict_sink":true,
-            "targets":[{"id":3, "flow":item("part"), "amount":4}],
-            "external_inputs":[
-                {"id":4, "flow":item("ore"), "penalty":2.0},
-                {"id":5, "flow":DualVar::electricity(), "penalty":1e-6}
-            ],
-            "mechanics":[{"id":6,"enabled":true,"mechanic":{
-                "type":"recipe","recipe":IdWithQuality::from("finish"),"machine":IdWithQuality::from("press")
-            }}]
-        })).unwrap()
+    FactoryDocument {
+        id: F,
+        strict_source: true,
+        strict_sink: true,
+        targets: vec![FlowTarget {
+            id: TargetId(3),
+            flow: item("part").into(),
+            amount: 4.,
+        }],
+        external_inputs: vec![
+            ExternalInput {
+                id: ExternalInputId(4),
+                flow: item("ore").into(),
+                penalty: 2.,
+            },
+            ExternalInput {
+                id: ExternalInputId(5),
+                flow: DualVar::electricity().into(),
+                penalty: 1e-6,
+            },
+        ],
+        mechanics: vec![ProductionEntry {
+            id: MechanicId(6),
+            enabled: true,
+            mechanic: metatorio_core::LocalActivity::recipe(metatorio_core::RecipeMechanic {
+                recipe: "finish".into(),
+                machine: "press".into(),
+                ..Default::default()
+            })
+            .into(),
+        }]
+        .into(),
+        ..Default::default()
+    }
 }
 
 fn capture(input: &FactoryDocument) -> SolveSnapshot {

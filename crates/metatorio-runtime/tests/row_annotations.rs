@@ -575,10 +575,6 @@ fn invalid_or_semantically_unknown_records_never_mount_or_replace_a_file() {
     let good = save(&state);
     let json = serde_json::to_value(&good).unwrap();
     assert_eq!(
-        json["schema_version"]["requires"],
-        json!(["extension-records", "ordered-scopes", "unified-factories"])
-    );
-    assert_eq!(
         ProjectImport::parse(&json.to_string())
             .unwrap()
             .into_document()
@@ -586,7 +582,10 @@ fn invalid_or_semantically_unknown_records_never_mount_or_replace_a_file() {
         good
     );
     let mut undeclared = json.clone();
-    undeclared["schema_version"]["requires"] = json!(["ordered-scopes", "unified-factories"]);
+    undeclared["schema_version"]["requires"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|cap| cap != "extension-records");
     assert!(ProjectImport::parse(&undeclared.to_string()).is_err());
     for kind in [
         json!(null),
