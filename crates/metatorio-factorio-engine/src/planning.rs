@@ -23,7 +23,13 @@ pub(crate) fn check_automatic(inputs: &FactoryInputs<'_>) -> Result<(), RuntimeE
         ));
     }
     metatorio_factorio_model::validate::validate_budgets(inputs.store, &frame.budgets)?;
-    metatorio_factorio_model::validate::profile::frame_profile(inputs.store, frame, false)?;
+    // Identify a bad order by its saved address. Binding a default planet
+    // is needed for settlement, but would point the editor at a different row.
+    metatorio_factorio_model::validate::profile::frame_profile(
+        inputs.store,
+        inputs.source(),
+        false,
+    )?;
     check_replacement(inputs)
 }
 

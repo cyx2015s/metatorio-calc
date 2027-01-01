@@ -458,7 +458,7 @@ impl FactoryInputs<'_> {
         use metatorio_factorio_model::ProductionEntry;
         metatorio_factorio_model::validate::profile::frame_profile(
             store,
-            universe_doc,
+            self.source(),
             !recipes_only && effective.planning.preserve_existing_mechanics,
         )?;
 
