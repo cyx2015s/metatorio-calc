@@ -4,8 +4,8 @@
 use super::{AnalysisReport, AnalysisRequest};
 use metatorio_extensions::Distribution;
 use metatorio_runtime::{
-    Diagnostic, ProjectImport,
-    analysis::{AnalysisQuery, AnalysisScope},
+    Diagnostic, FactoryId, ProjectImport,
+    analysis::AnalysisQuery,
     factorio::{Project, Selection},
 };
 use serde::Serialize;
@@ -39,7 +39,7 @@ pub(super) fn read(
     project_path: &Path,
     dump_path: &Path,
     project: Option<u64>,
-    scope: Option<AnalysisScope>,
+    scope: Option<FactoryId>,
 ) -> Result<Project, String> {
     let games = distribution.catalog.configured_games()?;
     let providers =
@@ -51,7 +51,7 @@ fn read_with(
     project_path: &Path,
     dump_path: &Path,
     project: Option<u64>,
-    scope: Option<AnalysisScope>,
+    scope: Option<FactoryId>,
     providers: &metatorio_runtime::analysis::inspection::Inspectors,
 ) -> Result<Project, String> {
     let file = ProjectImport::read(project_path).map_err(|e| e.to_string())?;
@@ -111,7 +111,7 @@ pub fn analyze_window(
     )?;
     let snapshot = project
         .runtime()
-        .analysis_task(project.id(), project.scope())
+        .factory_task(project.id(), project.scope())
         .and_then(|task| task.resolve())
         .map_err(|e| e.to_string())?;
     let saved = &snapshot.frame().budgets;

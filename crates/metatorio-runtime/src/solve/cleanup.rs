@@ -3,15 +3,14 @@
 
 use super::{Runtime, RuntimeError, SolveStatus, check_solve_cancelled, support};
 use crate::{
-    DispatchResult, MechanicId,
-    analysis::AnalysisSnapshot,
+    DispatchResult, FactorySnapshot, MechanicId,
     message::{CleanupAction, RuntimeCommand},
     universe::{solve_universe_inner, solve_universe_probe},
 };
 use std::collections::{HashMap, HashSet};
 
 pub struct PreparedCleanup {
-    snapshot: AnalysisSnapshot,
+    snapshot: FactorySnapshot,
     action: CleanupAction,
     usage: HashMap<MechanicId, f64>,
     witnesses: Vec<MechanicId>,
@@ -55,7 +54,7 @@ fn invalid_cleanup(description: String) -> RuntimeError {
     ))
 }
 
-impl AnalysisSnapshot {
+impl FactorySnapshot {
     /// Run off the state lock. Sorting never removes anything and needs no
     /// additional verification. Preserve the document's actual source mode.
     pub fn prepare_cleanup(self, action: CleanupAction) -> Result<PreparedCleanup, RuntimeError> {
@@ -68,7 +67,7 @@ impl AnalysisSnapshot {
             let result = solve_universe_inner(
                 &inputs,
                 doc,
-                Some(&self.edit_sessions.factory),
+                Some(&self.edit_sessions().factory),
                 removing.then_some(&mut hints),
                 None,
             )?;

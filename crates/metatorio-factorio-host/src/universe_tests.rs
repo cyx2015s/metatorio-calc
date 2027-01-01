@@ -4,8 +4,7 @@ use crate::{
     solve_jobs::SolveJobs,
 };
 use metatorio_runtime::{
-    FactoryId, ProjectId, Runtime, SolveResult, SolveStatus, document::AppDocument,
-    solve::Calculation,
+    FactoryId, FactorySnapshot, ProjectId, Runtime, SolveResult, SolveStatus, document::AppDocument,
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -244,12 +243,12 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                 .runtime
                 .lock()
                 .unwrap()
-                .calculation(project, key.1)
+                .factory_task(project, key.1)
                 .map_err(|e| e.to_string())
         };
         let compute = concrete.clone();
         let calls = calls.clone();
-        let calculate = move |snapshot: &Calculation| {
+        let calculate = move |snapshot: &FactorySnapshot| {
             let count = calls.fetch_add(1, Ordering::SeqCst);
             let mut runtime = compute
                 .runtime

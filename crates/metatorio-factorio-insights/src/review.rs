@@ -3,8 +3,7 @@
 use ecs_app::App;
 use metatorio_games::{Capability, Editor, Provider, Selected, Service};
 use metatorio_runtime::{
-    AppMessage, InspectionAction, SettingKey,
-    analysis::AnalysisScope,
+    AppMessage, FactoryId, InspectionAction, SettingKey,
     factorio::{self, Project, ScopeDraft, ScopePath},
     settings::{Definition, InspectionRegistry, Setting, SettingField, SettingImpact},
     state::{
@@ -113,7 +112,7 @@ fn visible<'a>(
 // handles. The parent and scope kind are part of the string identity.
 fn resolve(
     project: ReadProject<'_>,
-    owner: Option<AnalysisScope>,
+    owner: Option<FactoryId>,
     key: &str,
     provider: &<Review as Capability>::Provider,
 ) -> Result<Entity, String> {

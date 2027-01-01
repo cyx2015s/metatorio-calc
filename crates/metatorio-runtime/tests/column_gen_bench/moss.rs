@@ -178,7 +178,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
             mode.install(&mut rt);
             rt.install_context("bench".into(), store.clone()).unwrap();
             let prices = |rt: &Runtime| {
-                rt.analysis_snapshot(ProjectId(1), FactoryId(2))
+                rt.factory_snapshot(ProjectId(1), FactoryId(2))
                     .unwrap()
                     .analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
             };
@@ -307,7 +307,7 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
                     assert!(notes[0].contains("1/2"));
                 }
                 for scope in [FactoryId(2), FactoryId(3)] {
-                    let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+                    let snap = rt.factory_snapshot(ProjectId(1), scope).unwrap();
                     let current = snap
                         .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                         .unwrap();
@@ -443,7 +443,7 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
             use metatorio_runtime::analysis::AnalysisResult;
             let now = Instant::now();
             let book = runtime
-                .analysis_snapshot(ProjectId(1), FactoryId(2))
+                .factory_snapshot(ProjectId(1), FactoryId(2))
                 .unwrap()
                 .recipe_quotes(|_, _| {})
                 .unwrap();
@@ -578,7 +578,7 @@ fn kmauts_candidate_prices_can_page_seventy_million_fills() {
         for scope in [FactoryId(2), FactoryId(3)] {
             let now = Instant::now();
             let book = rt
-                .analysis_snapshot(ProjectId(1), scope)
+                .factory_snapshot(ProjectId(1), scope)
                 .unwrap()
                 .candidate_recipe_prices(|_, _| {})
                 .unwrap();

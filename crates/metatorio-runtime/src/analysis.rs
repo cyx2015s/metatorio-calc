@@ -21,7 +21,7 @@ pub use pricing::{
 pub use quotes::{QuoteWindow, RecipeQuotes};
 
 use crate::ExpandedVarId;
-use crate::solve::{SolveSnapshot, check_solve_cancelled};
+use crate::solve::{FactorySnapshot, check_solve_cancelled};
 use crate::{MechanicId, ProjectId, Runtime, RuntimeError};
 mod selection;
 use metatorio_production::analysis::{FrontierOptions, Model};
@@ -31,8 +31,7 @@ use schemars::JsonSchema;
 pub use selection::{Candidate, PlanColumn, PlanEntry};
 use serde::{Deserialize, Serialize};
 
-// A table has one identity regardless of how many sites its ports use.
-pub use crate::FactoryId as AnalysisScope;
+use crate::FactoryId;
 pub(crate) use selection::present_rows;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -60,7 +59,7 @@ pub enum AnalysisQuery {
 #[serde(deny_unknown_fields)]
 pub struct AnalysisRequest {
     pub project: ProjectId,
-    pub scope: AnalysisScope,
+    pub scope: FactoryId,
     /// Enumerate once, with the project's planning preferences and strict supply.
     pub candidates: bool,
     pub query: AnalysisQuery,
@@ -174,8 +173,6 @@ pub struct SupplyUsage {
     pub cost: f64,
 }
 
-pub type AnalysisSnapshot = SolveSnapshot;
-
 fn analysis_error(e: ResolutionError) -> RuntimeError {
     use ResolutionError::*;
     RuntimeError::InvalidValue(match e {
@@ -206,17 +203,7 @@ impl AnalysisSearch<'_> {
     }
 }
 
-impl Runtime {
-    pub fn analysis_snapshot(
-        &self,
-        project: ProjectId,
-        scope: AnalysisScope,
-    ) -> Result<AnalysisSnapshot, RuntimeError> {
-        self.analysis_task(project, scope)?.resolve()
-    }
-}
-
-impl AnalysisSnapshot {
+impl FactorySnapshot {
     /// A read-only provider sees effective values from the same frozen scope
     /// as the candidate plan, never the mutable host or the project default alone.
     pub fn inspection_settings(&self) -> &crate::LocalSettings {

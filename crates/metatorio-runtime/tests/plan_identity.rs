@@ -251,7 +251,7 @@ fn a_fresh_plan_snapshot_cannot_insert_a_delivery_to_space() {
             .dispatch(add_drop(Location::space(), ore.clone()))
             .is_err()
     );
-    let input = runtime.analysis_snapshot(P, SCOPE).unwrap();
+    let input = runtime.factory_snapshot(P, SCOPE).unwrap();
     let delivery = route::shipment(orbital_drop(), Location::space(), ore);
     assert!(input.publish(&mut runtime, &[delivery]).is_err());
     assert!(before.is_current(runtime.state()));

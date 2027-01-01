@@ -15,11 +15,7 @@ mod located;
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
 
-fn at(
-    host: &Arc<FactorioEditor>,
-    scope: impl Into<AnalysisScope>,
-    revision: u64,
-) -> PreviewRequest {
+fn at(host: &Arc<FactorioEditor>, scope: impl Into<FactoryId>, revision: u64) -> PreviewRequest {
     PreviewRequest {
         revision,
         ..request(host.as_ref(), PROJECT, scope)
@@ -369,7 +365,7 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
     let snapshot = {
         let runtime = host.runtime.lock().unwrap();
         let inputs = runtime.project_settings_snapshot(PROJECT).unwrap();
-        let snapshot = runtime.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
+        let snapshot = runtime.factory_snapshot(PROJECT, FACTORY).unwrap();
         assert_eq!(inputs.selected, snapshot.selected);
         assert_eq!(inputs.revision, snapshot.revision);
         snapshot
@@ -460,7 +456,7 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
     .unwrap();
     runtime.install_context("demo".into(), store).unwrap();
     let version = runtime.input_version();
-    let snapshot = runtime.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
+    let snapshot = runtime.factory_snapshot(PROJECT, FACTORY).unwrap();
     let state = FactorioEditor::default();
     *state.runtime.lock().unwrap() = runtime;
     let host = Arc::new(state);
@@ -597,7 +593,7 @@ async fn benchmark_mechanic_flow_pages() {
             .runtime
             .lock()
             .unwrap()
-            .solve_snapshot_inputs(PROJECT, FACTORY)
+            .factory_snapshot(PROJECT, FACTORY)
             .unwrap();
         reference.push(Some(mechanic_flow_from_snapshot(&full, *id).unwrap()));
     }

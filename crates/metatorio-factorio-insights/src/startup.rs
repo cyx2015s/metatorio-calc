@@ -150,7 +150,7 @@ impl Report {
 fn analyze(doc: &Project) -> Result<Report, String> {
     let snapshot = doc
         .runtime()
-        .solve_snapshot_inputs(doc.id(), doc.scope())
+        .factory_snapshot(doc.id(), doc.scope())
         .map_err(|e| e.to_string())?;
     let result = snapshot.solve().map_err(|e| e.to_string())?;
     if let SolveStatus::NotSolved { description, .. } = &result.status {

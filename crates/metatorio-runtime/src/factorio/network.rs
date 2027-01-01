@@ -2,7 +2,7 @@
 //! Providers may use the standard material graph or inspect the original
 //! mechanics, qualities, temperatures and prototypes themselves.
 
-use crate::{SolveSnapshot, SolveStatus};
+use crate::{FactorySnapshot, SolveStatus};
 pub use metatorio_factorio_output::{
     Solution,
     network::{
@@ -31,7 +31,7 @@ pub fn install_service(app: &mut ecs_app::App) {
 impl Network {
     /// Resolve the provider before starting the LP. No fallback on errors.
     pub fn analyze(
-        snapshot: &SolveSnapshot,
+        snapshot: &FactorySnapshot,
         provider: Option<&str>,
     ) -> Result<(String, FactoryClusterReport), String> {
         let selected = snapshot.games.select::<Network>(provider)?;
@@ -42,7 +42,7 @@ impl Network {
     }
 
     fn execute(
-        snapshot: &SolveSnapshot,
+        snapshot: &FactorySnapshot,
         provider: &<Network as Capability>::Provider,
     ) -> Result<FactoryClusterReport, String> {
         let solution = snapshot.solve().map_err(|e| format!("工厂求解失败: {e}"))?;
@@ -67,7 +67,7 @@ impl metatorio_games::Operation for Network {
         let id = document.scope();
         let snapshot = document
             .runtime()
-            .solve_snapshot_inputs(document.id(), id)
+            .factory_snapshot(document.id(), id)
             .map_err(|e| e.to_string())?;
         Ok(document.answer(Self::execute(&snapshot, selected.provider)?))
     }

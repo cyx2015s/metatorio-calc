@@ -20,9 +20,7 @@ use metatorio_data::{
 };
 use metatorio_runtime::factorio::browse::{Browser, Prototype};
 use metatorio_runtime::{
-    ScopedSolution,
-    analysis::AnalysisScope,
-    id::{FactoryId, ProjectId},
+    FactoryId, ProjectId, ScopedSolution,
     message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
     prototype::{
         effective_recipe_categories, effective_resource_category, fluid_fuel_info, fluid_tags,

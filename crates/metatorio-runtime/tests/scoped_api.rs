@@ -1,7 +1,7 @@
 //! Public calculations use one immutable World capture for the rows, catalog,
 //! and effective settings. Later edits must never reinterpret that capture.
 use metatorio_core::Resource;
-use metatorio_runtime::SolveSnapshot;
+use metatorio_runtime::FactorySnapshot;
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
 mod planner;
@@ -98,7 +98,7 @@ fn boost(runtime: &mut Runtime, target: FactoryId) {
     );
 }
 
-fn output(snapshot: &SolveSnapshot, quality: &str) -> f64 {
+fn output(snapshot: &FactorySnapshot, quality: &str) -> f64 {
     let preview = snapshot.preview();
     let m = &preview.mechanics[0];
     assert!(m.expansion.error.is_none(), "{m:?}");
@@ -116,8 +116,8 @@ fn output(snapshot: &SolveSnapshot, quality: &str) -> f64 {
 #[test]
 fn solve_and_preview_use_their_own_bonus_even_when_a_scope_id_is_reused() {
     let runtime = setup();
-    let original = runtime.solve_snapshot_inputs(P, U).unwrap();
-    let check = |snapshot: &SolveSnapshot, rate: f64| {
+    let original = runtime.factory_snapshot(P, U).unwrap();
+    let check = |snapshot: &FactorySnapshot, rate: f64| {
         let preview = snapshot.preview();
         assert_eq!(load(&snapshot.solve().unwrap()), 1. / rate);
         assert_eq!(output(snapshot, "normal"), rate);
@@ -134,7 +134,7 @@ fn solve_and_preview_use_their_own_bonus_even_when_a_scope_id_is_reused() {
         });
         assert!(!original.current(&other));
         boost(&mut other, id);
-        let snapshot = other.solve_snapshot_inputs(P, id).unwrap();
+        let snapshot = other.factory_snapshot(P, id).unwrap();
         assert_eq!(snapshot.frame().id, id);
         assert_eq!(load(&other.solve(P, id).unwrap()), 0.25);
         assert_eq!(load(&other.solve(P, peer).unwrap()), 0.5);
@@ -160,8 +160,8 @@ fn a_scope_owns_its_research_even_for_target_only_jobs_and_late_replay() {
         p["factories"][0]["overrides"] = json!([]);
         p["universes"][0]["overrides"] = json!([{"field":"all_accessible","value":true}]);
     });
-    let factory = rt.solve_snapshot_inputs(P, F).unwrap();
-    let universe = rt.solve_snapshot_inputs(P, U).unwrap();
+    let factory = rt.factory_snapshot(P, F).unwrap();
+    let universe = rt.factory_snapshot(P, U).unwrap();
     assert_eq!(factory.revision, universe.revision);
     assert_eq!(factory.accessibility_epoch, universe.accessibility_epoch);
     assert_eq!(factory.context_generation, universe.context_generation);
@@ -178,8 +178,8 @@ fn a_scope_owns_its_research_even_for_target_only_jobs_and_late_replay() {
 
     // Retain jobs built against the two prepared matrices, then swap the
     // scopes' settings. The replacement jobs must recheck production rules.
-    let local_job = rt.calculation(P, F).unwrap().resolve().unwrap();
-    let remote_job = rt.calculation(P, U).unwrap().resolve().unwrap();
+    let local_job = rt.factory_task(P, F).unwrap().resolve().unwrap();
+    let remote_job = rt.factory_task(P, U).unwrap().resolve().unwrap();
     assert!(local_job.has_cached_accessibility() && remote_job.has_cached_accessibility());
     for (scope, all) in [(F, true), (U, false)] {
         local(
@@ -199,26 +199,23 @@ fn a_scope_owns_its_research_even_for_target_only_jobs_and_late_replay() {
         assert_eq!(load(&late), old);
         assert!(!rt.cache_accessibility_if_current(&job));
     }
-    assert_eq!(
-        load(&metatorio_runtime::solve_snapshot(&factory).unwrap()),
-        1.
-    );
+    assert_eq!(load(&factory.solve().unwrap()), 1.);
     assert_eq!(load(&universe.solve().unwrap()), 0.5);
 }
 
 #[test]
 fn cancelled_cold_jobs_never_build_a_reachability_graph() {
     let rt = setup();
-    let factory = rt.solve_snapshot_inputs(P, F).unwrap();
-    let universe = rt.solve_snapshot_inputs(P, U).unwrap();
-    let local = rt.calculation(P, F).unwrap().resolve().unwrap();
-    let remote = rt.calculation(P, U).unwrap().resolve().unwrap();
+    let factory = rt.factory_snapshot(P, F).unwrap();
+    let universe = rt.factory_snapshot(P, U).unwrap();
+    let local = rt.factory_task(P, F).unwrap().resolve().unwrap();
+    let remote = rt.factory_task(P, U).unwrap().resolve().unwrap();
     assert!(!factory.graph().is_initialized());
     let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
     token.scope(|| {
         for error in [
-            metatorio_runtime::solve_snapshot(&factory).unwrap_err(),
+            factory.solve().unwrap_err(),
             universe.solve().unwrap_err(),
             local.solve().unwrap_err(),
             remote.solve().unwrap_err(),
@@ -256,7 +253,7 @@ fn snapshot_quality_uses_its_own_rows_and_only_shared_siblings() {
             resource: Resource::new(Location::space(), rare.clone()),
         }),
     );
-    let current = |r: &Runtime| r.solve_snapshot_inputs(P, U).unwrap();
+    let current = |r: &Runtime| r.factory_snapshot(P, U).unwrap();
     r.dispatch(local_target.clone()).unwrap();
     let previous = current(&r);
     r.undo().unwrap();
@@ -292,7 +289,7 @@ fn public_column_generation_uses_the_captured_scopes_reachability() {
     // recipe blocked by a milestone. An orphan with enabled=false cannot
     // become usable even with all_accessible, as it has no live grant.
     let recipe = Accessible::recipe("part".into());
-    let check = |snapshot: &SolveSnapshot, all: bool, cost: f64| {
+    let check = |snapshot: &FactorySnapshot, all: bool, cost: f64| {
         assert_eq!(snapshot.selected.settings.all_accessible, all);
         assert_eq!(snapshot.resolve_accessibility().is_accessible(&recipe), all);
         let plan = solve_autoplan_column_gen(snapshot, |_, _| {});
@@ -315,18 +312,14 @@ fn public_column_generation_uses_the_captured_scopes_reachability() {
             }
         });
         let cost = if bonus { 0.5 } else { 1. };
-        let before = runtime.solve_snapshot_inputs(P, U).unwrap();
+        let before = runtime.factory_snapshot(P, U).unwrap();
         check(&before, inherited, cost);
         local(
             &mut runtime,
             U,
             SettingAction::replace::<fields::AllAccessible>(!inherited),
         );
-        check(
-            &runtime.solve_snapshot_inputs(P, U).unwrap(),
-            !inherited,
-            cost,
-        );
+        check(&runtime.factory_snapshot(P, U).unwrap(), !inherited, cost);
         check(&before, inherited, cost);
     }
 }
@@ -345,9 +338,9 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
         });
     });
     PlanMode::Physical.install(&mut runtime);
-    let physical = runtime.analysis_snapshot(P, U).unwrap();
+    let physical = runtime.factory_snapshot(P, U).unwrap();
     PlanMode::Optimized.install(&mut runtime);
-    let priced = runtime.analysis_snapshot(P, U).unwrap();
+    let priced = runtime.factory_snapshot(P, U).unwrap();
     fn recipe(selected: &[impl PlanEntry]) -> &str {
         let [row] = selected else {
             panic!("expected one machine, got {}", selected.len());
@@ -396,7 +389,7 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     );
 
     // A new capture sees a cheaper recipe: four units per second at 0.25 each.
-    let current = runtime.solve_snapshot_inputs(P, U).unwrap();
+    let current = runtime.factory_snapshot(P, U).unwrap();
     let (planned, cost, _) = solve_autoplan_column_gen(&current, |_, _| {}).unwrap();
     assert_eq!(recipe(&planned), "part");
     assert_eq!(cost, 0.25);
@@ -437,7 +430,7 @@ fn universe_preview_reuses_only_the_matching_planets_solar_environment() {
             .collect();
         raw["projects"][0]["universes"][0]["mechanics"] = serde_json::Value::Array(rows);
     });
-    let snap = runtime.solve_snapshot_inputs(P, U).unwrap();
+    let snap = runtime.factory_snapshot(P, U).unwrap();
     let preview = snap.preview();
     assert_eq!(preview.mechanics.len(), 4);
     for (row, expected) in preview

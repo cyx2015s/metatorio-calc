@@ -536,7 +536,7 @@ pub(crate) mod tests {
                     r.dispatch(AppMessage::edit(project.id, universe.id, action))
                         .unwrap();
                 }
-                let snap = r.solve_snapshot_inputs(project.id, universe.id).unwrap();
+                let snap = r.factory_snapshot(project.id, universe.id).unwrap();
                 let inputs = snap.universe_inputs();
                 let warm = solve_universe_inner(&inputs, snap.frame(), Some(&session), None, None)
                     .unwrap();

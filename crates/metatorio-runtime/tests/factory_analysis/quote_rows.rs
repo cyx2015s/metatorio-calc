@@ -96,7 +96,7 @@ fn a_trace_order_stays_used_in_candidate_prices_and_after_adoption() {
             assert!(used.next().is_none());
         };
         let book = rt
-            .analysis_snapshot(PROJECT, scope)
+            .factory_snapshot(PROJECT, scope)
             .unwrap()
             .candidate_recipe_prices(|_, _| {})
             .unwrap();
@@ -120,7 +120,7 @@ fn pages_keep_local_emissions_budget_values_and_activity_costs() {
     let rt = model();
     for scope in SCOPES {
         for candidates in [false, true] {
-            let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
+            let s = rt.factory_snapshot(PROJECT, scope).unwrap();
             let query = if candidates {
                 AnalysisQuery::RecipeLoss
             } else {
@@ -222,9 +222,9 @@ fn repeated_price_edits_leave_both_quote_sources_pinned() {
         assert!(!result.changed);
         assert_eq!(result.existing_external_input.unwrap().penalty, 1e-6);
         assert!(before.is_current(rt.state()));
-        let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
+        let s = rt.factory_snapshot(PROJECT, scope).unwrap();
         s.recipe_quotes(|_, _| {}).unwrap();
-        rt.analysis_snapshot(PROJECT, scope)
+        rt.factory_snapshot(PROJECT, scope)
             .unwrap()
             .candidate_recipe_prices(|_, _| {})
             .unwrap();
@@ -251,7 +251,7 @@ fn measure_thermal_quote_windows() {
                 ))
                 .unwrap();
             }
-            let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
+            let s = rt.factory_snapshot(PROJECT, scope).unwrap();
             let start = Instant::now();
             let book = s.recipe_quotes(|_, _| {}).unwrap();
             let open = start.elapsed();

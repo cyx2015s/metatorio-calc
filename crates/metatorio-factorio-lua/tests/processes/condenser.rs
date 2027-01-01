@@ -42,7 +42,7 @@ fn check_delivery(rt: &Runtime, solved: &ScopedSolution, degrees: i32, recovered
     assert_eq!(purchase.resource, steam("A", degrees));
     near(purchase.amount, 1.);
     near(purchase.cost, 2.);
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+    let snapshot = rt.factory_snapshot(P, F).unwrap();
     let delivery = snapshot.delivery(solved).unwrap();
     let water = Resource::new(station("C"), DualVar::fluid("water".into(), [15.into(); 2]));
     let heat = Resource::new(station("C"), DualVar::resource(key("recovered")));

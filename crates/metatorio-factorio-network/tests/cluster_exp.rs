@@ -99,7 +99,7 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
         res.status
     );
 
-    let snapshot = rt.solve_snapshot_inputs(project_id, factory_id).unwrap();
+    let snapshot = rt.factory_snapshot(project_id, factory_id).unwrap();
     let solved = snapshot.delivery(&res).expect("求解回执校验失败");
     let g = extract_factory_graph(&solved, 45.0).expect("流图抽取失败");
     let internal_count = g.nodes.iter().filter(|n| n.role == Role::Activity).count();

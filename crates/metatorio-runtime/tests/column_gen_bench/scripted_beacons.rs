@@ -86,7 +86,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
                 rt.install_context("bench".into(), store.clone()).unwrap();
                 let project = ProjectId(1);
                 let factory = FactoryId(2);
-                let snapshot = rt.solve_snapshot_inputs(project, factory).unwrap();
+                let snapshot = rt.factory_snapshot(project, factory).unwrap();
                 let candidates = factory_candidates(&snapshot).unwrap();
                 let matching = candidates
                     .iter()
@@ -268,7 +268,7 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
                 (cost - 1.).abs() < 1e-9,
                 "invalid partial tower at cost {cost}"
             );
-            let candidates = factory_candidates(&rt.solve_snapshot_inputs(p, f).unwrap()).unwrap();
+            let candidates = factory_candidates(&rt.factory_snapshot(p, f).unwrap()).unwrap();
             assert!(
                 candidates
                     .iter()
@@ -289,7 +289,7 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
                 assert!(expected[i].contains(&format!("插件塔方案 {} 未参与规划", i + 1)));
                 assert!(expected[i].contains(*name), "{expected:?}");
             }
-            let snapshot = || rt.analysis_snapshot(p, f).unwrap();
+            let snapshot = || rt.factory_snapshot(p, f).unwrap();
             let candidates = snapshot().candidate_recipe_prices(|_, _| {}).unwrap();
             let quotes = snapshot().recipe_quotes(|_, _| {}).unwrap();
             for list in [
@@ -351,7 +351,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                 let mut rt = Runtime::from_document(input).unwrap();
                 mode.install(&mut rt);
                 rt.install_context("bench".into(), store.clone()).unwrap();
-                let snap = rt.solve_snapshot_inputs(p, f).unwrap();
+                let snap = rt.factory_snapshot(p, f).unwrap();
                 assert_eq!(
                     snap.resolve_accessibility().is_item_accessible("ordinary"),
                     bypass
@@ -384,7 +384,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                         .iter()
                         .all(|s| s.contains("里程碑") && s.contains("ordinary"))
                 );
-                let snapshot = || rt.analysis_snapshot(p, f).unwrap();
+                let snapshot = || rt.factory_snapshot(p, f).unwrap();
                 for (book, rows) in [
                     (
                         snapshot().candidate_recipe_prices(|_, _| {}).unwrap(),

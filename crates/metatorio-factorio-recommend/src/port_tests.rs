@@ -694,7 +694,7 @@ fn replay_at(
             ))
             .unwrap();
     }
-    runtime.solve_snapshot_inputs(p, f).unwrap().preview()
+    runtime.factory_snapshot(p, f).unwrap().preview()
 }
 
 #[test]

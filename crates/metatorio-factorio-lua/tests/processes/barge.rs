@@ -35,7 +35,7 @@ fn check_delivery(rt: &Runtime, result: &ScopedSolution) {
     // 24 for water, 9 for a 3x3 tank, 1 each for express and gas,
     // then 2 regular activities at 12 each.
     near(cost(result), 59.);
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+    let snapshot = rt.factory_snapshot(P, F).unwrap();
     let point = snapshot.delivery(result).unwrap();
     let dock = |body| Location::custom(ResourceId::new("barge.wharf", 1, body).unwrap());
     let water = |body| Resource::new(dock(body), DualVar::fluid("water".into(), [15.into(); 2]));

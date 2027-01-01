@@ -61,7 +61,7 @@ impl specta::Type for ScopedSolution {
 }
 
 impl ScopedSolution {
-    pub fn scope_key(&self) -> (ProjectId, crate::analysis::AnalysisScope) {
+    pub fn scope_key(&self) -> (ProjectId, crate::FactoryId) {
         (self.project, self.scope)
     }
 

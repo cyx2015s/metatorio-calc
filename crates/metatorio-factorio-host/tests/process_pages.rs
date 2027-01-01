@@ -8,8 +8,8 @@ use fixture::plating;
 use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, ProcessMechanic, Resource};
 use metatorio_factorio_host::app::{self, CatalogPin, FactorioEditor, ProcessQuery};
 use metatorio_runtime::{
-    AppMessage, DocumentUpdate, EditGuard, MechanicAction, MechanicKind, NewMechanic,
-    SelectionEdit, analysis::AnalysisScope, editor::EditorDocument,
+    AppMessage, DocumentUpdate, EditGuard, FactoryId, MechanicAction, MechanicKind, NewMechanic,
+    SelectionEdit, editor::EditorDocument,
 };
 use serde_json::json;
 use std::{collections::HashSet, sync::Arc};
@@ -72,7 +72,7 @@ fn point(current: u8, rack: u16) -> ProcessKey {
 async fn add_and_preview_rated(
     host: &Arc<FactorioEditor>,
     guard: EditGuard,
-    target: AnalysisScope,
+    target: FactoryId,
     location: Option<Location>,
     preset: NewMechanic,
 ) -> Result<ProcessMechanic, String> {

@@ -65,7 +65,7 @@ pub(super) fn with_cap_and_universe(doc: &mut AppDocument, cap: f64) {
 }
 
 pub(super) fn frontier(rt: &Runtime, scope: FactoryId, expected: f64, slots: usize) {
-    let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+    let snap = rt.factory_snapshot(ProjectId(1), scope).unwrap();
     let q = AnalysisQuery::Frontier {
         x: Indicator::Cost,
         y: Indicator::Machines,
@@ -225,7 +225,7 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
         };
         assert!((cost - 1.).abs() < 1e-8);
         assert_eq!(result.report.plan.as_ref().unwrap().candidates, 1201 - 3);
-        candidate_prices::interior(rt.analysis_snapshot(ProjectId(1), FactoryId(2)).unwrap());
+        candidate_prices::interior(rt.factory_snapshot(ProjectId(1), FactoryId(2)).unwrap());
         let scope = bench_factory(&rt);
         assert_eq!(
             scope.factory_entry(scope.index(MechanicId(65)).unwrap()),
@@ -303,7 +303,7 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
                 if apply {
                     let scope = FactoryId(2);
                     let snap = rt
-                        .analysis_task(ProjectId(1), scope)
+                        .factory_task(ProjectId(1), scope)
                         .unwrap()
                         .resolve()
                         .unwrap();
@@ -439,12 +439,12 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
             // Exact costing is representable. A distinct ID per physical
             // configuration is not. Never walk the catalyst product on the
             // way to reporting this limitation.
-            let snap = rt.analysis_snapshot(ProjectId(1), FactoryId(2)).unwrap();
+            let snap = rt.factory_snapshot(ProjectId(1), FactoryId(2)).unwrap();
             let Err(error) = snap.recipe_quotes(|_, _| {}) else {
                 panic!("expected overflow")
             };
             assert!(error.to_string().contains("可编号范围"), "{error}");
-            let snap = rt.analysis_snapshot(ProjectId(1), FactoryId(2)).unwrap();
+            let snap = rt.factory_snapshot(ProjectId(1), FactoryId(2)).unwrap();
             let Err(error) = snap.candidate_recipe_prices(|_, _| {}) else {
                 panic!("expected price index overflow")
             };
@@ -503,7 +503,7 @@ fn a_cold_mine_cannot_exhaust_the_thermal_recipe_quote_index() {
         );
 
         let book = rt
-            .analysis_snapshot(project, factory)
+            .factory_snapshot(project, factory)
             .unwrap()
             .recipe_quotes(|_, _| {})
             .unwrap();
@@ -538,7 +538,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         let mut rt = Runtime::from_document(d).unwrap();
         rt.install_context("bench".into(), store).unwrap();
         let book = rt
-            .analysis_snapshot(ProjectId(1), FactoryId(2))
+            .factory_snapshot(ProjectId(1), FactoryId(2))
             .unwrap()
             .recipe_quotes(|_, _| {})
             .unwrap();
@@ -589,7 +589,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         // Optimizing all candidates still includes the installed row. Only the
         // disabled fill is missing. The identical last fill now has zero loss.
         let full = rt
-            .analysis_snapshot(ProjectId(1), FactoryId(2))
+            .factory_snapshot(ProjectId(1), FactoryId(2))
             .unwrap()
             .candidate_recipe_prices(|_, _| {})
             .unwrap();
@@ -739,9 +739,9 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             let mut rt = Runtime::from_document(d).unwrap();
             rt.install_context("bench".into(), store.clone()).unwrap();
             for scope in [FactoryId(2), FactoryId(3)] {
-                let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+                let snap = rt.factory_snapshot(ProjectId(1), scope).unwrap();
                 candidate_prices::compare_ordinary_layout(
-                    rt.analysis_snapshot(ProjectId(1), scope).unwrap(),
+                    rt.factory_snapshot(ProjectId(1), scope).unwrap(),
                 );
                 let baseline = snap
                     .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})

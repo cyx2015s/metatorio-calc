@@ -4,7 +4,7 @@ use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, SolarMecha
 use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
 use metatorio_runtime::{FactoryId, MechanicId, analysis::*};
 
-const SCOPE: AnalysisScope = FactoryId(2);
+const SCOPE: FactoryId = FactoryId(2);
 
 fn report() -> AnalysisReport {
     let site = |amount, quality: &str, location| SupplyUsage {

@@ -177,7 +177,7 @@ fn a_passive_block_prices_every_outlet_even_if_the_host_has_no_bid() {
         for m in mechanics {
             close(m.amount, 0.5);
         }
-        let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+        let snapshot = rt.factory_snapshot(P, F).unwrap();
         let delivery = snapshot.delivery(&solution).unwrap();
         close(
             delivery.settlement.get(&inlet()).unwrap().exchange.purchase,

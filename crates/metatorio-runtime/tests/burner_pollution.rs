@@ -317,7 +317,7 @@ fn linear(measure: Measure, factor: f64) -> Indicator {
 #[test]
 fn no_internal_balances_escape_full_or_windowed_prices_and_emission_costs_arrive_once() {
     let rt = runtime(fixture(), vec![anonymous(2, 0.3, true)]);
-    let read = || rt.analysis_snapshot(P, FactoryId(2)).unwrap();
+    let read = || rt.factory_snapshot(P, FactoryId(2)).unwrap();
     for candidates in [false, true] {
         let report = read()
             .analyze(candidates, &AnalysisQuery::RecipeLoss, |_, _| {})
@@ -580,7 +580,7 @@ fn positive_and_negative_category_targets_cannot_turn_high_emissions_into_neutra
 #[test]
 fn frontier_reports_only_physical_tight_balances_and_both_ends_of_the_fuel_tradeoff() {
     let rt = runtime(fixture(), vec![anonymous(2, 1., true)]);
-    let read = rt.analysis_snapshot(P, FactoryId(2)).unwrap();
+    let read = rt.factory_snapshot(P, FactoryId(2)).unwrap();
     let query = AnalysisQuery::Frontier {
         x: Indicator::Pollution("pollution".into()),
         y: Indicator::Cost,
@@ -642,8 +642,8 @@ fn free_non_spent_surplus_can_cross_a_zero_target_without_losing_its_meter() {
         PrototypeStore::load(&data).unwrap(),
         vec![ok, bad(3, true, 1.), bad(4, false, 0.3)],
     );
-    let snapshot = rt.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let result = metatorio_runtime::solve_snapshot(&snapshot).unwrap();
+    let snapshot = rt.factory_snapshot(P, FactoryId(2)).unwrap();
+    let result = snapshot.solve().unwrap();
     near(check(&result, &[0.7, 0.]), 9.);
     let delivery = snapshot.delivery(&result).unwrap();
     // The converter supplied 150 kW. Only half was burned by a machine.
@@ -747,7 +747,7 @@ fn signed_exports_choose_the_cheapest_physical_direction_and_zero_has_no_port() 
                 let result = rt.solve(P, FactoryId(2)).unwrap();
                 let usage = [0.3, carbon, wood, y];
                 near(check(&result, &usage), cost);
-                let read = rt.analysis_snapshot(P, FactoryId(2)).unwrap();
+                let read = rt.factory_snapshot(P, FactoryId(2)).unwrap();
                 let report = read
                     .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                     .unwrap();
@@ -830,7 +830,7 @@ fn explicit_net_energy_targets_have_public_marginals_in_physical_watts() {
                 amount: mw * 1e6,
             });
             let rt = runtime(fixture(), vec![f]);
-            let read = rt.analysis_snapshot(P, FactoryId(2)).unwrap();
+            let read = rt.factory_snapshot(P, FactoryId(2)).unwrap();
             let report = read
                 .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                 .unwrap();
@@ -863,7 +863,7 @@ fn supporting_points_can_choose_different_directions_without_certifying_the_line
         tolerance: 1e-6,
     };
     let rt = runtime(fixture(), vec![doc]);
-    let read = rt.analysis_snapshot(P, FactoryId(2)).unwrap();
+    let read = rt.factory_snapshot(P, FactoryId(2)).unwrap();
     let report = read.analyze(false, &query, |_, _| {}).unwrap();
     serde_json::to_value(&report).unwrap();
     assert!(

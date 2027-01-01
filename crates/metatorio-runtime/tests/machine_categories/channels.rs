@@ -102,7 +102,7 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
                 .unwrap();
             assert_eq!(review.issues.len(), 1);
             assert!(review.issues[0].diagnostic.message.contains("AM1"));
-            let source = rt.analysis_snapshot(P, scope).unwrap();
+            let source = rt.factory_snapshot(P, scope).unwrap();
             let preview = source.preview();
             let entry = &preview.mechanics[0];
             assert!(entry.expansion.flows.is_none());
@@ -226,14 +226,14 @@ fn dormant_channels_stay_editable_but_do_not_supply_speed_or_occupy_space() {
     ] {
         let rt = configured(device, loadout.clone(), |_| {});
         let active = Some(ModuleReception { modules, beacons });
-        let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+        let snapshot = rt.factory_snapshot(P, F).unwrap();
         let local = editor::PreviewRows::new(&snapshot.store, &snapshot.game_state())
             .row(rt.state().read_scope(P, F).unwrap().row(0));
-        let universe = rt.solve_snapshot_inputs(P, U).unwrap().preview();
+        let universe = rt.factory_snapshot(P, U).unwrap().preview();
         for (scope, row) in [(F, &local), (U, &universe.mechanics[0])] {
             assert_eq!(row.expansion.reception, active);
             let result = rt
-                .analysis_snapshot(P, scope)
+                .factory_snapshot(P, scope)
                 .unwrap()
                 .analyze(false, &query, |_, _| {})
                 .unwrap();
@@ -396,7 +396,7 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
         factory.targets[0].amount = 4.5;
         universe.targets[0].amount = 4.5;
     });
-    let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     let rows = candidates
         .iter()
         .filter(|m| m.components().kind == MechanicKind::Recipe)

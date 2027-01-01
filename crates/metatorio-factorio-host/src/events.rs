@@ -2,8 +2,7 @@
 //! encodes the captured workspace identity or projects the numerical point.
 use crate::app::ContextList;
 use metatorio_runtime::{
-    Diagnostic, ProjectId, ScopedSolution,
-    analysis::AnalysisScope,
+    Diagnostic, FactoryId, ProjectId, ScopedSolution,
     solve::{AutoPlanProgress, WorkspaceId},
 };
 use metatorio_workspace::Signal;
@@ -40,7 +39,7 @@ pub struct AutoPlanProgressEvent {
     #[cfg_attr(feature="specta",specta(type=String))]
     pub session: WorkspaceId,
     pub project: ProjectId,
-    pub target: AnalysisScope,
+    pub target: FactoryId,
     pub run_id: u64,
     pub running: bool,
     #[serde(flatten)]
@@ -54,7 +53,7 @@ pub struct SolveError {
     #[cfg_attr(feature="specta",specta(type=String))]
     pub session: WorkspaceId,
     pub project: ProjectId,
-    pub target: AnalysisScope,
+    pub target: FactoryId,
     pub revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_generation: Option<u64>,

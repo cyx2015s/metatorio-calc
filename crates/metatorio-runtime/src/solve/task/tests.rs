@@ -6,7 +6,7 @@ const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
 const U: FactoryId = FactoryId(3);
 
-fn reject_stale(runtime: &mut Runtime, source: AnalysisSnapshot) {
+fn reject_stale(runtime: &mut Runtime, source: FactorySnapshot) {
     let before = runtime.state().checkpoint();
     assert!(!source.current(runtime));
     assert!(
@@ -51,7 +51,7 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let first = r.factory_task(P, F).unwrap();
     let second = r.factory_task(P, U).unwrap();
     let settings = r.settings_task(P, None).unwrap();
-    let pinned_catalog = first.source.installed.store.clone();
+    let pinned_catalog = first.store().clone();
     let graph = metatorio_core::build_graph(&pinned_catalog);
     assert!(!graph.is_initialized());
 
@@ -72,7 +72,6 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     assert_eq!(first.frame().id, F);
     assert!(first.frame().strict_source);
     assert_eq!(first.selected, effective(F));
-    assert_eq!(first.solve_generation, Some(0));
     assert_eq!(second.frame().id, U);
     assert!(second.frame().strict_sink);
     assert_eq!(second.selected, effective(U));
@@ -99,7 +98,7 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     reject_stale(&mut r, first);
     reject_stale(&mut r, second);
     let new = r.factory_task(P, F).unwrap().resolve().unwrap();
-    assert!(!new.frame.strict_source);
+    assert!(!new.frame().strict_source);
     assert!(!new.graph().shares_index(graph));
 }
 
@@ -112,14 +111,14 @@ fn replacing_an_identical_workspace_changes_only_the_document_lifetime() {
     r.replace_workspace(RuntimeState::new(doc).unwrap())
         .unwrap();
     let original = r.factory_task(P, F).unwrap().resolve().unwrap();
-    let first = r.calculation(P, F.into()).unwrap().numerical_key().unwrap();
+    let first = r.factory_task(P, F.into()).unwrap().numerical_key();
     let prior = r.state().read_snapshot();
     let before = r.edit_guard(P).unwrap();
     let next = r.state().clone();
     let unmounted = next.read_snapshot();
     r.replace_workspace(next).unwrap();
     let current = r.factory_task(P, F).unwrap().resolve().unwrap();
-    let second = r.calculation(P, F.into()).unwrap().numerical_key().unwrap();
+    let second = r.factory_task(P, F.into()).unwrap().numerical_key();
     assert_eq!(r.active_context(), Some("game"));
     assert!(original.graph().shares_index(current.graph()));
     assert_eq!(original.revision, current.revision);
@@ -137,8 +136,8 @@ fn replacing_an_identical_workspace_changes_only_the_document_lifetime() {
 #[test]
 fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     let mut r = runtime();
-    let task = r.analysis_task(P, F).unwrap();
-    let before = r.solve_snapshot_inputs(P, F).unwrap();
+    let task = r.factory_task(P, F).unwrap();
+    let before = r.factory_snapshot(P, F).unwrap();
     let published = r.state.read_snapshot();
     let mut next = published.export_document();
     next.projects[0]
@@ -157,7 +156,7 @@ fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     let job = task.resolve().unwrap();
     assert!(!job.current(&r));
     let old = &job;
-    assert!(old.frame.strict_source);
+    assert!(old.frame().strict_source);
     assert_eq!(r.state.revision(), before.revision);
     old.resolve_accessibility();
     assert!(!r.cache_accessibility_if_current(old));
@@ -198,32 +197,10 @@ fn pinned_plans_tolerate_sibling_edits_but_keep_the_full_source_check() {
         },
     ))
     .unwrap();
-    assert_eq!(r.state.solve_version(P, F), factory.solve_generation);
     reject_stale(&mut r, factory);
 }
 
-#[test]
-fn a_detached_plan_cannot_be_redirected_to_an_identical_sibling() {
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id": P,"context_id":"game",
-        "factories":[{"id":F, "name":"same"},{"id":4,"name":"same"}],
-        "universes":[{"id":U, "name":"same"},{"id":5,"name":"same"}]
-    }]}))
-    .unwrap();
-    let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("game".into(), catalog()).unwrap();
-    let mut factory = rt.solve_snapshot_inputs(P, F).unwrap();
-    let mut universe = rt.solve_snapshot_inputs(P, U).unwrap();
-    assert!(factory.current(&rt));
-    assert!(universe.current(&rt));
-    factory.frame.id = FactoryId(4);
-    universe.frame.id = FactoryId(5);
-    reject_stale(&mut rt, factory);
-    reject_stale(&mut rt, universe);
-    assert_eq!(rt.state.revision(), 0);
-}
-
-fn touch_header(rt: &mut Runtime, scope: AnalysisScope) {
+fn touch_header(rt: &mut Runtime, scope: FactoryId) {
     // Force a real display-only change. Restore the title without
     // invalidating the numerical inputs or changing the source rows.
     let before = rt.state.read_scope(P, scope).unwrap().name().to_owned();
@@ -240,23 +217,28 @@ fn touch_header(rt: &mut Runtime, scope: AnalysisScope) {
 #[test]
 fn a_touched_scope_rechecks_the_complete_planning_frame() {
     let mut r = runtime();
-    let mut ordinary = r.factory_task(P, F).unwrap().resolve().unwrap();
+    let ordinary = r.factory_snapshot(P, F).unwrap();
     touch_header(&mut r, F.into());
     assert!(ordinary.current(&r));
-    ordinary.frame.strict_source = false;
+    r.dispatch(AppMessage::edit(
+        P,
+        F,
+        crate::ScopeAction::SetStrictSource { strict: false },
+    ))
+    .unwrap();
     reject_stale(&mut r, ordinary);
-    let mut universe = r.solve_snapshot_inputs(P, U).unwrap();
+    let universe = r.factory_snapshot(P, U).unwrap();
     touch_header(&mut r, U.into());
     assert!(universe.current(&r));
-    // Forge the inconsistent settings from inside this private test.
-    // External callers cannot obtain mutable input access, even detached.
-    Arc::get_mut(&mut universe.inputs.0)
-        .unwrap()
-        .selected
-        .settings
-        .quality_limit = Some("rare".into());
+    r.dispatch(AppMessage::Settings {
+        project: P,
+        target: Some(U),
+        action: crate::SettingAction::replace::<crate::settings::fields::QualityLimit>(Some(
+            "rare".into(),
+        )),
+    })
+    .unwrap();
     reject_stale(&mut r, universe);
-    assert_eq!(r.state.revision(), 4);
 }
 
 #[test]
@@ -279,7 +261,7 @@ fn a_delayed_worker_prices_the_captured_ordinary_and_located_rows() {
     r.remove_context("game");
     let f = f.resolve().unwrap();
     let u = u.resolve().unwrap();
-    let SolveStatus::Solved { cost, .. } = solve_snapshot(&f).unwrap().status else {
+    let SolveStatus::Solved { cost, .. } = f.solve().unwrap().status else {
         panic!()
     };
     assert!((cost - 15.).abs() < 1e-6, "{cost}");
@@ -326,7 +308,6 @@ fn current_sync_and_removal_read_live_bindings_in_project_order() {
 }
 
 #[cfg(feature = "highs")]
-mod ambiguous;
 mod publication;
 
 #[test]
@@ -336,22 +317,16 @@ fn provider_reinstallation_rejects_stale_work_even_if_the_original_plugin_return
     let revision = runtime.state().revision();
     let f = runtime.factory_task(P, F).unwrap();
     let u = runtime.factory_task(P, U).unwrap();
-    let key = f.numerical_key().unwrap();
+    let key = f.numerical_key();
     runtime.install_games(original.clone()).unwrap();
-    assert_eq!(
-        runtime.factory_task(P, F).unwrap().numerical_key(),
-        Some(key)
-    );
+    assert_eq!(runtime.factory_task(P, F).unwrap().numerical_key(), key);
     let other = crate::factorio::bundled();
     runtime.install_games(other).unwrap();
     let old = f.resolve().unwrap();
     assert!(old.games.same_instance(&original));
     assert!(!old.current(&runtime));
     runtime.install_games(original).unwrap();
-    assert_ne!(
-        runtime.factory_task(P, F).unwrap().numerical_key(),
-        Some(key)
-    );
+    assert_ne!(runtime.factory_task(P, F).unwrap().numerical_key(), key);
     assert!(!old.current(&runtime));
     assert!(!u.resolve().unwrap().current(&runtime));
     assert_eq!(runtime.state().revision(), revision);

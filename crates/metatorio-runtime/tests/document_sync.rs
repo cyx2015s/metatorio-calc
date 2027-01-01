@@ -113,10 +113,10 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     assert_eq!(first.len(), 2);
     let pinned = first[&ProjectId(1)];
     let factory = runtime
-        .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
+        .factory_snapshot(ProjectId(1), FactoryId(2))
         .unwrap();
     let universe = runtime
-        .solve_snapshot_inputs(ProjectId(1), FactoryId(3))
+        .factory_snapshot(ProjectId(1), FactoryId(3))
         .unwrap();
     runtime.install_context("b".into(), store()).unwrap();
     assert_eq!(stamps(&runtime)[&ProjectId(4)], first[&ProjectId(4)]);
@@ -131,7 +131,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     assert_ne!(replaced[&ProjectId(4)], switched[&ProjectId(4)]);
     assert_eq!(replaced[&ProjectId(5)], switched[&ProjectId(5)]);
     // Finishing an old job after a reinstall must never give it the new stamp.
-    let ordinary = solve_snapshot(&factory).unwrap();
+    let ordinary = factory.solve().unwrap();
     let located = universe.solve().unwrap();
     for report in [&ordinary.report, &located.report] {
         assert_eq!(report.context_generation, Some(pinned));

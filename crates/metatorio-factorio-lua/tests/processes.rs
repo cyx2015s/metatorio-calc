@@ -282,7 +282,7 @@ fn technology_and_both_sites_gate_discovery_and_downstream_unlocks() {
             unlocked
         );
         let rows =
-            factory_candidates(&rt.solve_snapshot_inputs(project, FactoryId(2)).unwrap()).unwrap();
+            factory_candidates(&rt.factory_snapshot(project, FactoryId(2)).unwrap()).unwrap();
         assert_eq!(
             rows.iter().any(|r| r.components().process == Some(&key)),
             unlocked

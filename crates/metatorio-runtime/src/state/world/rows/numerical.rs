@@ -1,10 +1,9 @@
 //! Read a right-hand side only if the *ordered* matrix inputs are unchanged.
-//! A detached draft can change without a revision bump. A World row can be
-//! re-created under an old file ID. Neither revision nor IDs prove equality.
+//! A file ID can be reused. Check the frozen rows and current coefficients.
 use super::*;
 
 impl FactoryFrame {
-    fn live_values(&self, live: read::ReadScope<'_>) -> Option<Vec<f64>> {
+    pub(crate) fn world_values(&self, live: read::ReadScope<'_>) -> Option<Vec<f64>> {
         let (w, id) = (live.w, live.id);
         if !w
             .get::<FrozenRows<ProductionEntry>>(id)?
@@ -12,7 +11,12 @@ impl FactoryFrame {
         {
             return None;
         }
-        if !self.supports_rhs_only(live.strict_source(), live.strict_sink(), live.budgets())
+        if live.factory_environment() != &self.environment
+            || live.discover_sites() != self.discover_sites
+            || !self.budgets.is_empty()
+            || !live.budgets().is_empty()
+            || self.strict_source != live.strict_source()
+            || self.strict_sink != live.strict_sink()
             || live.target_count() != self.targets.len()
             || live.expression_count() != self.target_expressions.len()
             || live.external_input_count() != self.external_inputs.len()
@@ -34,65 +38,5 @@ impl FactoryFrame {
             values.push(part::<Constant>(w, e).0);
         }
         Some(values)
-    }
-
-    fn supports_rhs_only(
-        &self,
-        source: bool,
-        sink: bool,
-        budgets: &[crate::analysis::Budget],
-    ) -> bool {
-        self.budgets.is_empty()
-            && budgets.is_empty()
-            && source == self.strict_source
-            && sink == self.strict_sink
-    }
-
-    fn rhs_for(&self, draft: &Self) -> Option<Vec<f64>> {
-        if !self.mechanics.same_storage(&draft.mechanics) {
-            return None;
-        }
-        if !self.supports_rhs_only(draft.strict_source, draft.strict_sink, &draft.budgets)
-            || self.targets.len() != draft.targets.len()
-            || self.target_expressions.len() != draft.target_expressions.len()
-            || self.external_inputs != draft.external_inputs
-        {
-            return None;
-        }
-        let mut values = Vec::with_capacity(self.targets.len() + self.target_expressions.len());
-        for (row, original) in draft.targets.iter().zip(&self.targets) {
-            if row.flow != original.flow {
-                return None;
-            }
-            values.push(row.amount);
-        }
-        for (expr, original) in draft
-            .target_expressions
-            .iter()
-            .zip(&self.target_expressions)
-        {
-            if expr.terms != original.terms {
-                return None;
-            }
-            values.push(expr.constant);
-        }
-        Some(values)
-    }
-}
-
-impl FactoryFrame {
-    pub(crate) fn world_values(&self, scope: read::ReadScope<'_>) -> Option<Vec<f64>> {
-        (scope.factory_environment() == &self.environment
-            && scope.discover_sites() == self.discover_sites)
-            .then_some(())?;
-        self.live_values(scope)
-    }
-
-    pub(crate) fn draft_values(&self, draft: &Self) -> Option<Vec<f64>> {
-        (draft.environment == self.environment
-            && draft.discover_sites == self.discover_sites
-            && draft.retained == self.retained)
-            .then_some(())?;
-        self.rhs_for(draft)
     }
 }

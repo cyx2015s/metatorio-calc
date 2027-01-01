@@ -305,7 +305,7 @@ fn located_terms_are_validated_and_used_in_universe_planning() {
     };
     close(price, base + 4.5);
     constrained_purchases(&planned.report, here.clone());
-    let s = rt.analysis_snapshot(PROJECT, UNIVERSE).unwrap();
+    let s = rt.factory_snapshot(PROJECT, UNIVERSE).unwrap();
     let AnalysisResult::RecipeLoss(report) = s
         .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
         .unwrap()
@@ -644,7 +644,7 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
     let rt = duplicate_rows(false, 2.);
     let f = rt.solve(PROJECT, FACTORY).unwrap();
     close(f.report.budgets[0].value, 2.);
-    let snapshot = rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
+    let snapshot = rt.factory_snapshot(PROJECT, FACTORY).unwrap();
     let rows = snapshot.frame().enabled_by_id().unwrap();
     assert!(
         rows.get(&MechanicId(0))
@@ -659,7 +659,7 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
     assert_eq!(mechanics[0].location, Some(Location::planet("nauvis")));
     close(u.report.budgets[0].value, 2.);
     for target in [FACTORY, UNIVERSE] {
-        let snapshot = rt.analysis_snapshot(PROJECT, target).unwrap();
+        let snapshot = rt.factory_snapshot(PROJECT, target).unwrap();
         let report = snapshot
             .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
             .unwrap();
@@ -704,7 +704,7 @@ fn repaired_aliases_have_the_same_solver_and_price_owners_on_both_entry_paths() 
             assert_eq!(rows.row_id(0), Some(used));
             assert_ne!(rows.row_id(1).unwrap(), used);
             let report = rt
-                .analysis_snapshot(PROJECT, target)
+                .factory_snapshot(PROJECT, target)
                 .unwrap()
                 .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                 .unwrap();

@@ -10,14 +10,13 @@ pub(crate) mod stocks;
 pub use answer::ScopedSolution;
 mod calculation;
 mod frame;
-pub use frame::{CapturedTable, FactoryEnvironment, FactoryFrame, ProductionFrame, Requirements};
+pub use frame::{FactoryEnvironment, FactoryFrame, ProductionFrame, Requirements};
 pub(crate) mod combustion;
 pub(crate) mod conversion;
 pub(crate) mod rockets;
 pub(crate) mod routing;
 use crate::ResolvedSettings;
 use crate::analysis::PlanColumn;
-pub use calculation::Calculation;
 use conversion::Origins;
 pub use conversion::{ResourceTransfer, add_conversion_flows};
 pub use metatorio_production::FailureReason;
@@ -26,7 +25,7 @@ mod modules;
 pub use modules::{BestModulesTask, PreparedBestModules};
 mod edit;
 mod task;
-pub use task::{ScopeSnapshot, SnapshotTask, SolveSnapshot};
+pub use task::{FactorySnapshot, FactoryTask, SettingsTask};
 mod files;
 pub mod planning;
 pub use planning::{AutoPlanReport, PlanMethod, PlanSummary};
@@ -107,7 +106,7 @@ pub struct SolveResult {
     #[serde(default)]
     pub revision: u64,
     pub project: ProjectId,
-    pub scope: crate::analysis::AnalysisScope,
+    pub scope: FactoryId,
     pub status: SolveStatus,
     /// 复算解与产生它的规划分别记录，二者可能使用不同规模的模型。
     pub report: SolveDiagnostics,
@@ -755,11 +754,11 @@ impl Runtime {
     }
 
     /// 同步构造完整输入。持有宿主锁时用 [Runtime::factory_task]，解锁后再解析。
-    pub fn solve_snapshot_inputs(
+    pub fn factory_snapshot(
         &self,
         project_id: ProjectId,
         factory_id: FactoryId,
-    ) -> Result<SolveSnapshot, RuntimeError> {
+    ) -> Result<FactorySnapshot, RuntimeError> {
         self.factory_task(project_id, factory_id)?.resolve()
     }
 
@@ -768,7 +767,7 @@ impl Runtime {
     pub fn effective_settings(
         &self,
         project: ProjectId,
-        target: crate::analysis::AnalysisScope,
+        target: FactoryId,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
         match self.context_store(project) {
             Ok(store) => self.state.resolved_inputs(project, Some(target), store),
@@ -782,7 +781,7 @@ impl Runtime {
     pub fn effective_quality_limit(
         &self,
         project: ProjectId,
-        target: Option<crate::analysis::AnalysisScope>,
+        target: Option<FactoryId>,
     ) -> Result<Option<String>, RuntimeError> {
         self.quality_limit_task(project, target)()
     }
@@ -792,7 +791,7 @@ impl Runtime {
     pub fn quality_limit_task(
         &self,
         project: ProjectId,
-        target: Option<crate::analysis::AnalysisScope>,
+        target: Option<FactoryId>,
     ) -> impl FnOnce() -> Result<Option<String>, RuntimeError> + Send + use<> {
         let source = self.state.project_context(project).map(|binding| {
             self.installed(binding)
@@ -839,7 +838,7 @@ impl Runtime {
     pub fn settings_snapshot(
         &self,
         project: ProjectId,
-        target: Option<crate::analysis::AnalysisScope>,
+        target: Option<FactoryId>,
     ) -> Result<ProjectSnapshot, RuntimeError> {
         self.settings_task(project, target)?.resolve()
     }
@@ -849,24 +848,23 @@ impl Runtime {
     pub fn solve(
         &self,
         project: ProjectId,
-        target: impl Into<crate::analysis::AnalysisScope>,
+        target: FactoryId,
     ) -> Result<ScopedSolution, RuntimeError> {
-        let input = self.calculation(project, target.into())?.resolve()?;
+        let input = self.factory_snapshot(project, target)?;
         let solved = input.solve()?;
         self.cache_accessibility_if_current(&input);
         Ok(solved)
     }
 
     /// Publish the plan once, then solve the committed table. Asynchronous
-    /// hosts instead capture [Runtime::analysis_task] and check the write.
+    /// hosts instead capture [Runtime::factory_task] and check the write.
     pub fn auto_plan(
         &mut self,
         project: ProjectId,
-        target: impl Into<crate::analysis::AnalysisScope>,
+        target: FactoryId,
     ) -> Result<ScopedSolution, RuntimeError> {
-        let target = target.into();
         let prepared = self
-            .analysis_snapshot(project, target)?
+            .factory_snapshot(project, target)?
             .prepare_auto_plan(|_| {})?;
         let report = prepared.publish(self)?.report;
         let mut result = self.solve(project, target)?;
@@ -888,7 +886,7 @@ impl Runtime {
                 target,
                 action,
             } => {
-                let snapshot = self.analysis_snapshot(*project, *target)?;
+                let snapshot = self.factory_snapshot(*project, *target)?;
                 let (written, witnesses) = snapshot.prepare_cleanup(*action)?.apply(self)?;
                 if !written.commands.contains(&RuntimeCommand::Recompute {
                     project: *project,
@@ -903,12 +901,6 @@ impl Runtime {
                 Ok(CommandEffect::Solve(result))
             }
         }
-    }
-}
-
-impl SolveSnapshot {
-    pub fn solve(&self) -> Result<ScopedSolution, RuntimeError> {
-        calculation::solve_document(self)
     }
 }
 
@@ -1070,7 +1062,7 @@ fn with_planning_notices<T>(
     result
 }
 
-impl SolveSnapshot {
+impl FactorySnapshot {
     pub(crate) fn planning_notices(&self, selected: &[PlanColumn]) -> Vec<String> {
         let access = self.resolve_accessibility();
         let mut notes = crate::auto_plan::fluids::planning_notices(
@@ -1131,7 +1123,7 @@ pub(crate) fn universe_failure(
 }
 
 fn plan_factory(
-    snapshot: &SolveSnapshot,
+    snapshot: &FactorySnapshot,
     mut progress: impl FnMut(AutoPlanProgress),
     search: planning::Search<'_>,
 ) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
@@ -1215,7 +1207,7 @@ fn plan_factory(
         |used, witnesses, expected| support::universe(&inputs, used, witnesses.iter(), expected),
     )
 }
-/// 项目级读取快照：与 [`SolveSnapshot`] 同构，但不需要工厂。
+/// 项目级读取快照：与 [`FactorySnapshot`] 同构，但不需要工厂。
 ///
 /// 供可达性 / 产能 / 里程碑排序等**只读重计算**在锁外执行——这些计算在
 /// 大型 mod 上下文里可能需要首次构建依赖图，不应占着 runtime 锁。
@@ -1243,12 +1235,7 @@ impl std::ops::Deref for ProjectSnapshot {
 pub struct ProjectInputs {
     pub games: metatorio_games::Games,
     session: WorkspaceId,
-    // Stable even when the detached factory rows are used for draft solves.
-    target: Option<crate::analysis::AnalysisScope>,
     pub project: ProjectId,
-    /// Numerical model lifetime for one tracked factory or universe.
-    /// Absent for general projections and out-of-transaction edits.
-    pub solve_generation: Option<u64>,
     /// 快照依据的文档版本。
     pub revision: u64,
     /// 可达性失效代次，在锁外缓存回写前校验。
@@ -1260,7 +1247,6 @@ pub struct ProjectInputs {
     installed: InstalledContext,
     /// 当可达性缓存未命中时，基于项目配置派生的计算选项。
     accessibility_options: AccessibilityOptions,
-    edit_sessions: Arc<EditSessions>,
     /// A hit from the bounded cache or a private result computed by a worker.
     /// Only completion under the original guard can publish it to the runtime.
     accessibility: OnceLock<Accessibility>,
@@ -1402,17 +1388,6 @@ pub(crate) fn check_solve_cancelled() -> Result<(), RuntimeError> {
     metatorio_tasks::check_cancelled().map_err(|_| RuntimeError::SolveCancelled)
 }
 
-/// 纯函数求解：只依赖快照，不碰 `Runtime`、不持锁。可达性按需现算。
-///
-/// ```compile_fail,E0425
-/// fn mix(a: &metatorio_runtime::SolveSnapshot, b: &metatorio_runtime::ProjectSnapshot) {
-///     let _ = metatorio_runtime::solve_snapshot_with(a, b.resolve_accessibility());
-/// }
-/// ```
-pub fn solve_snapshot(snapshot: &SolveSnapshot) -> Result<ScopedSolution, RuntimeError> {
-    snapshot.solve()
-}
-
 impl ProjectSnapshot {
     // The version travels with every projection, including synchronous
     // snapshots, reports, paged quotes and prepared writes.
@@ -1447,9 +1422,9 @@ impl ProjectSnapshot {
     }
 }
 
-impl SolveSnapshot {
+impl FactorySnapshot {
     pub fn game_state(&self) -> GameState {
-        self.factory_game_state(&self.frame().environment)
+        self.factory_game_state(self.scope().factory_environment())
     }
 }
 
@@ -1511,7 +1486,7 @@ pub(crate) fn planning_options(
 
 /// Full physical choices, before compact grouping or pricing. Addressed
 /// operations remain distinct, including operations with identical recipes.
-pub fn factory_candidates(snapshot: &SolveSnapshot) -> Result<Vec<PlanColumn>, RuntimeError> {
+pub fn factory_candidates(snapshot: &FactorySnapshot) -> Result<Vec<PlanColumn>, RuntimeError> {
     let input = snapshot.universe_inputs();
     let (entries, _) = enumerate_universe_rows(
         &input,
@@ -1923,7 +1898,7 @@ mod tests {
                     }),
                 ))
                 .unwrap();
-            let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
+            let snapshot = runtime.factory_snapshot(project, factory).unwrap();
             snapshot.resolve_accessibility();
             let mut costs = [0.0; 3];
             for mode in [i % 3, (i + 1) % 3, (i + 2) % 3] {
@@ -1935,7 +1910,7 @@ mod tests {
                     crate::universe::solve_universe_inner(
                         &inputs,
                         inputs.parts().2,
-                        (mode == 1).then_some(&snapshot.edit_sessions.factory),
+                        (mode == 1).then_some(&snapshot.edit_sessions().factory),
                         None,
                         None,
                     )
@@ -3435,7 +3410,7 @@ mod tests {
                 )),
             ))
             .unwrap();
-        let snapshot = runtime.analysis_snapshot(project, factory.into()).unwrap();
+        let snapshot = runtime.factory_snapshot(project, factory.into()).unwrap();
         let mut updates = Vec::new();
         let (mechanics, report) = snapshot.plan(|update| updates.push(update)).unwrap();
         let solving = updates
@@ -3463,13 +3438,13 @@ mod tests {
             })
             .unwrap();
         let factory = first_factory(&runtime, project);
-        let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
-        let planning = runtime.analysis_snapshot(project, factory.into()).unwrap();
+        let snapshot = runtime.factory_snapshot(project, factory).unwrap();
+        let planning = runtime.factory_snapshot(project, factory.into()).unwrap();
         let token = metatorio_tasks::CancellationToken::default();
         token.cancel();
         token.scope(|| {
             assert!(matches!(
-                solve_snapshot(&snapshot),
+                snapshot.solve(),
                 Err(RuntimeError::SolveCancelled)
             ));
             assert!(matches!(
@@ -3478,7 +3453,7 @@ mod tests {
             ));
         });
         assert!(
-            solve_snapshot(&snapshot).is_ok(),
+            snapshot.solve().is_ok(),
             "cancellation must not leak into the next solve"
         );
     }
@@ -3536,9 +3511,9 @@ mod tests {
             .unwrap();
 
         // 冷缓存：快照不带可达性，需要现算。
-        let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
+        let snapshot = runtime.factory_snapshot(project, factory).unwrap();
         assert!(!snapshot.has_cached_accessibility());
-        let before = solve_snapshot(&snapshot).unwrap();
+        let before = snapshot.solve().unwrap();
         assert!(
             matches!(before.status, SolveStatus::Solved { .. }),
             "非严格供给下应可解：{:?}",
@@ -3562,54 +3537,21 @@ mod tests {
         let after = runtime.solve(project, factory).unwrap();
         assert_ne!(after.status, before.status, "改目标量后求解结果应变化");
         assert_eq!(
-            solve_snapshot(&snapshot).unwrap(),
+            snapshot.solve().unwrap(),
             before,
             "快照必须与后续文档改动解耦"
         );
         assert!(snapshot.revision < runtime.state.revision());
 
         // 同一版本下，快照路径与 solve_factory 结果一致；可达性已回填缓存。
-        let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
+        let snapshot = runtime.factory_snapshot(project, factory).unwrap();
         assert!(
             snapshot.has_cached_accessibility(),
             "solve_factory 应回填可达性缓存"
         );
-        assert_eq!(
-            solve_snapshot(&snapshot).unwrap().revision,
-            snapshot.revision
-        );
+        assert_eq!(snapshot.solve().unwrap().revision, snapshot.revision);
         assert_eq!(snapshot.revision, runtime.state.revision());
-        assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
-
-        let cached = || {
-            snapshot
-                .edit_sessions
-                .prepared
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap()
-        };
-        let initial = cached();
-        let mut duplicate = snapshot.clone();
-        duplicate
-            .trial()
-            .targets
-            .push(snapshot.frame().targets[0].clone());
-        duplicate.trial().targets[0].amount = 0.0;
-        assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
-        let merged = cached();
-        assert!(!Arc::ptr_eq(&initial, &merged));
-        duplicate.trial().targets[0].amount = 2.0;
-        duplicate.trial().targets[1].amount -= 2.0;
-        assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
-        assert!(Arc::ptr_eq(&merged, &cached()));
-        duplicate.trial().mechanics[0].enabled = false;
-        assert!(matches!(
-            solve_snapshot(&duplicate).unwrap().status,
-            SolveStatus::NotSolved { .. }
-        ));
-        assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
+        assert_eq!(snapshot.solve().unwrap(), after);
     }
 
     /// 暂存和放弃保存都应保留旧工程。提交后重新打开只能看到新版本。
@@ -3674,7 +3616,7 @@ mod tests {
         let planned = add_factory(&mut runtime, "planned");
         let other = add_factory(&mut runtime, "other");
 
-        let snapshot = runtime.solve_snapshot_inputs(project, planned).unwrap();
+        let snapshot = runtime.factory_snapshot(project, planned).unwrap();
         assert!(snapshot.current(&runtime), "刚取快照时应匹配");
 
         // 另一个工厂改名：不影响目标工厂 → 仍然匹配（修复点）。
@@ -3706,7 +3648,7 @@ mod tests {
         assert!(!snapshot.current(&runtime), "规划偏好变化应使快照失效");
 
         // 目标工厂自身变化 → 不匹配。
-        let snapshot = runtime.solve_snapshot_inputs(project, planned).unwrap();
+        let snapshot = runtime.factory_snapshot(project, planned).unwrap();
         runtime
             .dispatch(AppMessage::edit(
                 project,

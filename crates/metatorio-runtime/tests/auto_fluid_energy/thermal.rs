@@ -89,7 +89,7 @@ fn a_local_supply_can_also_feed_a_standalone_heat_converter() {
         fluid("steam", 165),
         &[(DualVar::fluid_heat("steam".into()), 150.)],
     );
-    let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert!(candidates.iter().map(|m| &m.activity).any(steam_converter));
     assert!(matches!(
         rt.auto_plan(P, F).unwrap().status,
@@ -174,7 +174,7 @@ fn disable_first(rt: &mut Runtime, rows: Vec<metatorio_core::PlanColumn>) -> Vec
     // Seed both copies before enabling preservation. In append mode
     // equal requests deliberately collapse to one new configuration.
     let ids = rt
-        .analysis_snapshot(P, F)
+        .factory_snapshot(P, F)
         .unwrap()
         .publish(rt, &rows)
         .unwrap()
@@ -215,7 +215,7 @@ fn newly_available_thermal_inlet_can_make_another_usable_spent_grade() {
         fluid("oil", 15),
         &[(DualVar::item(IdWithQuality::new("dry", "normal")), 1.)],
     );
-    let candidate = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+    let candidate = factory_candidates(&rt.factory_snapshot(P, F).unwrap())
         .unwrap()
         .into_iter()
         .find(|m| {
@@ -297,13 +297,13 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
         amount: -1.,
     });
     let mut rt = install(&hot_output(), p);
-    let candidate = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+    let candidate = factory_candidates(&rt.factory_snapshot(P, F).unwrap())
         .unwrap()
         .into_iter()
         .find(|m| m.components().recipe.is_some_and(|r| r.id == "heat"))
         .unwrap();
     disable_first(&mut rt, vec![candidate]);
-    let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert!(!candidates.iter().map(|m| &m.activity).any(steam_converter));
     // The declared [120,200] receiver and hot external supply already
     // span the requested heat. The disabled recipe never runs.
@@ -329,7 +329,7 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
 fn a_disabled_duplicate_does_not_hide_the_enabled_rows_steam_grade() {
     let target = DualVar::fluid_heat("steam".into());
     let mut rt = make_runtime(&hot_output(), fluid("oil", 15), &[(target, 150.)]);
-    let hot = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+    let hot = factory_candidates(&rt.factory_snapshot(P, F).unwrap())
         .unwrap()
         .into_iter()
         .find(|m| m.components().recipe.is_some_and(|r| r.id == "heat"))
@@ -337,7 +337,7 @@ fn a_disabled_duplicate_does_not_hide_the_enabled_rows_steam_grade() {
     let ids = disable_first(&mut rt, vec![hot.clone(), hot.clone()]);
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1]);
-    let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert_eq!(candidates.iter().filter(|m| **m == hot).count(), 1);
     assert!(candidates.iter().map(|m| &m.activity).any(steam_converter));
     let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {

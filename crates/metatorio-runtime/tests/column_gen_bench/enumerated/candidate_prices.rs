@@ -4,9 +4,12 @@ use super::*;
 use metatorio_runtime::FactoryId;
 use metatorio_runtime::ProductionEntry;
 use metatorio_runtime::analysis::PlanColumn;
-use metatorio_runtime::analysis::{AnalysisSnapshot, PriceReport, RecipeStatus};
+use metatorio_runtime::{
+    FactorySnapshot,
+    analysis::{PriceReport, RecipeStatus},
+};
 
-fn eager(snap: &AnalysisSnapshot) -> (usize, PriceReport) {
+fn eager(snap: &FactorySnapshot) -> (usize, PriceReport) {
     let r = snap
         .analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
         .unwrap();
@@ -18,7 +21,7 @@ fn eager(snap: &AnalysisSnapshot) -> (usize, PriceReport) {
     (r.variables, p)
 }
 
-pub(super) fn compare_ordinary_layout(snap: AnalysisSnapshot) {
+pub(super) fn compare_ordinary_layout(snap: FactorySnapshot) {
     let (n, full) = eager(&snap);
     let indexed = snap.candidate_recipe_prices(|_, _| {}).unwrap();
     let all = full.recipes.len();
@@ -96,7 +99,7 @@ fn a_tight_budget_prices_all_aliases_but_never_duplicates_the_primal() {
         let mut rt = Runtime::from_document(d).unwrap();
         rt.install_context("bench".into(), PrototypeStore::load(&press(130)).unwrap())
             .unwrap();
-        let snap = rt.analysis_snapshot(ProjectId(1), FactoryId(2)).unwrap();
+        let snap = rt.factory_snapshot(ProjectId(1), FactoryId(2)).unwrap();
         let (columns, old) = eager(&snap);
         // Exclude two disabled generator positions, re-append one explicitly
         // enabled twin and one valid, but noncanonical, manual sequence.
@@ -150,7 +153,7 @@ fn a_tight_budget_prices_all_aliases_but_never_duplicates_the_primal() {
     });
 }
 
-pub(super) fn interior(snap: AnalysisSnapshot) {
+pub(super) fn interior(snap: FactorySnapshot) {
     let book = snap.candidate_recipe_prices(|_, _| {}).unwrap();
     let AnalysisResult::RecipeLoss(p) = book.page(509, 3, None).unwrap().result else {
         panic!()
@@ -239,7 +242,7 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
         rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap())
             .unwrap();
         for scope in [FactoryId(2), FactoryId(3)] {
-            let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+            let snap = rt.factory_snapshot(ProjectId(1), scope).unwrap();
             let (columns, old) = eager(&snap);
             let book = snap.candidate_recipe_prices(|_, _| {}).unwrap();
             let report = book.page(0, usize::MAX, None).unwrap();

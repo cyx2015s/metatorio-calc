@@ -42,9 +42,9 @@ fn a_signed_heat_target_needs_no_idle_reactor_or_external_input() {
                 ScopeAction::Target(TargetAction::add(Resource::new(home(), flow), amount)),
             );
         }
-        let f = rt.solve_snapshot_inputs(P, F).unwrap();
-        let u = rt.solve_snapshot_inputs(P, U).unwrap();
-        let local = metatorio_runtime::solve_snapshot(&f).unwrap();
+        let f = rt.factory_snapshot(P, F).unwrap();
+        let u = rt.factory_snapshot(P, U).unwrap();
+        let local = f.solve().unwrap();
         let joint = u.solve().unwrap();
         assert!(f.delivery(&local).unwrap().activities.is_empty());
         assert!(u.delivery(&joint).unwrap().activities.is_empty());

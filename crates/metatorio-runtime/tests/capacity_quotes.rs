@@ -150,7 +150,7 @@ fn equal_throughput_does_not_merge_launch_grades_in_prices_or_pages() {
             (false, AnalysisQuery::RecipeQuotes),
             (true, AnalysisQuery::RecipeLoss),
         ] {
-            let snapshot = rt.analysis_snapshot(P, scope).unwrap();
+            let snapshot = rt.factory_snapshot(P, scope).unwrap();
             let AnalysisResult::RecipeLoss(full) = snapshot
                 .analyze(candidates, &query, |_, _| {})
                 .unwrap()
@@ -186,9 +186,9 @@ fn sparse_manual_ids_survive_a_disabled_silo_in_delivery_and_prices() {
     // Direct project documents allow zero. The disabled alternative between
     // the silos must never claim a load or the next recipe's price.
     let rt = workshop(true);
-    let factory = rt.solve_snapshot_inputs(P, F).unwrap();
-    let universe = rt.solve_snapshot_inputs(P, U).unwrap();
-    let f = solve_snapshot(&factory).unwrap();
+    let factory = rt.factory_snapshot(P, F).unwrap();
+    let universe = rt.factory_snapshot(P, U).unwrap();
+    let f = factory.solve().unwrap();
     let u = universe.solve().unwrap();
     let local = factory.delivery(&f).unwrap();
     let remote = universe.delivery(&u).unwrap();
@@ -217,7 +217,7 @@ fn sparse_manual_ids_survive_a_disabled_silo_in_delivery_and_prices() {
     assert_eq!(there, [41, 0, 17].map(MechanicId));
     for (scope, [small, large, _]) in [(F, here), (U, there)] {
         let report = rt
-            .analysis_snapshot(P, scope)
+            .factory_snapshot(P, scope)
             .unwrap()
             .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
             .unwrap();

@@ -416,7 +416,7 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
         ..Default::default()
     };
     let preview = installed(store, universe)
-        .solve_snapshot_inputs(P, U)
+        .factory_snapshot(P, U)
         .unwrap()
         .preview();
     assert_eq!(preview.mechanics.len(), 3);
@@ -483,7 +483,7 @@ fn universe_solar_preview_matches_the_same_location_expansion() {
             ..Default::default()
         },
     )
-    .solve_snapshot_inputs(P, U)
+    .factory_snapshot(P, U)
     .unwrap()
     .preview();
     assert_eq!(preview.mechanics.len(), 2);

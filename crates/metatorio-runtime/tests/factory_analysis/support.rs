@@ -324,7 +324,7 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
             close(result.report.budgets[0].value, 0.);
             assert_eq!(located_rows(&rt.state().read_snapshot()).len(), 1);
             check_history(&mut rt, before);
-            let snapshot = rt.solve_snapshot_inputs(PROJECT, UNIVERSE).unwrap();
+            let snapshot = rt.factory_snapshot(PROJECT, UNIVERSE).unwrap();
             let preview = snapshot.preview();
             assert!(preview.sources.contains(&Resource::new(
                 Location::planet("remote"),

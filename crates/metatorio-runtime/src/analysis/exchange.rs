@@ -6,7 +6,7 @@
 use super::{BudgetUsage, SupplyUsage, analysis_error, metrics::Columns};
 use crate::flow::FlowView as Key;
 use crate::{
-    ExpandedVarId, FactoryId, LpSolver, MechanicId, ProjectId, RuntimeError, SolveSnapshot,
+    ExpandedVarId, FactoryId, FactorySnapshot, LpSolver, MechanicId, ProjectId, RuntimeError,
     solve::check_solve_cancelled,
 };
 use metatorio_core::dual_var::role as port;
@@ -256,7 +256,7 @@ fn factory(
 }
 
 fn attach(
-    snapshot: &SolveSnapshot,
+    snapshot: &FactorySnapshot,
     program: &Program<String, String>,
     ports: &[Port],
     problem: &mut Problem,
@@ -349,7 +349,7 @@ fn attach(
 /// row. The model is solved in full with no candidate generation or writeback.
 /// Do not publish this report as the factory's own solution.
 pub fn solve(
-    snapshot: &SolveSnapshot,
+    snapshot: &FactorySnapshot,
     program: &Program<String, String>,
     ports: &[Port],
 ) -> Result<Report, RuntimeError> {

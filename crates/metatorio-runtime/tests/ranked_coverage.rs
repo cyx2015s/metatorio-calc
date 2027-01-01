@@ -255,7 +255,7 @@ fn a_fully_disabled_constant_panel_must_not_take_the_one_available_slot() {
                 mechanic: panel("large").into(),
             });
         let rt = order::install_store(store.clone(), p);
-        let snap = rt.solve_snapshot_inputs(P, F).unwrap();
+        let snap = rt.factory_snapshot(P, F).unwrap();
         let (plan, report) = snap.plan(|_| {}).unwrap();
         let expected = panel(if preserve { "small" } else { "large" });
         let actual = factory_candidates(&snap).unwrap();
@@ -313,7 +313,7 @@ fn solar_ranking_counts_usable_pairs_and_ignores_dormant_storage() {
             })
             .collect();
         let rt = order::install_store(store.clone(), p);
-        let snap = rt.solve_snapshot_inputs(P, F).unwrap();
+        let snap = rt.factory_snapshot(P, F).unwrap();
         let c = factory_candidates(&snap).unwrap();
         let rows: Vec<_> = c
             .iter()

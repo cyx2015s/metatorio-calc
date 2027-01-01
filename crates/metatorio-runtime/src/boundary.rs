@@ -425,7 +425,7 @@ fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
     .unwrap();
     runtime.install_context("game".into(), store).unwrap();
     let snapshot = runtime
-        .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
+        .factory_snapshot(ProjectId(1), FactoryId(2))
         .unwrap();
     let point = snapshot.solve().unwrap();
     assert!(snapshot.delivery(&point).is_ok());

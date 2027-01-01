@@ -8,17 +8,16 @@ use super::{
     Arc, FactorioEditor, McpError, Page, PageReport, ProjectId, PrototypeStore, page_overrides,
 };
 use metatorio_runtime::{
-    EditGuard, MechanicId, ProjectSnapshot, RuntimeError,
-    analysis::AnalysisScope,
+    EditGuard, FactoryId, MechanicId, RuntimeError,
     settings::fields::MajorQuality,
-    solve::SnapshotTask,
+    solve::SettingsTask,
     state::read::{ReadProject, ReadScope, ReadSnapshot},
 };
 use serde_json::{Value, json};
 
 pub(super) struct RowTask {
     pub(super) id: MechanicId,
-    pub(super) task: SnapshotTask<ProjectSnapshot>,
+    pub(super) task: SettingsTask,
 }
 
 pub(super) struct PlanningRead {
@@ -43,7 +42,7 @@ impl PlanningRead {
     pub(super) async fn query(
         state: &FactorioEditor,
         project: Option<ProjectId>,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
         mechanic: Option<u64>,
         page: Page,
     ) -> Result<(Self, Option<RowTask>), McpError> {
@@ -76,7 +75,7 @@ impl PlanningRead {
     pub(super) fn pin(
         state: &FactorioEditor,
         project: Option<ProjectId>,
-        scope: Option<AnalysisScope>,
+        scope: Option<FactoryId>,
         mechanic: Option<u64>,
         page: Page,
     ) -> Result<(Self, Option<RowTask>), McpError> {
@@ -135,7 +134,7 @@ impl PlanningRead {
     pub(super) fn scope(
         &self,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
     ) -> Result<ReadScope<'_>, McpError> {
         self.view.scope(project, target).ok_or_else(|| {
             invalid(RuntimeError::FactoryNotFound {
@@ -149,7 +148,7 @@ impl PlanningRead {
         &self,
         value: &mut Value,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         report: &mut PageReport,
         page: Page,
     ) -> Result<(), McpError> {
@@ -196,7 +195,7 @@ pub(super) fn forms(page: Page) -> Value {
 pub(super) async fn inspect(
     host: &Arc<crate::FactorioEditor>,
     project: ProjectId,
-    target: AnalysisScope,
+    target: FactoryId,
     mechanic: crate::app::PickerTarget,
     field: Option<metatorio_runtime::validate::MechanicPicker>,
     page: Page,
@@ -295,7 +294,7 @@ fn project_summary(project: ReadProject<'_>) -> Value {
     summary
 }
 
-fn scope_summary((id, scope): (AnalysisScope, ReadScope<'_>)) -> Value {
+fn scope_summary((id, scope): (FactoryId, ReadScope<'_>)) -> Value {
     let mut summary = counts([scope]);
     summary["id"] = json!(id);
     summary["name"] = json!(scope.name());
@@ -353,7 +352,7 @@ pub(super) fn project_index(
 
 pub(super) fn scope_value(
     project: ProjectId,
-    target: AnalysisScope,
+    target: FactoryId,
     scope: ReadScope<'_>,
     page: Page,
     report: &mut PageReport,

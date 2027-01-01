@@ -89,7 +89,7 @@ fn fractional_limits_must_not_admit_a_colder_supply() {
         expect_infeasible(&mut rt);
         let mut rt = make_runtime(&d, fluid("oil", 16), &[(key, demand)]);
         let name = if kind == "plant" { "plant" } else { "motor" };
-        let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         assert_eq!(
             candidates
                 .iter()

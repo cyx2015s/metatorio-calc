@@ -57,7 +57,7 @@ fn mount(state: RuntimeState) -> Runtime {
 }
 
 fn apply(runtime: &mut Runtime, target: FactoryId, request: &[usize]) -> DispatchResult {
-    let source = runtime.analysis_snapshot(P, target).unwrap();
+    let source = runtime.factory_snapshot(P, target).unwrap();
     let plan = request
         .iter()
         .map(|&i| source.frame().mechanics[i].mechanic.clone())

@@ -1516,7 +1516,7 @@ fn mechanic_flow_reports_recipe_rates_at_coefficient_one() {
     }
 
     let snapshot = runtime
-        .solve_snapshot_inputs(project, factory)
+        .factory_snapshot(project, factory)
         .expect("求解快照");
     let flow = mechanic_flow_from_snapshot(&snapshot, mechanic).expect("机制流");
     let amount = |id: &str| {

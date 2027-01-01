@@ -114,7 +114,7 @@ fn smelter(disabled: u64) -> AppDocument {
     doc
 }
 
-fn model(snapshot: &crate::solve::SolveSnapshot) -> BalanceModel<Resource, ExpandedVarId> {
+fn model(snapshot: &crate::solve::FactorySnapshot) -> BalanceModel<Resource, ExpandedVarId> {
     let doc = snapshot.frame();
     assert!(doc.budgets.is_empty());
     build_universe_problem(
@@ -173,24 +173,17 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
         .flow
         .clone();
     // Identical independent edit sessions, each sees the same RHS sequence.
-    // One has an additional reader holding the mechanism array. A third
-    // runtime measures projection cost with no solve template of its own.
+    // One has a background reader of the initial World and its complete row table.
+    // A third runtime measures capture without the numerical template.
     let projection_control = mount(store, doc.clone());
     let mut plain = mount(store, doc.clone());
     let mut shared = mount(store, doc);
-    let rows = |rt: &Runtime| {
-        rt.state()
-            .read_snapshot()
-            .scope(P, U)
-            .unwrap()
-            .factory_frame()
-            .mechanics
-    };
-    let pin = rows(&shared);
+    let reader = shared.factory_snapshot(P, U).unwrap();
+    let pin = &reader.frame().mechanics;
     let rebuilt_session = EditSession::default();
     let rhs_session = EditSession::default();
     let template = {
-        let snapshot = plain.solve_snapshot_inputs(P, U).unwrap();
+        let snapshot = plain.factory_snapshot(P, U).unwrap();
         let problem = model(&snapshot);
         assert_eq!(problem.target.len(), 1);
         assert_eq!(problem.target[0].coefficients.get(&target), Some(&1.0));
@@ -213,14 +206,9 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
             let hold = kept();
             (live(), hold)
         };
-        let view = projection_control.state().read_snapshot();
-        let read = || view.scope(P, U).unwrap().factory_frame();
-        let (cold, projection) = timed(read);
-        let (hot, reuse) = timed(read);
-        assert!(cold.mechanics.same_storage(&hot.mechanics));
-        assert!(pin.same_storage(&rows(&shared)));
-        assert!(!pin.same_storage(&cold.mechanics));
-        let snapshot = plain.solve_snapshot_inputs(P, U).unwrap();
+        let (capture, projection) = timed(|| projection_control.factory_snapshot(P, U).unwrap());
+        let (_, reuse) = timed(|| std::hint::black_box(capture.frame()));
+        let snapshot = plain.factory_snapshot(P, U).unwrap();
         snapshot.resolve_accessibility();
         let (problem, expansion) = timed(|| model(&snapshot));
         assert_eq!(problem.target[0].constant, amount);
@@ -258,9 +246,9 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
         if i >= WARMUP {
             for (name, elapsed) in [
                 ("edit+solve", normal),
-                ("edit+solve (pinned rows)", pinned),
-                ("project tables", projection),
-                ("project tables (pinned rows)", reuse),
+                ("edit+solve (pinned World)", pinned),
+                ("capture settings & World", projection),
+                ("materialize factory", reuse),
                 ("expand to BalanceModel", expansion),
                 ("assemble to progress", assembly),
                 ("parse + solve + decode", solved - assembly),
@@ -270,6 +258,10 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
             }
         }
     }
+    assert_eq!(
+        reader.solve().unwrap().status,
+        projection_control.solve(P, U).unwrap().status
+    );
     for (name, mut samples) in times {
         samples.sort_unstable();
         let us = |p: usize| samples[(p * SAMPLES).div_ceil(100) - 1].as_secs_f64() * 1e6;
@@ -292,7 +284,7 @@ fn universe_rhs_timings() {
     // Check the entire source table, column count and all sampled costs.
     let control = |n| {
         let rt = mount(store, smelter(n));
-        let snapshot = rt.solve_snapshot_inputs(P, U).unwrap();
+        let snapshot = rt.factory_snapshot(P, U).unwrap();
         let problem = model(&snapshot);
         assert_eq!(
             problem

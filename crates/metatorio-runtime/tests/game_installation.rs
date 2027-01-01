@@ -78,7 +78,7 @@ fn extending_other_games_or_adding_pure_algorithms_keeps_the_loaded_catalog() {
     let both = app.try_finish(|slots| more.extend(slots)).unwrap();
 
     for next in [more, both] {
-        let before = runtime.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+        let before = runtime.factory_snapshot(P, FactoryId(2)).unwrap();
         assert!(!runtime.games().same_instance(&next));
         runtime.install_games(next).unwrap();
         assert!(!before.current(&runtime));
@@ -224,14 +224,8 @@ fn even_an_inactive_catalog_must_match_before_any_task_or_settings_change() {
     let version = runtime.input_version();
     let keys = |r: &Runtime| {
         (
-            r.factory_task(P, FactoryId(2))
-                .unwrap()
-                .numerical_key()
-                .unwrap(),
-            r.factory_task(P, FactoryId(3))
-                .unwrap()
-                .numerical_key()
-                .unwrap(),
+            r.factory_task(P, FactoryId(2)).unwrap().numerical_key(),
+            r.factory_task(P, FactoryId(3)).unwrap().numerical_key(),
         )
     };
     let old = keys(&runtime);
@@ -308,7 +302,7 @@ fn choosing_another_planner_reuses_imports_but_stales_every_captured_task() {
     runtime.install_games(original.clone()).unwrap();
     let store = catalog(runtime.catalog_passes());
     runtime.install_context("main".into(), store).unwrap();
-    let old = runtime.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let old = runtime.factory_snapshot(P, FactoryId(2)).unwrap();
     let mut physical = original.clone();
     physical
         .set_preference(
@@ -318,7 +312,7 @@ fn choosing_another_planner_reuses_imports_but_stales_every_captured_task() {
         )
         .unwrap();
     runtime.install_games(physical).unwrap();
-    let interim = runtime.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
+    let interim = runtime.factory_snapshot(P, FactoryId(3)).unwrap();
     assert!(!old.current(&runtime));
     assert_eq!(
         runtime

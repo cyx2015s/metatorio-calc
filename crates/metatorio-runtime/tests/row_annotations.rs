@@ -733,10 +733,10 @@ fn a_new_annotation_invalidates_pending_cleanup_and_frontier_apply_but_not_the_s
     }]})).unwrap();
     for scope in [F, U] {
         let mut r = mounted(doc.clone());
-        let key = |r: &Runtime| r.calculation(P, scope).unwrap().numerical_key().unwrap();
+        let key = |r: &Runtime| r.factory_task(P, scope).unwrap().numerical_key();
         let initial = key(&r);
         let cleanup = r
-            .analysis_task(P, scope)
+            .factory_task(P, scope)
             .unwrap()
             .resolve()
             .unwrap()
@@ -750,7 +750,7 @@ fn a_new_annotation_invalidates_pending_cleanup_and_frontier_apply_but_not_the_s
             tolerance: 1e-6,
         };
         let run = r
-            .analysis_task(P, scope)
+            .factory_task(P, scope)
             .unwrap()
             .resolve()
             .unwrap()
@@ -782,7 +782,7 @@ fn a_new_annotation_invalidates_pending_cleanup_and_frontier_apply_but_not_the_s
 #[test]
 fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() {
     let mut rt = mounted(fixture(3));
-    let stale = [F, U].map(|scope| rt.analysis_snapshot(P, scope).unwrap());
+    let stale = [F, U].map(|scope| rt.factory_snapshot(P, scope).unwrap());
     let pinned = rt.state().read_snapshot();
     let owner = row(rt.state(), F, 1);
     let linked = row(rt.state(), U, 1);
@@ -797,7 +797,7 @@ fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() 
         );
     }
     let retained = pinned.scope(P, F).unwrap().factory_entry(1).unwrap();
-    rt.analysis_snapshot(P, F)
+    rt.factory_snapshot(P, F)
         .unwrap()
         .publish(&mut rt, &[retained.mechanic])
         .unwrap();
@@ -806,7 +806,7 @@ fn plan_publication_guards_both_ends_and_retains_only_the_selected_occurrence() 
     assert_eq!(stored.mechanic, key);
     assert_eq!(stored.occurrence, 0);
     let cargo = pinned.scope(P, U).unwrap().factory_entry(0).unwrap();
-    rt.analysis_snapshot(P, U)
+    rt.factory_snapshot(P, U)
         .unwrap()
         .publish(&mut rt, &[cargo.mechanic])
         .unwrap();

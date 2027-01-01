@@ -774,8 +774,8 @@ fn captured_solutions(session: &Session) -> (InputVersion, ScopedSolution, Scope
         .try_read(|r| {
             (
                 r.input_version(),
-                r.calculation(ProjectId(1), FactoryId(2)).unwrap(),
-                r.calculation(ProjectId(1), FactoryId(21)).unwrap(),
+                r.factory_task(ProjectId(1), FactoryId(2)).unwrap(),
+                r.factory_task(ProjectId(1), FactoryId(21)).unwrap(),
             )
         })
         .unwrap()

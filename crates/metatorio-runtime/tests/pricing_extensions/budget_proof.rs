@@ -41,10 +41,10 @@ fn a_tight_cost_ceiling_includes_later_soft_limits_and_survives_publication() {
     let mut rt = fixture(custom(Arc::new(First::default())), false, false);
     install(&mut rt, vec![upper(Indicator::Cost, 6.), soft_cap()]);
     for (cost, stats) in [
-        solve_autoplan_column_gen(&rt.solve_snapshot_inputs(P, F).unwrap(), |_, _| {})
+        solve_autoplan_column_gen(&rt.factory_snapshot(P, F).unwrap(), |_, _| {})
             .map(|(_, cost, stats)| (cost, stats))
             .unwrap(),
-        solve_autoplan_column_gen(&rt.solve_snapshot_inputs(P, U).unwrap(), |_, _| {})
+        solve_autoplan_column_gen(&rt.factory_snapshot(P, U).unwrap(), |_, _| {})
             .map(|(_, cost, stats)| (cost, stats))
             .unwrap(),
     ] {
@@ -120,11 +120,9 @@ fn infeasible_without_reenumerating(budgets: Vec<Budget>) {
         // Count one direct CG search as the baseline. This deliberately
         // makes no assumption about the number of sites or closure passes.
         if universe {
-            solve_autoplan_column_gen(&rt.solve_snapshot_inputs(P, U).unwrap(), |_, _| {})
-                .unwrap_err();
+            solve_autoplan_column_gen(&rt.factory_snapshot(P, U).unwrap(), |_, _| {}).unwrap_err();
         } else {
-            solve_autoplan_column_gen(&rt.solve_snapshot_inputs(P, F).unwrap(), |_, _| {})
-                .unwrap_err();
+            solve_autoplan_column_gen(&rt.factory_snapshot(P, F).unwrap(), |_, _| {}).unwrap_err();
         }
         let direct = generator.0.swap(0, Ordering::SeqCst);
         let improvements =

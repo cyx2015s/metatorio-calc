@@ -73,7 +73,7 @@ pub(crate) async fn apply_frontier(
 pub(crate) async fn solve_scope(
     host: HostState<'_>,
     project: ProjectId,
-    target: metatorio_runtime::analysis::AnalysisScope,
+    target: metatorio_runtime::FactoryId,
 ) -> Result<metatorio_factorio_host::events::SolutionEvent, String> {
     app::solve_offlock(&host, project, target).await
 }

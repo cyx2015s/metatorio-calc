@@ -1,9 +1,6 @@
 //! Bind a complete solve to its own World before sharing it with providers.
 //! Settlement can also be checked offline. Binding live entities cannot.
-use crate::{
-    MechanicId, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus, flow::FlowKey,
-    solve::ScopeSnapshot,
-};
+use crate::{FactorySnapshot, MechanicId, ScopedSolution, SolveResult, SolveStatus, flow::FlowKey};
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{Context, DualVar, LocalActivity, Location, Resource, expand::physical_at};
 use metatorio_factorio_output::{
@@ -15,7 +12,7 @@ mod replay;
 #[cfg(test)]
 mod tests;
 
-impl<T> ScopeSnapshot<T> {
+impl FactorySnapshot {
     // A calculation has already resolved the profile, activity bindings
     // and budgets. Only recheck identity, then replay the measured ports.
     fn check_delivery(&self, result: &ScopedSolution) -> Result<(), String> {
@@ -27,9 +24,6 @@ impl<T> ScopeSnapshot<T> {
         }
         Ok(())
     }
-}
-
-impl SolveSnapshot {
     /// Read a cached result with the production rules captured by this snapshot.
     pub fn delivery<'a>(&'a self, result: &'a ScopedSolution) -> Result<Solution<'a>, String> {
         self.check_delivery(result)?;

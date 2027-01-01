@@ -115,7 +115,7 @@ fn check(rt: &Runtime, solved: &ScopedSolution, bought: f64, expected: f64) {
     };
     close(cost, expected);
     let wanted = Resource::new(Location::planet("nauvis"), DualVar::resource(permit()));
-    let snapshot = rt.solve_snapshot_inputs(P, solved.scope).unwrap();
+    let snapshot = rt.factory_snapshot(P, solved.scope).unwrap();
     let delivery = snapshot.delivery(solved).unwrap();
     let (mut cabinets, mut issued, mut used) = (0., 0., 0.);
     for row in &delivery.activities {

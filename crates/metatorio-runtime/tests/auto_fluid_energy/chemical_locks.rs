@@ -288,7 +288,7 @@ fn the_candidate_price_book_replays_the_metered_point() {
     let rt = install(&dump(false), metered(false));
     for scope in [F, U] {
         let page = rt
-            .analysis_snapshot(P, scope)
+            .factory_snapshot(P, scope)
             .unwrap()
             .candidate_recipe_prices(|_, _| {})
             .unwrap()
@@ -460,7 +460,7 @@ fn additional_quotes_keep_both_the_site_metered_port_and_the_open_window() {
     let site = Some(Location::planet("nauvis"));
     for scope in [F, U] {
         let page = rt
-            .analysis_snapshot(P, scope)
+            .factory_snapshot(P, scope)
             .unwrap()
             .recipe_quotes(|_, _| {})
             .unwrap()

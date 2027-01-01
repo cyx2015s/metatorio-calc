@@ -4,7 +4,7 @@ use super::*;
 use metatorio_core::{DualVar, Location};
 use metatorio_runtime::{
     FactoryId, MechanicId, MechanicSolution, ProjectId, ResourceBalance,
-    analysis::{AnalysisScope, BudgetUsage, Resource, SupplyUsage},
+    analysis::{BudgetUsage, Resource, SupplyUsage},
     solve::{BoundaryFlow, BoundaryRole, FailureReason, ResourceTransfer},
 };
 
@@ -51,14 +51,14 @@ fn flow(i: u64) -> DualVar {
     DualVar::custom(format!("item-{i}"))
 }
 
-const LOCAL: AnalysisScope = FactoryId(2);
-const REMOTE: AnalysisScope = FactoryId(9);
+const LOCAL: FactoryId = FactoryId(2);
+const REMOTE: FactoryId = FactoryId(9);
 
-fn site(scope: AnalysisScope, i: u64) -> Option<Location> {
+fn site(scope: FactoryId, i: u64) -> Option<Location> {
     (scope == REMOTE).then(|| Location::planet(format!("planet-{i}")))
 }
 
-fn resource(scope: AnalysisScope, i: u64) -> Resource {
+fn resource(scope: FactoryId, i: u64) -> Resource {
     Resource {
         location: site(scope, i),
         flow: flow(i),
@@ -66,7 +66,7 @@ fn resource(scope: AnalysisScope, i: u64) -> Resource {
     }
 }
 
-fn sample(scope: AnalysisScope, n: u64) -> SolveResult {
+fn sample(scope: FactoryId, n: u64) -> SolveResult {
     SolveResult {
         revision: 41,
         project: ProjectId(1),

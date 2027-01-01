@@ -3,8 +3,8 @@
 use metatorio_games::ReportView;
 use metatorio_insights::{PriceReport, overview};
 use metatorio_runtime::{
-    LpSolver, ProjectId,
-    analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, Indicator, PriceReport as Prices},
+    FactoryId, LpSolver, ProjectId,
+    analysis::{AnalysisQuery, AnalysisResult, Indicator, PriceReport as Prices},
     factorio::{Project, labels},
 };
 use schemars::JsonSchema;
@@ -22,7 +22,7 @@ pub struct Options {
 #[derive(Serialize)]
 pub struct Report {
     pub project: ProjectId,
-    pub scope: AnalysisScope,
+    pub scope: FactoryId,
     pub context_id: String,
     pub solver: LpSolver,
     pub candidates: bool,
@@ -39,7 +39,7 @@ pub fn install(app: &mut ecs_app::App) {
 fn prices(project: &Project, input: Options) -> Result<Report, String> {
     let snapshot = project
         .runtime()
-        .analysis_snapshot(project.id(), project.scope())
+        .factory_snapshot(project.id(), project.scope())
         .map_err(|e| e.to_string())?;
     let result = snapshot
         .analyze(input.candidates, &AnalysisQuery::RecipeLoss, |_, _| {})

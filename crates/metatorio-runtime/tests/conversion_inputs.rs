@@ -100,8 +100,8 @@ fn local(mechanic: LocalActivity) -> PlanColumn {
 #[test]
 fn a_mixed_rust_proposal_cannot_bypass_conversion_eligibility() {
     let mut rt = runtime();
-    let f = rt.analysis_snapshot(P, F).unwrap();
-    let u = rt.analysis_snapshot(P, U).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
+    let u = rt.factory_snapshot(P, U).unwrap();
     let before = rt.state().read_snapshot();
     let history = rt.state().history_status();
     for (bad, name) in [
@@ -148,7 +148,7 @@ fn a_mixed_rust_proposal_cannot_bypass_conversion_eligibility() {
 #[test]
 fn automatic_conversions_require_a_carrier_and_keep_the_exact_ceiling() {
     let rt = runtime();
-    let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let rows = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert!(
         rows.iter()
             .map(|m| &m.activity)
@@ -194,7 +194,7 @@ fn automatic_conversions_require_a_carrier_and_keep_the_exact_ceiling() {
 #[test]
 fn heat_edits_and_previews_share_the_grade_check_before_commit() {
     let mut rt = runtime();
-    let f = rt.analysis_snapshot(P, F).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
     f.publish(&mut rt, &[heat("cold", -6)]).unwrap();
     let store = rt.context_store(P).unwrap().clone();
     let before = rt.state().read_snapshot();
@@ -237,7 +237,7 @@ fn heat_edits_and_previews_share_the_grade_check_before_commit() {
 #[test]
 fn natural_expiry_is_a_sink_but_triggers_are_not_automatic_waste_disposal() {
     let mut rt = runtime();
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
     let rows = factory_candidates(&f).unwrap();
     assert!(rows.iter().map(|m| &m.activity).any(|m| m == &spoil("rot")));
     for name in ["egg", "mod-egg", "empty-trigger"] {
@@ -253,7 +253,7 @@ fn natural_expiry_is_a_sink_but_triggers_are_not_automatic_waste_disposal() {
     );
     // The historical manual converter only models material consumption.
     // Explicit rows remain editable, including an unconfigured draft.
-    rt.analysis_snapshot(P, F)
+    rt.factory_snapshot(P, F)
         .unwrap()
         .publish(
             &mut rt,
@@ -294,7 +294,7 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
     let before = rt.state().read_snapshot();
     assert!(rt.solve(P, F).unwrap_err().to_string().contains("part"));
     assert!(rt.solve(P, U).unwrap_err().to_string().contains("part"));
-    let view = rt.solve_snapshot_inputs(P, U).unwrap().preview();
+    let view = rt.factory_snapshot(P, U).unwrap().preview();
     assert!(
         view.mechanics[0]
             .expansion
@@ -305,8 +305,8 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
     assert!(view.mechanics[0].expansion.flows.is_none());
     // Reactivating an exact match is a new decision even when its ECS row
     // and all the attached metadata can be retained.
-    let f = rt.analysis_snapshot(P, F).unwrap();
-    let u = rt.analysis_snapshot(P, U).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
+    let u = rt.factory_snapshot(P, U).unwrap();
     assert!(f.publish(&mut rt, &[item_fuel("inert")]).is_err());
     assert!(u.publish(&mut rt, &[local(item_fuel("inert"))]).is_err());
     assert!(before.is_current(rt.state()));
@@ -351,8 +351,8 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
 #[test]
 fn both_column_masters_use_natural_expiry_and_the_saved_rows_replay() {
     let mut rt = runtime();
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let u = rt.solve_snapshot_inputs(P, U).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
+    let u = rt.factory_snapshot(P, U).unwrap();
     // One purchase at 2, a 1x1 press and two disappearing items per second
     // costing (60 ticks / stack of 60) / 16 each.
     let expected = 2. + 1. + 2. / 16.;

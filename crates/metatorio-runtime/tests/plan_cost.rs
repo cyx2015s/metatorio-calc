@@ -119,9 +119,7 @@ fn ledger(rt: &Runtime, result: &SolveResult, doc: &FactoryDocument) -> Value {
     // roundoff. Stock recipes, imports and conversion legs can cancel by
     // many GW. The published net alone gives no measure of this volume.
     // Re-expand after all timings, from the actual World of each answer.
-    let input = rt
-        .solve_snapshot_inputs(result.project, result.scope)
-        .unwrap();
+    let input = rt.factory_snapshot(result.project, result.scope).unwrap();
     let game = input.base_game_state();
     let scope = rt.state().read_scope(result.project, result.scope).unwrap();
     let mut previews = metatorio_runtime::editor::PreviewRows::new(&input.store, &game);
@@ -237,7 +235,7 @@ fn plan_cost() {
     let original = rt.state().read_snapshot();
     // Same task, single-use publish and numerical replay as auto_plan.
     let snapshot = measure(&mut stages, "snapshot", || {
-        rt.analysis_task(project, universe)
+        rt.factory_task(project, universe)
             .unwrap()
             .resolve()
             .unwrap()

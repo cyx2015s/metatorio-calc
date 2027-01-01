@@ -3,12 +3,15 @@
 //! supports and return one. The host keeps ownership of the physical rows,
 //! objective, budgets, verification and publication guard.
 use super::*;
-use crate::analysis::{AnalysisScope, AnalysisSnapshot, Budget, Candidate, PlanColumn, PlanEntry};
+use crate::{
+    FactoryId, FactorySnapshot,
+    analysis::{Budget, Candidate, PlanColumn, PlanEntry},
+};
 use metatorio_games::{Capability, Games, Provider, Service};
 use metatorio_solver::IndexKey;
 use std::marker::PhantomData;
 
-impl SolveSnapshot {
+impl FactorySnapshot {
     /// The explicit CG entry and the registered planner validate the same
     /// immutable frame. An empty order cannot hide duplicate purchase prices.
     pub(crate) fn check_automatic(&self) -> Result<(), RuntimeError> {
@@ -305,7 +308,7 @@ impl Planner for Physical {
 /// One provider call per planning request. Results cannot outlive the
 /// originating request or be manufactured from serialized rows.
 pub struct Job<'a> {
-    source: &'a AnalysisSnapshot,
+    source: &'a FactorySnapshot,
     progress: &'a mut dyn FnMut(AutoPlanProgress),
 }
 
@@ -332,7 +335,7 @@ impl Verified<'_> {
 pub type Candidates<'a> = dyn ExactSizeIterator<Item = Candidate<'a>> + 'a;
 
 impl<'a> Job<'a> {
-    pub fn inputs(&self) -> (&'a ProjectSnapshot, AnalysisScope) {
+    pub fn inputs(&self) -> (&'a ProjectSnapshot, FactoryId) {
         self.source.inputs()
     }
 
@@ -459,7 +462,7 @@ pub fn check_available(games: &Games) -> Result<(), String> {
 }
 
 pub(super) fn run(
-    source: &AnalysisSnapshot,
+    source: &FactorySnapshot,
     progress: impl FnMut(AutoPlanProgress),
 ) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
@@ -472,7 +475,7 @@ pub(super) fn run(
 }
 
 pub(super) fn run_with(
-    source: &AnalysisSnapshot,
+    source: &FactorySnapshot,
     planner: &dyn Planner,
     mut progress: impl FnMut(AutoPlanProgress),
 ) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {

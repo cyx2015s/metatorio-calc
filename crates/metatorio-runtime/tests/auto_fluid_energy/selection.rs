@@ -34,7 +34,7 @@ fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
             mode.install(&mut rt);
             let original =
                 [factory_scope(&rt), universe_scope(&rt)].map(|s| s.row_entity(0).unwrap());
-            let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+            let rows = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
             assert_eq!(
                 rows.iter()
                     .filter(|m| m.components().machine == row.components().machine)
@@ -97,7 +97,7 @@ fn stored_modules_outside_the_receiver_do_not_create_a_second_choice() {
     retained(&mut p, &line, true);
     let rt = install(&data, p);
     for scope in [F, U] {
-        let snapshot = || rt.analysis_snapshot(P, scope).unwrap();
+        let snapshot = || rt.factory_snapshot(P, scope).unwrap();
         let prices = snapshot()
             .analyze(false, &analysis::AnalysisQuery::RecipeLoss, |_, _| {})
             .unwrap();
@@ -169,7 +169,7 @@ fn a_tower_slot_being_edited_cannot_bypass_an_exclusion_or_duplicate_a_quote() {
             ))
             .unwrap();
             let prices = rt
-                .analysis_snapshot(P, scope)
+                .factory_snapshot(P, scope)
                 .unwrap()
                 .recipe_quotes(|_, _| {})
                 .unwrap()
@@ -301,7 +301,7 @@ fn a_solar_cell_is_dormant_only_on_the_actual_site() {
     d["accumulator"]["other"] = d["accumulator"]["cell"].clone();
     retained(&mut p, &pair("cell"), false);
     let rt = install(&d, p);
-    let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let rows = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert!(!rows.iter().map(|m| &m.activity).any(|m| m == &pair("cell")));
     assert!(
         rows.iter()
@@ -341,10 +341,10 @@ fn solar_storage_needs_both_ports_before_ranking_or_expanding_a_saved_row() {
         let mut saved = p.clone();
         retained(&mut saved, &pair(blocked), true);
         let rt = install(&data, saved);
-        let factory = rt.solve_snapshot_inputs(P, F).unwrap();
+        let factory = rt.factory_snapshot(P, F).unwrap();
         let local = editor::PreviewRows::new(&factory.store, &factory.game_state())
             .row(factory_scope(&rt).row(0));
-        let located = rt.solve_snapshot_inputs(P, U).unwrap().preview();
+        let located = rt.factory_snapshot(P, U).unwrap().preview();
         for row in [&local, &located.mechanics[0]] {
             assert!(row.expansion.solar_balance.is_none(), "{blocked}");
             assert!(row.expansion.flows.is_none(), "{blocked}");
@@ -592,7 +592,7 @@ fn disabled_electric_machine_with_an_obsolete_fuel_is_absent_from_quotes_and_bot
         let location = Some(Location::planet("nauvis"));
         for scope in [F, U] {
             let page = rt
-                .analysis_snapshot(P, scope)
+                .factory_snapshot(P, scope)
                 .unwrap()
                 .candidate_recipe_prices(|_, _| {})
                 .unwrap()

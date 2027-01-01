@@ -116,7 +116,7 @@ fn runtime(
 }
 
 fn choices(rt: &Runtime) -> Vec<metatorio_core::PlanColumn> {
-    factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap()
+    factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap()
 }
 
 fn optimum(rt: &mut Runtime, method: PlanMode, expected: f64) {
@@ -351,7 +351,7 @@ fn minable_working_points_are_not_local_supply_without_a_harvester() {
         .find(|m| m.components().kind == MechanicKind::Plant)
         .unwrap();
     let id = rt
-        .analysis_snapshot(P, F)
+        .factory_snapshot(P, F)
         .unwrap()
         .publish(&mut rt, &[plant])
         .unwrap()

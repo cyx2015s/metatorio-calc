@@ -151,7 +151,7 @@ fn effective_fusion_choices_match_expansion_without_changing_document_identity()
 #[test]
 fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
     let (mut rt, p, f) = setup();
-    let snapshot = rt.solve_snapshot_inputs(p, f).unwrap();
+    let snapshot = rt.factory_snapshot(p, f).unwrap();
     send(
         &mut rt,
         json!({"scope":"settings","action":{"project":p,"target":null,"action":{"set-value":{"field":"reactor_neighbours","value":{"r":5,"n":1}}}}}),

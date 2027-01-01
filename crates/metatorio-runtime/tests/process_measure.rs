@@ -238,7 +238,7 @@ fn the_pair_breaks_equal_marginals_for_manual_physical_and_delayed_columns() {
                     other => panic!("{other:?}"),
                 }
                 let result = rt
-                    .analysis_snapshot(PROJECT, scope)
+                    .factory_snapshot(PROJECT, scope)
                     .unwrap()
                     .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                     .unwrap();
@@ -281,7 +281,7 @@ fn only_the_exact_pair_pays_its_shadow_price_even_in_another_loadout() {
         true,
     );
     for scope in SCOPES {
-        let snap = rt.analysis_snapshot(PROJECT, scope).unwrap();
+        let snap = rt.factory_snapshot(PROJECT, scope).unwrap();
         let quotes = snap.recipe_quotes(|_, _| {}).unwrap();
         let report = quotes.page(0, 100, None).unwrap();
         let AnalysisResult::RecipeLoss(prices) = report.result else {

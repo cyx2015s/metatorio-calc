@@ -1,8 +1,8 @@
 //! Factorio snapshots are captured under the runtime lock. Only a numeric
 //! result may cross document revisions, and only on the same installation.
 use metatorio_runtime::{
-    Diagnostic, FactoryId, ProjectId, RuntimeError,
-    solve::{SnapshotTask, StoreIdentity, WorkspaceId},
+    Diagnostic, FactoryId, FactorySnapshot, ProjectId, RuntimeError,
+    solve::{FactoryTask, StoreIdentity, WorkspaceId},
 };
 use metatorio_workspace::jobs::{Jobs, Snapshot};
 use std::time::Duration;
@@ -40,8 +40,8 @@ impl SolveJobs<()> {
     }
 }
 
-fn checked<S>(key: SolveKey, task: SnapshotTask<S>) -> Result<SnapshotTask<S>, String> {
-    if task.scope_key() != Some(key) {
+fn checked(key: SolveKey, task: FactoryTask) -> Result<FactoryTask, String> {
+    if task.scope_key() != key {
         return Err("求解任务与队列的项目或工厂不一致".into());
     }
     Ok(task)
@@ -50,11 +50,11 @@ fn checked<S>(key: SolveKey, task: SnapshotTask<S>) -> Result<SnapshotTask<S>, S
 impl<R: Clone + Send + 'static> SolveJobs<R> {
     /// Planning and cleanup receive the original capture. The commit path
     /// decides whether its generation is still current after preparation.
-    pub(crate) async fn prepare_write<S: Send + 'static, T: Send + 'static>(
+    pub(crate) async fn prepare_write<T: Send + 'static>(
         &self,
         key: SolveKey,
-        task: SnapshotTask<S>,
-        compute: impl FnOnce(S) -> Result<T, RuntimeError> + Send + 'static,
+        task: FactoryTask,
+        compute: impl FnOnce(FactorySnapshot) -> Result<T, RuntimeError> + Send + 'static,
     ) -> Result<T, Diagnostic> {
         let task = checked(key, task)?;
         self.0
@@ -66,11 +66,11 @@ impl<R: Clone + Send + 'static> SolveJobs<R> {
 
     /// Recheck the captured address before a cache hit and after a miss.
     /// A settings-only projection cannot stand in for a numerical input.
-    pub(crate) async fn run_numeric<S: Send + 'static>(
+    pub(crate) async fn run_numeric(
         &self,
         key: SolveKey,
-        mut take: impl FnMut() -> Result<SnapshotTask<S>, String> + Send,
-        compute: impl Fn(&S) -> Result<R, String> + Send + Sync + 'static,
+        mut take: impl FnMut() -> Result<FactoryTask, String> + Send,
+        compute: impl Fn(&FactorySnapshot) -> Result<R, String> + Send + Sync + 'static,
     ) -> Result<(R, u64), String> {
         let (result, current) = self
             .0
@@ -78,7 +78,7 @@ impl<R: Clone + Send + 'static> SolveJobs<R> {
                 key,
                 || {
                     let task = checked(key, take()?)?;
-                    let generation = task.numerical_key().ok_or("缺少工厂的求解输入代次")?;
+                    let generation = task.numerical_key();
                     Ok(Snapshot {
                         version: (generation, StoreIdentity::of(task.store())),
                         input: task,
@@ -107,8 +107,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex as StdMutex};
 
+    use metatorio_runtime::Runtime;
     use metatorio_runtime::message::{AppMessage, ApplicationAction, ProjectAction, ScopeAction};
-    use metatorio_runtime::{Runtime, SolveSnapshot};
 
     /// 造一个带项目/工厂的最小 runtime（内置示例 dump）。
     fn demo_runtime() -> (StdMutex<Runtime>, ProjectId, FactoryId) {
@@ -150,7 +150,7 @@ mod tests {
         runtime: &Arc<StdMutex<Runtime>>,
         project: ProjectId,
         factory: FactoryId,
-    ) -> impl Fn() -> Result<SnapshotTask<SolveSnapshot>, String> + Send + Sync + 'static {
+    ) -> impl Fn() -> Result<FactoryTask, String> + Send + Sync + 'static {
         let runtime = runtime.clone();
         move || {
             runtime
@@ -180,7 +180,7 @@ mod tests {
         let jobs = SolveJobs::<FactoryId>::default();
         let right = task_fn(&runtime, a.0, a.1);
         let wrong = task_fn(&runtime, b.0, b.1);
-        let id = |s: &SolveSnapshot| Ok(s.frame().id);
+        let id = |s: &FactorySnapshot| Ok(s.frame().id);
         assert!(jobs.run_numeric(a, &wrong, id).await.is_err());
 
         // Re-check after work too, even when a caller has changed selection.
@@ -196,19 +196,6 @@ mod tests {
             )
             .await;
         assert!(reply.is_err());
-        assert!(
-            jobs.run_numeric(
-                a,
-                || runtime
-                    .lock()
-                    .unwrap()
-                    .settings_task(a.0, Some(a.1))
-                    .map_err(|e| e.to_string()),
-                |_| panic!("no numeric inputs")
-            )
-            .await
-            .is_err()
-        );
         assert_eq!(jobs.run_numeric(a, &right, id).await.unwrap().0, a.1);
         assert!(jobs.run_numeric(a, &wrong, id).await.is_err());
 
@@ -356,7 +343,7 @@ mod tests {
             assert_eq!(table.strict_source(), strict);
         };
         let jobs = SolveJobs::<bool>::default();
-        let strict = |s: &SolveSnapshot| Ok(s.frame().strict_source);
+        let strict = |s: &FactorySnapshot| Ok(s.frame().strict_source);
         for setting in [false, true] {
             replace(&runtime, setting);
             let result = jobs.run_numeric(key, &take, strict).await.unwrap();

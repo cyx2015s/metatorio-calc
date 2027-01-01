@@ -49,7 +49,7 @@ fn even_a_collision_mask_alone_requires_a_site_in_the_unlock_graph() {
             access.is_accessible(&Accessible::entity("press".into())),
             dry || relax
         );
-        let modes = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let modes = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         assert_eq!(
             modes
                 .iter()
@@ -93,7 +93,7 @@ fn a_ground_override_changes_pressure_without_supplying_terrain() {
             access.is_accessible(&Accessible::entity("press".into())),
             wet
         );
-        let rows = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let rows = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         assert_eq!(
             rows.iter()
                 .filter(|m| m
@@ -142,7 +142,7 @@ fn platform_starter_packs_cannot_lend_terrain_to_each_other() {
         let site = scope.process_site(store, mode, None).unwrap();
         assert_eq!(site.missing_tile, None);
         assert_eq!(site.machine_allowed, pave);
-        let rows = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let rows = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         assert_eq!(
             rows.iter()
                 .filter(|m| m

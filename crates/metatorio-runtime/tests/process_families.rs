@@ -30,7 +30,8 @@ use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_games::{Games, Preference, Provider, Source};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    analysis::{AnalysisQuery, AnalysisResult, AnalysisScope},
+    FactoryId,
+    analysis::{AnalysisQuery, AnalysisResult},
     factorio::{
         self,
         processes::{self, Mechanism},
@@ -48,7 +49,7 @@ use std::sync::{
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
 const U: FactoryId = FactoryId(3);
-const SCOPES: [AnalysisScope; 2] = [F, U];
+const SCOPES: [FactoryId; 2] = [F, U];
 
 // The Rust provider and the Lua example work against the same customer order.
 const DUMP: &[u8] = include_bytes!("../../../example/extensions/sorter/dump.json");
@@ -186,7 +187,7 @@ fn close(cost: f64, expected: f64) {
     assert!((cost - expected).abs() < 1e-8, "{cost} != {expected}");
 }
 
-fn plan(rt: &mut Runtime, scope: AnalysisScope) -> solve::PlanSummary {
+fn plan(rt: &mut Runtime, scope: FactoryId) -> solve::PlanSummary {
     let result = rt.auto_plan(P, scope).unwrap();
     assert_eq!(result.scope_key(), (P, scope));
     result.into_result().report.plan.unwrap()
@@ -208,7 +209,7 @@ fn check_plans(rt: &mut Runtime, mode: PlanMode, costs: [f64; 2]) {
     }
 }
 
-fn check_loads(rt: &Runtime, scope: AnalysisScope, loads: &[MechanicSolution]) {
+fn check_loads(rt: &Runtime, scope: FactoryId, loads: &[MechanicSolution]) {
     let site = Some(Location::planet("nauvis"));
     let rows = rt.state().read_scope(P, scope).unwrap();
     let mut expected =
@@ -270,7 +271,7 @@ fn check_prices(rt: &Runtime) {
     for scope in SCOPES {
         let site = Some(Location::planet("nauvis"));
         let result = rt
-            .analysis_snapshot(P, scope)
+            .factory_snapshot(P, scope)
             .unwrap()
             .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
             .unwrap();
@@ -385,7 +386,7 @@ fn candidate_frontier_cannot_replace_enabled_retired_processes() {
             tolerance: 1e-7,
         };
         let run = rt
-            .analysis_snapshot(P, scope)?
+            .factory_snapshot(P, scope)?
             .analyze_run(true, query, |_, _| {})?;
         let AnalysisResult::Frontier(frontier) = &run.report().result else {
             panic!()
@@ -720,7 +721,7 @@ fn preferences_and_receipts_bind_the_actual_provider_set_in_both_hosts() {
         .set_preference("factorio", "processes", Preference::Disabled)
         .unwrap();
     let mut rt = setup(document(), games.clone(), raw());
-    let before = rt.solve_snapshot_inputs(P, F).unwrap();
+    let before = rt.factory_snapshot(P, F).unwrap();
     assert!(rt.install_games(disabled.clone()).is_err());
     assert!(rt.install_games(installed(Sorter::default(), 3)).is_err());
     assert!(before.current(&rt));
@@ -845,7 +846,7 @@ fn thermal_press() -> Value {
 }
 
 fn sees_grade(rt: &Runtime) -> bool {
-    solve::factory_candidates(&rt.solve_snapshot_inputs(P,F).unwrap()).unwrap().iter()
+    solve::factory_candidates(&rt.factory_snapshot(P,F).unwrap()).unwrap().iter()
             .any(|row| {
                 let r = row.activity.references();
                 r.recipe.is_some() && r.machine.unwrap().id == "press"
@@ -892,7 +893,7 @@ fn recipe_quotes_observe_only_enabled_net_ports_at_the_selected_site() {
     );
     for scope in SCOPES {
         let site = Some(Location::planet("nauvis"));
-        let snapshot = rt.analysis_snapshot(P, scope).unwrap();
+        let snapshot = rt.factory_snapshot(P, scope).unwrap();
         let eager = snapshot
             .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
             .unwrap();
@@ -1005,7 +1006,7 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
     data["planet"]["nauvis"]["surface_properties"]["pressure"] = json!(0);
     let restricted = setup(document(), games, data.clone());
     let includes = |rt: &Runtime| {
-        solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+        solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap())
             .unwrap()
             .iter()
             .any(|row| row.components().process == Some(&process))

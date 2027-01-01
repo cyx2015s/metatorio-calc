@@ -235,7 +235,7 @@ impl<Site> Origins<Site> {
         &self,
         solution: ProductionSolution<K, ExpandedVarId>,
         boundary: crate::boundary::Boundary<'_, K>,
-        address: (crate::ProjectId, crate::analysis::AnalysisScope),
+        address: (crate::ProjectId, crate::FactoryId),
         solver: metatorio_solver::LpSolver,
         mut receipts: super::combustion::Receipts,
         location: impl Fn(&Site) -> Option<Location>,

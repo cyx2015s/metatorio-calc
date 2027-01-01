@@ -7,7 +7,7 @@ use super::{
 };
 use crate::activities::{Model, loaders::Loaders};
 use metatorio_runtime::{
-    AppMessage, EditGuard, FactoryId, ProjectId, ScopeAction, SolveAction, SolveSnapshot,
+    AppMessage, EditGuard, FactoryId, FactorySnapshot, ProjectId, ScopeAction, SolveAction,
     analysis::exchange::{self, Port, Report},
 };
 use serde::Serialize;
@@ -75,7 +75,7 @@ pub struct Output {
     pub report: Report,
 }
 
-fn run(snapshot: &SolveSnapshot, loaders: &Loaders, input: Input) -> Result<Output, String> {
+fn run(snapshot: &FactorySnapshot, loaders: &Loaders, input: Input) -> Result<Output, String> {
     let Input {
         loader,
         json,
@@ -152,7 +152,7 @@ pub fn offline(
     let factory = project.scope();
     let snapshot = project
         .runtime()
-        .solve_snapshot_inputs(project.id(), factory)
+        .factory_snapshot(project.id(), factory)
         .map_err(|e| e.to_string())?;
     let output = run(
         &snapshot,

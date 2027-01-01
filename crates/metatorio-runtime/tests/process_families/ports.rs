@@ -86,7 +86,7 @@ fn check(rt: &Runtime, solved: &ScopedSolution) {
     assert_eq!(heat, &here("feed", DualVar::fluid_heat("steam".into())));
     close(*watts, RELEASED);
 
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+    let snapshot = rt.factory_snapshot(P, F).unwrap();
     let delivered = snapshot.delivery(solved).unwrap();
     let [valve] = delivered.activities.as_slice() else {
         panic!("expected only the valve")
@@ -335,7 +335,7 @@ fn a_late_remote_delivery_can_run_a_local_turbine_at_its_exact_grade() {
         };
         assert_eq!(purchase.resource, fuel);
         close(purchase.amount, 1.);
-        let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+        let snapshot = rt.factory_snapshot(P, F).unwrap();
         let delivered = snapshot.delivery(&solved).unwrap();
         let mut legs: Vec<_> = delivered
             .activities

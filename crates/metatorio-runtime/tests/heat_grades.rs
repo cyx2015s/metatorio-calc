@@ -174,7 +174,7 @@ fn close(x: f64, y: f64) {
 }
 fn prices(rt: &Runtime, scope: FactoryId) -> PriceReport {
     let result = rt
-        .analysis_snapshot(P, scope)
+        .factory_snapshot(P, scope)
         .unwrap()
         .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
         .unwrap()

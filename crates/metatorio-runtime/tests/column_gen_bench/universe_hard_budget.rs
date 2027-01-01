@@ -544,7 +544,7 @@ fn expression_only_pricing_resolves_relative_budget_terms_and_rejects_unknown_si
         unreachable!()
     };
     metric.terms[0].location = Some(Location::planet("missing"));
-    let malformed = installed(&store, &doc).solve_snapshot_inputs(P, U).unwrap();
+    let malformed = installed(&store, &doc).factory_snapshot(P, U).unwrap();
     let error = solve_autoplan_column_gen(&malformed, |_, _| {
         panic!("an invalid origin cannot enter pricing")
     })
@@ -562,7 +562,7 @@ fn expression_only_pricing_resolves_relative_budget_terms_and_rejects_unknown_si
         unreachable!()
     };
     metric.terms[0].location = None;
-    let relative = installed(&store, &doc).solve_snapshot_inputs(P, U).unwrap();
+    let relative = installed(&store, &doc).factory_snapshot(P, U).unwrap();
     let (_, relative_cost, _) = solve_autoplan_column_gen(&relative, |_, _| {}).unwrap();
     near(relative_cost, cost);
 }

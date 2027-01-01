@@ -237,7 +237,7 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
         );
         let game = snap.base_game_state();
         assert_eq!(game.max_quality, 1, "{path}");
-        let f = r.solve_snapshot_inputs(P, F).unwrap();
+        let f = r.factory_snapshot(P, F).unwrap();
         assert_eq!(f.selected, snap.selected, "{path}");
         assert_eq!(f.game_state().max_quality, 1, "{path}");
         assert_eq!(r.state().read_snapshot().export_document(), doc);
@@ -338,7 +338,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
             assert_eq!(effective(&r).as_deref(), Some("rare"));
             if cleanup {
                 let (result, _) = r
-                    .analysis_snapshot(P, scope)
+                    .factory_snapshot(P, scope)
                     .unwrap()
                     .prepare_cleanup(CleanupAction::RemoveUnused)
                     .unwrap()
@@ -437,7 +437,7 @@ fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, ad
         let table = r.state().read_scope(P, scope).unwrap();
         assert_eq!(table.solve_version(), version);
         assert_eq!(table.planning_version(), version);
-        let cache_key = r.calculation(P, scope).unwrap().numerical_key().unwrap();
+        let cache_key = r.factory_task(P, scope).unwrap().numerical_key();
         assert_eq!(cache_key.1, version);
         let command = RuntimeCommand::Recompute {
             project: P,
@@ -469,8 +469,8 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
                 r.install_context("game".into(), game()).unwrap();
             }
             assert_peers(&r, &receipt, None, online);
-            let a = r.solve_snapshot_inputs(P, F).unwrap();
-            let b = r.solve_snapshot_inputs(P, U).unwrap();
+            let a = r.factory_snapshot(P, F).unwrap();
+            let b = r.factory_snapshot(P, U).unwrap();
             let guard = r.edit_guard(P).unwrap();
             let undo = r
                 .dispatch(AppMessage::History {
@@ -528,8 +528,8 @@ fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
     let mut r = Runtime::from_document(doc).unwrap();
     r.install_context("game".into(), game()).unwrap();
     r.set_active_context(Some("game".into()));
-    let a = r.solve_snapshot_inputs(P, F).unwrap();
-    let b = r.solve_snapshot_inputs(P, U).unwrap();
+    let a = r.factory_snapshot(P, F).unwrap();
+    let b = r.factory_snapshot(P, U).unwrap();
     for action in [
         AppMessage::Project {
             project: P,
@@ -662,7 +662,7 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
         r.install_context("game".into(), game()).unwrap();
         let before = r.state().read_snapshot().export_document();
         let original = &before.projects[0];
-        let source = r.solve_snapshot_inputs(P, FactoryId(5)).unwrap();
+        let source = r.factory_snapshot(P, FactoryId(5)).unwrap();
         let key = fields::TimeScale::KEY;
         for edit in [
             AppMessage::edit(P, F, ScopeAction::LocalizeSettings { fields: vec![key] }),

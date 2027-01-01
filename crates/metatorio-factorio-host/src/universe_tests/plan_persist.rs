@@ -3,12 +3,12 @@
 use super::{AppDocument, Arc, ProjectId, app, checked, host, observe, scenario};
 use metatorio_runtime::{
     AppMessage, ExternalInput, FactoryId, FlowTarget, LpSolver, ScopeAction, SolveAction,
-    SolveStatus, analysis::AnalysisScope,
+    SolveStatus,
 };
 
 const P: ProjectId = ProjectId(1);
-const F: AnalysisScope = FactoryId(2);
-const U: AnalysisScope = FactoryId(3);
+const F: FactoryId = FactoryId(2);
+const U: FactoryId = FactoryId(3);
 
 // Give the two factories matching target IDs and the same plate demand. Only
 // the requested scope should acquire a production line or report a solve.
@@ -57,7 +57,7 @@ async fn equal_row_ids_and_versions_keep_distinct_numeric_slots() {
             .runtime
             .lock()
             .unwrap()
-            .calculation(P, target)
+            .factory_task(P, target)
             .map_err(|e| e.to_string())
     };
     assert_eq!(
@@ -92,7 +92,7 @@ async fn equal_row_ids_and_versions_keep_distinct_numeric_slots() {
     }
 }
 
-async fn assert_conflict_result(target: AnalysisScope) {
+async fn assert_conflict_result(target: FactoryId) {
     let app = host(paired());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("busy.metatorio");

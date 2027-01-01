@@ -52,7 +52,7 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
         factorio::load(MODDED).store,
         energy_project(key.clone(), &[]),
     );
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+    let snapshot = rt.factory_snapshot(P, F).unwrap();
     let candidates = factory_candidates(&snapshot).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&snapshot.store, &game);
@@ -215,7 +215,7 @@ fn se_and_k2_fluid_burners_convert_the_expected_amount_without_a_filter() {
         d["planet"]["nauvis"]["map_gen_settings"]["autoplace_settings"]["tile"]["settings"] =
             json!({(blocked):{}});
         let rt = make_runtime(&d, fluid(carrier, 25), &[]);
-        let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         assert!(
             !candidates
                 .iter()

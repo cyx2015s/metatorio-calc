@@ -27,7 +27,7 @@ fn edit(target: Option<FactoryId>, filters: Vec<ProcessFilter>) -> AppMessage {
 }
 
 fn modes(rt: &Runtime) -> Vec<(String, String)> {
-    let mut ids = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+    let mut ids = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap())
         .unwrap()
         .iter()
         .filter_map(|row| {
@@ -50,9 +50,9 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
             rt.auto_plan(P, scope).unwrap();
         }
         rt.dispatch(edit(Some(U), vec![])).unwrap();
-        let f = rt.analysis_snapshot(P, F).unwrap();
-        let u = rt.analysis_snapshot(P, U).unwrap();
-        let numeric = rt.factory_task(P, F).unwrap().numerical_key().unwrap();
+        let f = rt.factory_snapshot(P, F).unwrap();
+        let u = rt.factory_snapshot(P, U).unwrap();
+        let numeric = rt.factory_task(P, F).unwrap().numerical_key();
         rt.dispatch(edit(None, vec![rule("quiet", "fine")]))
             .unwrap();
         assert!(f.publish(&mut rt, &[] as &[LocalActivity]).is_err());
@@ -60,10 +60,7 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
             u.current(&rt),
             "the local empty list is a complete override"
         );
-        assert_eq!(
-            rt.factory_task(P, F).unwrap().numerical_key(),
-            Some(numeric)
-        );
+        assert_eq!(rt.factory_task(P, F).unwrap().numerical_key(), numeric);
         check_replay(&rt);
 
         rt.dispatch(AppMessage::Settings {
@@ -89,7 +86,7 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
         let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
         let mut rt = reopen(saved, batch(calls.clone(), "sparse"), raw());
         assert_eq!(modes(&rt), [("sorter".into(), "quiet".into())]);
-        let u = rt.solve_snapshot_inputs(P, U).unwrap();
+        let u = rt.factory_snapshot(P, U).unwrap();
         rt.dispatch(AppMessage::edit(
             P,
             U,
@@ -101,7 +98,7 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
         assert!(!u.current(&rt));
         rt.undo().unwrap();
         assert!(
-            rt.solve_snapshot_inputs(P, U)
+            rt.factory_snapshot(P, U)
                 .unwrap()
                 .selected
                 .planning

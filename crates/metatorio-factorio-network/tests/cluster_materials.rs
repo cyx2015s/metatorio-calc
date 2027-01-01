@@ -8,8 +8,8 @@ use metatorio_factorio_network::{FactoryGraph, extract_factory_graph, partition}
 use metatorio_factorio_output::Settlement;
 use metatorio_network::{FlowEdge, Graph, Node, Role, SplitCostConfig, fafp_ns_partition};
 use metatorio_runtime::{
-    AppDocument, FactoryDocument, FactoryId, MechanicId, ProductionEntry, ProjectDocument,
-    ProjectId, Runtime, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus,
+    AppDocument, FactoryDocument, FactoryId, FactorySnapshot, MechanicId, ProductionEntry,
+    ProjectDocument, ProjectId, Runtime, ScopedSolution, SolveResult, SolveStatus,
     factorio::network::{FactoryClusterAnchor, FactoryClusterMember, Network},
 };
 use serde_json::{Value, json};
@@ -89,21 +89,23 @@ fn configured(
     rt
 }
 
-fn snapshot(rt: &Runtime) -> SolveSnapshot {
-    rt.solve_snapshot_inputs(ProjectId(1), FactoryId(2))
-        .unwrap()
+fn snapshot(rt: &Runtime) -> FactorySnapshot {
+    rt.factory_snapshot(ProjectId(1), FactoryId(2)).unwrap()
 }
 
-fn settlement(s: &SolveSnapshot, result: &SolveResult) -> Result<Settlement, String> {
+fn settlement(s: &FactorySnapshot, result: &SolveResult) -> Result<Settlement, String> {
     s.settlement(result)
 }
 
-fn solved_graph(snapshot: &SolveSnapshot, result: &ScopedSolution) -> Result<FactoryGraph, String> {
+fn solved_graph(
+    snapshot: &FactorySnapshot,
+    result: &ScopedSolution,
+) -> Result<FactoryGraph, String> {
     extract_factory_graph(&snapshot.delivery(result)?, 45.)
 }
 
-fn graph(input: &SolveSnapshot) -> FactoryGraph {
-    let result = metatorio_runtime::solve_snapshot(input).unwrap();
+fn graph(input: &FactorySnapshot) -> FactoryGraph {
+    let result = input.solve().unwrap();
     assert!(
         matches!(result.status, SolveStatus::Solved { .. }),
         "{result:?}"
@@ -229,7 +231,7 @@ fn identical_presses_do_not_pool_shipments_across_two_sites_on_one_planet() {
         rt.dispatch(edit(action)).unwrap();
     }
     let s = snapshot(&rt);
-    let solved = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let solved = s.solve().unwrap();
     let delivery = s.delivery(&solved).unwrap();
     let g = extract_factory_graph(&delivery, 45.).unwrap();
     assert_eq!(g.edges.len(), 2);
@@ -308,7 +310,7 @@ fn the_heater_cannot_be_bypassed_by_pooling_cold_and_hot_water() {
         json!({"targets":[{"id":10,"amount":1,"flow":wire()}]}),
     );
     let s = snapshot(&rt);
-    let result = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let result = s.solve().unwrap();
     assert_eq!(result.report.transfers.len(), 1, "{result:?}");
     let g = solved_graph(&s, &result).unwrap();
     let mut paths: Vec<_> = g
@@ -344,7 +346,7 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
         }),
     );
     let s = snapshot(&rt);
-    let point = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let point = s.solve().unwrap();
     let mut delivery = s.delivery(&point).unwrap();
     let mut result = point.clone().into_result();
     let transfers = &result.report.transfers;
@@ -416,7 +418,7 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
         }),
     );
     let s = snapshot(&rt);
-    let result = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let result = s.solve().unwrap();
     let mut rates = result
         .report
         .transfers
@@ -507,7 +509,7 @@ fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
         }),
     );
     let s = snapshot(&rt);
-    let point = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let point = s.solve().unwrap();
     let mut delivery = s.delivery(&point).unwrap();
     let mut result = point.clone().into_result();
     let SolveStatus::Solved {
@@ -558,7 +560,7 @@ fn equal_local_revisions_do_not_authorize_a_foreign_solution() {
         (a.project, a.revision, a.context_generation),
         (b.project, b.revision, b.context_generation)
     );
-    let answer = metatorio_runtime::solve_snapshot(&a).unwrap();
+    let answer = a.solve().unwrap();
     assert!(solved_graph(&a, &answer).is_ok());
     assert!(solved_graph(&b, &answer).is_err());
     assert!(!graph(&b).nodes.is_empty());
@@ -587,7 +589,7 @@ fn a_negative_order_supplies_only_its_share_and_cannot_replace_a_missing_purchas
         }),
     );
     let s = snapshot(&rt);
-    let result = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let result = s.solve().unwrap();
     assert_eq!(result.report.supplies.len(), 1);
     let purchase = &result.report.supplies[0];
     assert_eq!((purchase.amount, purchase.cost), (1., 2.));
@@ -615,7 +617,7 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
         ]}]}),
     ] {
         let s = snapshot(&runtime(press(), factory));
-        let result = metatorio_runtime::solve_snapshot(&s).unwrap();
+        let result = s.solve().unwrap();
         assert!(result.report.supplies.is_empty());
         let g = solved_graph(&s, &result).unwrap();
         assert_eq!(
@@ -627,7 +629,7 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
         {"id":11,"flow":wire(),"coefficient":1}, {"id":12,"flow":ore,"coefficient":-0.}
     ]}]});
     let s = snapshot(&runtime(press(), closed.clone()));
-    let infeasible = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let infeasible = s.solve().unwrap();
     assert!(matches!(
         infeasible.status,
         SolveStatus::NotSolved {
@@ -649,7 +651,7 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
             "external_inputs":[{"id":11,"flow":ore,"penalty":0}]
         }),
     ));
-    let result = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let result = s.solve().unwrap();
     assert_eq!(result.report.supplies[0].amount, 3.);
     let g = solved_graph(&s, &result).unwrap();
     assert_eq!(
@@ -687,7 +689,7 @@ fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
             "external_inputs":[{"id":11,"flow":wire(),"penalty":2}]
         }),
     ));
-    let point = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let point = s.solve().unwrap();
     let mut delivery = s.delivery(&point).unwrap();
     let mut result = point.clone().into_result();
     let item = wire();
@@ -843,13 +845,13 @@ fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
         },
     };
     runtime.dispatch(adjust(1.)).unwrap();
-    let original = runtime.solve_snapshot_inputs(p, f).unwrap();
+    let original = runtime.factory_snapshot(p, f).unwrap();
     let change = runtime.dispatch(adjust(3.)).unwrap();
     assert!(change.changed);
     assert!(!original.current(&runtime));
-    let changed = runtime.solve_snapshot_inputs(p, f).unwrap();
+    let changed = runtime.factory_snapshot(p, f).unwrap();
     for (snap, expected) in [(&original, 0.5), (&changed, 0.25)] {
-        let solved = metatorio_runtime::solve_snapshot(snap).unwrap();
+        let solved = snap.solve().unwrap();
         let SolveStatus::Solved { mechanics, .. } = &solved.status else {
             panic!("{solved:?}")
         };
@@ -879,7 +881,7 @@ fn an_unconfigured_row_cannot_supply_a_network_member() {
     rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
         .unwrap();
     let capture = snapshot(&rt);
-    let solved = metatorio_runtime::solve_snapshot(&capture).unwrap();
+    let solved = capture.solve().unwrap();
 
     let delivery = capture.delivery(&solved).unwrap();
     assert!(delivery.enabled.contains_key(&MechanicId(4)));
@@ -1030,7 +1032,7 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
         amount: 1.,
     })))
     .unwrap();
-    let g = graph(&rt.solve_snapshot_inputs(project, factory).unwrap());
+    let g = graph(&rt.factory_snapshot(project, factory).unwrap());
     let node = |id| {
         g.nodes
             .iter()
@@ -1177,7 +1179,7 @@ fn two_items_spoiling_in_inventory_are_not_two_installed_machines() {
     let (_, report) = Network::analyze(&s, None).unwrap();
     assert!(report.zones.is_empty() && report.unassigned.is_empty());
     // An independent provider must not relabel the same inventory as hardware.
-    let point = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let point = s.solve().unwrap();
     let solution = s.delivery(&point).unwrap();
     let mut invented = report;
     invented.unassigned.push(FactoryClusterMember {

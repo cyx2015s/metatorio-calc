@@ -3,8 +3,8 @@
 use super::{Project, labels};
 use crate::analysis::PlanEntry;
 use crate::{
-    Runtime, RuntimeError,
-    analysis::{AnalysisSnapshot, PlanColumn},
+    FactorySnapshot, Runtime, RuntimeError,
+    analysis::PlanColumn,
     solve::{
         AutoPlanReport, PlanMethod,
         planning::{Planner, Planning},
@@ -31,7 +31,7 @@ struct Changes {
 }
 
 pub(super) fn calculate(
-    source: AnalysisSnapshot,
+    source: FactorySnapshot,
     planner: &dyn Planner,
     draft: Option<&mut Runtime>,
 ) -> Result<Plan, RuntimeError> {
@@ -83,7 +83,7 @@ impl Operation for Planning {
     ) -> Result<impl Response + 'a, String> {
         let plan = document
             .runtime()
-            .analysis_snapshot(document.id(), document.scope())
+            .factory_snapshot(document.id(), document.scope())
             .and_then(|source| calculate(source, selected.provider, None))
             .map_err(|e| e.to_string())?;
         Ok(plan.present(document))

@@ -93,7 +93,7 @@ pub(crate) async fn sync_document(
 pub(crate) async fn effective_quality_limit(
     host: HostState<'_>,
     expected: metatorio_runtime::EditGuard,
-    target: Option<metatorio_runtime::analysis::AnalysisScope>,
+    target: Option<metatorio_runtime::FactoryId>,
 ) -> Result<Option<String>, String> {
     app::effective_quality_limit(&host, expected, target).await
 }
@@ -103,7 +103,7 @@ pub(crate) async fn effective_quality_limit(
 pub(crate) async fn machine_review(
     host: HostState<'_>,
     project: ProjectId,
-    target: metatorio_runtime::analysis::AnalysisScope,
+    target: metatorio_runtime::FactoryId,
 ) -> Result<metatorio_runtime::MachineReview, String> {
     app::machine_review(&host, project, target).await
 }
@@ -113,7 +113,7 @@ pub(crate) async fn machine_review(
 pub(crate) async fn accessibility(
     host: HostState<'_>,
     project: ProjectId,
-    target: Option<metatorio_runtime::analysis::AnalysisScope>,
+    target: Option<metatorio_runtime::FactoryId>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
     app::accessibility(&host, project, target).await
 }
@@ -123,7 +123,7 @@ pub(crate) async fn accessibility(
 pub(crate) async fn milestones_ordered(
     host: HostState<'_>,
     project: ProjectId,
-    target: Option<metatorio_runtime::analysis::AnalysisScope>,
+    target: Option<metatorio_runtime::FactoryId>,
 ) -> Result<Vec<metatorio_runtime::Milestone>, String> {
     app::milestones_ordered(&host, project, target).await
 }
@@ -133,7 +133,7 @@ pub(crate) async fn milestones_ordered(
 pub(crate) async fn productivity(
     host: HostState<'_>,
     project: ProjectId,
-    target: Option<metatorio_runtime::analysis::AnalysisScope>,
+    target: Option<metatorio_runtime::FactoryId>,
 ) -> Result<metatorio_runtime::ProductivityView, String> {
     app::productivity(&host, project, target).await
 }

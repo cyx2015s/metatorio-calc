@@ -229,7 +229,7 @@ fn candidate_frontier_exposes_the_outlet_and_its_point_replays() {
         for multiplier in [1., 3.5] {
             let mut rt = installation(multiplier, 1.);
             let run = rt
-                .analysis_task(P, target)
+                .factory_task(P, target)
                 .unwrap()
                 .resolve()
                 .unwrap()

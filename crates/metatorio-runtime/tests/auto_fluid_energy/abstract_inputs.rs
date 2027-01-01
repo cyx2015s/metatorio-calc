@@ -86,7 +86,7 @@ fn scoped_candidate_notices_match_planning_without_blaming_the_current_solution(
         assert_eq!(expected.len(), 2, "{expected:?}");
         assert!(expected[0].contains("抽象外供"));
         assert!(expected[1].contains(&format!("插件塔方案 {slot} 未参与规划")));
-        let snapshot = || rt.analysis_snapshot(P, scope).unwrap();
+        let snapshot = || rt.factory_snapshot(P, scope).unwrap();
         for query in [&frontier, &AnalysisQuery::RecipeLoss] {
             let analyze = |candidates| snapshot().analyze(candidates, query, |_, _| {}).unwrap();
             assert!(analyze(false).planning_notices.is_empty());
@@ -175,7 +175,7 @@ fn a_rating_temperature_is_not_an_input_limit_and_a_missing_rate_is_reported() {
         "minimum_input_temperature":120,"maximum_input_temperature":250
     });
     let mut rt = make_runtime(&d, fluid("steam", 165), &[(product(), 1.)]);
-    let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     let points: Vec<_> = candidates
         .iter()
         .filter_map(|m| match m.components().references().fuel {

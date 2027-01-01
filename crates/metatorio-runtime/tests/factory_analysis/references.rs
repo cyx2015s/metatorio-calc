@@ -55,7 +55,7 @@ fn check_axes_and_caps_before_any_enumeration_or_commit() {
     let before = rt.state().read_snapshot();
     let name = "assembler-typo";
     for scope in [FACTORY, UNIVERSE] {
-        let inputs = rt.analysis_snapshot(PROJECT, scope).unwrap();
+        let inputs = rt.factory_snapshot(PROJECT, scope).unwrap();
         for candidates in [false, true] {
             for q in [
                 frontier(metric.clone(), vec![]),

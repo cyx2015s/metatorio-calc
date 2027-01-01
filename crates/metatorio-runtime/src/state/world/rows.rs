@@ -371,11 +371,8 @@ fn same_terms(w: &World, e: Entity, terms: &[TargetTerm<Resource>]) -> bool {
         })
 }
 
-impl crate::solve::CapturedTable for FactoryFrame {
-    fn scope(&self) -> FactoryId {
-        self.id
-    }
-    fn matches_source(&self, live: read::ReadScope<'_>) -> bool {
+impl FactoryFrame {
+    pub(crate) fn matches_source(&self, live: read::ReadScope<'_>) -> bool {
         live.key() == self.id
             && live.factory_environment() == &self.environment
             && live.discover_sites() == self.discover_sites

@@ -83,7 +83,7 @@ fn an_impossible_catalog_inlet_invalidates_the_operation_not_just_the_fluid_leg(
             .recipe_inlets()
             .is_err()
     );
-    let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert!(
         !candidates
             .iter()

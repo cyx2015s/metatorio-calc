@@ -51,11 +51,11 @@ pub use message::*;
 pub use metatorio_solver::LpSolver;
 pub use settings::{LocalSettings, ResolvedSettings, SettingKey, SettingValue};
 pub use solve::{
-    CommandEffect, EditGuard, ExpandedVarId, FactoryEnvironment, FactoryFrame, InputVersion,
-    MechanicSolution, ProductivityView, ProjectImport, ProjectSnapshot, RecipeProductivityView,
-    ResourceBalance, Runtime, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus,
-    ordered_milestones, parse_document_file, productivity_view, solve_snapshot,
-    stage_document_file, write_document_file,
+    CommandEffect, EditGuard, ExpandedVarId, FactoryEnvironment, FactoryFrame, FactorySnapshot,
+    InputVersion, MechanicSolution, ProductivityView, ProjectImport, ProjectSnapshot,
+    RecipeProductivityView, ResourceBalance, Runtime, ScopedSolution, SolveResult, SolveStatus,
+    ordered_milestones, parse_document_file, productivity_view, stage_document_file,
+    write_document_file,
 };
 
 pub use state::{

@@ -72,7 +72,7 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
         }
     }
     let rt = install(d, project.clone());
-    let autos = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let autos = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     let supplied: BTreeSet<_> = autos
         .iter()
         .filter(|v| v.components().kind == kind)

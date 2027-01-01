@@ -6,7 +6,7 @@ use super::*;
 #[serde(deny_unknown_fields)]
 pub(super) struct LocalEditParams {
     expected: metatorio_runtime::EditGuard,
-    target: AnalysisScope,
+    target: FactoryId,
     mechanic: metatorio_runtime::MechanicId,
     action: metatorio_runtime::MechanicAction,
 }

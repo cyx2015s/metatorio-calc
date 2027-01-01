@@ -2,17 +2,17 @@
 //! Capture immutable inputs before a worker starts. Only the final assignment
 //! may hold the editor lock, and only while its dependencies still match.
 use super::*;
-use crate::{Diagnostic, SettingAction, analysis::AnalysisScope};
+use crate::{Diagnostic, FactoryId, SettingAction};
 
 pub struct BestModulesTask {
-    inputs: SnapshotTask<ProjectSnapshot>,
-    target: Option<AnalysisScope>,
+    inputs: SettingsTask,
+    target: Option<FactoryId>,
     quality: String,
 }
 
 pub struct PreparedBestModules {
     inputs: ProjectSnapshot,
-    target: Option<AnalysisScope>,
+    target: Option<FactoryId>,
     modules: Vec<IdWithQuality>,
 }
 
@@ -43,7 +43,7 @@ impl Runtime {
     fn capture_best_modules(
         &self,
         project: ProjectId,
-        target: Option<AnalysisScope>,
+        target: Option<FactoryId>,
         quality: String,
     ) -> Result<BestModulesTask, RuntimeError> {
         Ok(BestModulesTask {

@@ -70,7 +70,7 @@ fn inside_heaters_use_local_points_and_respect_the_working_window() {
          "maximum_temperature":225,"fluid_usage_per_tick":1});
     let p = signed_project(fluid("water", 50), 1., (fluid("water", 150), 1.));
     let rt = install(&d, p.clone());
-    let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let cs = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     let mut boilers = cs
         .iter()
         .map(|m| m.components())
@@ -121,7 +121,7 @@ fn a_direct_heating_step_is_not_a_sequence_when_the_intermediate_flow_is_budgete
         .push(budget(Some(Location::planet("nauvis"))));
     let rt = install(&d, p.clone());
     assert!(
-        rt.solve_snapshot_inputs(P, F)
+        rt.factory_snapshot(P, F)
             .unwrap()
             .store
             .temperatures("water")
@@ -197,7 +197,7 @@ fn invalid_separate_outlet_is_still_reported() {
     let rt = make_runtime(&d, fluid("water", 15), &[(fluid("water", 15), 1.)]);
     for scope in [F, U] {
         let notes = rt
-            .analysis_snapshot(P, scope)
+            .factory_snapshot(P, scope)
             .unwrap()
             .candidate_recipe_prices(|_, _| {})
             .unwrap()
@@ -216,7 +216,7 @@ fn invalid_separate_outlet_is_still_reported() {
 #[test]
 fn the_default_separate_inlet_has_one_identity_even_if_it_is_also_a_balance() {
     let rt = make_runtime(&fixture(), fluid("water", 15), &[]);
-    let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let cs = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert_eq!(
         cs.iter()
             .filter(|m| m.activity == boiler("unit", "water", None, None))

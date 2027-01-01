@@ -56,7 +56,7 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
         assert_eq!(rt.state().read_scope(project, u).unwrap().row(0).id, id);
         (rt.state().read_snapshot(), rt.edit_guard(project).unwrap())
     };
-    let message = |target: AnalysisScope, action: Field| {
+    let message = |target: FactoryId, action: Field| {
         AppMessage::edit(
             project,
             target,
@@ -66,7 +66,7 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
             },
         )
     };
-    let trial = |target: AnalysisScope, action: &Field| {
+    let trial = |target: FactoryId, action: &Field| {
         mcp.preview_local_edit(params(
             json!({"target":target,"mechanic":id,"action":action,"expected":guard}),
         ))

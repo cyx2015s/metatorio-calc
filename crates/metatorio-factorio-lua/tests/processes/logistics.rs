@@ -236,7 +236,7 @@ fn check_delivery(rt: &Runtime, solved: &ScopedSolution) {
     near(purchase.amount, 10.);
     near(purchase.cost, 20.);
 
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+    let snapshot = rt.factory_snapshot(P, F).unwrap();
     let delivery = snapshot.delivery(solved).unwrap();
     near(
         delivery.settlement.get(&ground).unwrap().exchange.purchase,
@@ -284,7 +284,7 @@ fn both_planners_deliver_the_order_under_the_two_terminal_limit_and_reopen_it() 
         let mut rt = import(&games, DATA, PROJECT);
         price_north_overflow(&mut rt);
         if planner == "optimize" {
-            let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+            let snapshot = rt.factory_snapshot(P, F).unwrap();
             let (_, cost, stats) = solve_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
             near(cost, 22.5);
             assert!(stats.added_columns > 0, "{stats:?}");
@@ -343,7 +343,7 @@ fn a_locked_terminal_and_a_wrong_split_cannot_be_bypassed_by_changing_sites() {
     }))
     .unwrap();
     let candidates =
-        |rt: &Runtime| factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        |rt: &Runtime| factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert!(!rt.project_accessibility(P).unwrap().is_accessible(&node));
     assert!(
         !candidates(&rt)

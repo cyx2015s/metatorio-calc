@@ -277,7 +277,7 @@ fn unfinished_card_tolerance_parity() {
 fn stale_universe_snapshot_rejects_writeback_but_ignores_unrelated_factory_changes() {
     let mut runtime = setup(json!({"id":2}), json!({"id":3}));
     let snapshot = runtime
-        .solve_snapshot_inputs(ProjectId(1), FactoryId(3))
+        .factory_snapshot(ProjectId(1), FactoryId(3))
         .unwrap();
     runtime.dispatch(serde_json::from_value(json!({"scope":"edit","action":{"project":1,"target": 2,"action":{"set-name":{"name":"other"}}}})).unwrap()).unwrap();
     assert!(snapshot.current(&runtime));
@@ -303,7 +303,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
     let before = runtime.state().read_snapshot();
     let revision = runtime.state().revision();
     let plan = runtime
-        .analysis_snapshot(ProjectId(1), FactoryId(3))
+        .factory_snapshot(ProjectId(1), FactoryId(3))
         .unwrap()
         .prepare_cleanup(metatorio_runtime::message::CleanupAction::RemoveUnused)
         .unwrap();
@@ -337,7 +337,7 @@ fn universe_cleanup_is_one_undoable_commit_with_the_solved_machine() {
 fn cancelled_universe_planning_never_mutates_document() {
     let runtime = setup(json!({"id":2}), json!({"id":3}));
     let snapshot = runtime
-        .analysis_snapshot(ProjectId(1), FactoryId(3))
+        .factory_snapshot(ProjectId(1), FactoryId(3))
         .unwrap();
     let cancellation = metatorio_tasks::CancellationToken::default();
     cancellation.cancel();

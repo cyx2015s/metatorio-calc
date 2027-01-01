@@ -76,11 +76,11 @@ async fn check_editor(host: &Arc<FactorioEditor>) {
             .any(|e| e.name == "mill" && e.module_slots == Some(3))
     );
     let snapshot = host
-        .try_read(|rt| rt.solve_snapshot_inputs(ProjectId(1), FactoryId(2)))
+        .try_read(|rt| rt.factory_snapshot(ProjectId(1), FactoryId(2)))
         .unwrap()
         .unwrap()
         .unwrap();
-    let solution = metatorio_runtime::solve::solve_snapshot(&snapshot).unwrap();
+    let solution = snapshot.solve().unwrap();
     let SolveStatus::Solved { cost, .. } = solution.status else {
         panic!("{:?}", solution.status)
     };

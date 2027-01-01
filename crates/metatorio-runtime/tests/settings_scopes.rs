@@ -496,7 +496,7 @@ fn inherited_planning_changes_expire_plans_but_only_changed_lps_are_scheduled() 
             },
         ] {
             let previous = r.state().read_snapshot();
-            let plans = [A, B, U].map(|s| r.analysis_snapshot(P, s).unwrap());
+            let plans = [A, B, U].map(|s| r.factory_snapshot(P, s).unwrap());
             let result = r.dispatch(change).unwrap();
             assert!(result.changed);
             assert_eq!(
@@ -539,8 +539,8 @@ fn only_followers_observe_project_updates_including_history_and_paused_calculati
     let mut r = setup();
     let fields = [fields::InfiniteLevels::KEY];
     r.dispatch(localize(A, &fields)).unwrap();
-    let a_before = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let u_before = r.solve_snapshot_inputs(P, FactoryId(4)).unwrap();
+    let a_before = r.factory_snapshot(P, FactoryId(2)).unwrap();
+    let u_before = r.factory_snapshot(P, FactoryId(4)).unwrap();
     let independent = r.edit_guard(P).unwrap();
     let project_change = r.dispatch(project(tech(7))).unwrap();
     assert_eq!(requests(&project_change), [B, U]);
@@ -729,13 +729,13 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
     for s in [A, U] {
         let mut r = setup();
         let preserve = |flag| SettingAction::replace::<fields::PreserveExistingMechanics>(flag);
-        let snapshot = r.analysis_snapshot(P, s).unwrap();
+        let snapshot = r.factory_snapshot(P, s).unwrap();
         r.dispatch(edit(s, preserve(true))).unwrap();
         assert!(!snapshot.current(&r));
         assert_eq!(stamps(&r), [0, 0, 0]);
         let before = r.state().read_snapshot();
         let unchanged = r
-            .analysis_snapshot(P, s)
+            .factory_snapshot(P, s)
             .unwrap()
             .publish(&mut r, &[] as &[analysis::PlanColumn])
             .unwrap();
@@ -747,7 +747,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         );
         r.dispatch(edit(s, preserve(false))).unwrap();
         let replaced = r
-            .analysis_snapshot(P, s)
+            .factory_snapshot(P, s)
             .unwrap()
             .publish(&mut r, &[] as &[analysis::PlanColumn])
             .unwrap();
@@ -770,7 +770,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
             [IdWithQuality::from("boost")]
         );
         assert!(setting::<fields::EnumerateModules>(&r, B).is_empty());
-        let a = r.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
+        let a = r.factory_snapshot(P, FactoryId(3)).unwrap();
         r.dispatch(edit(
             s,
             SettingAction::replace::<fields::AlternativeCount>(Some(1)),
@@ -851,8 +851,8 @@ fn external_editors_can_use_the_same_field_address_for_a_single_write_and_a_batc
 #[test]
 fn display_units_are_independent_of_an_in_flight_plan() {
     let mut r = setup();
-    let a = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let u = r.solve_snapshot_inputs(P, FactoryId(4)).unwrap();
+    let a = r.factory_snapshot(P, FactoryId(2)).unwrap();
+    let u = r.factory_snapshot(P, FactoryId(4)).unwrap();
     let set = |time_scale| SettingAction::replace::<fields::TimeScale>(time_scale);
     let old = stamps(&r);
     r.dispatch(project(set(TimeScale::Minutes))).unwrap();

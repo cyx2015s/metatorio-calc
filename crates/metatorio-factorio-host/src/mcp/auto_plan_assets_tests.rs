@@ -1,7 +1,7 @@
 //! Real-context tests of the actual MCP handlers, including asynchronous writeback.
 //! No GUI, running game, network listener or user application directory is needed.
 use super::*;
-use metatorio_runtime::analysis::AnalysisScope;
+use metatorio_runtime::FactoryId;
 #[cfg(feature = "highs")]
 use metatorio_runtime::{SolveStatus, settings::fields};
 use serde_json::{Value, json};

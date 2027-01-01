@@ -17,7 +17,6 @@ use std::sync::Arc;
 use metatorio_core::{BeaconConfig, DualVar, IdWithQuality, ModuleConfig, dual_var::role as port};
 use metatorio_data::FluidComponent;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_runtime::analysis::AnalysisScope;
 use metatorio_runtime::document::AutoBeaconPlan;
 use metatorio_runtime::message::{
     AppMessage, ExternalInputAction, ExternalPrice, FactoryContextAction, NewTarget,

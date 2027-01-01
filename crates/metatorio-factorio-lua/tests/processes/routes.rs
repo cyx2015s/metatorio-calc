@@ -26,7 +26,7 @@ fn delivered(rt: &Runtime, result: &ScopedSolution, provider: &str) {
     };
     near(*cost, 6. * 2. + 1.5 * 2. + 10. / 10. + 100. / 100.);
     near(result.report.budgets[0].value, 6.);
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+    let snapshot = rt.factory_snapshot(P, F).unwrap();
     let solution = snapshot.delivery(result).unwrap();
     let stock = |location| Resource::new(location, DualVar::item("crate".into()));
     let orbit = stock(Location::space());
@@ -175,7 +175,7 @@ fn a_powered_loader_charges_per_piece_and_draws_coolant_per_machine() {
         let cost = parts * 2. + 1. + 4. + 3. * (1. + 0.6 * 2.) + 20. * 0.1 + 2. * 3.;
         near(plan.objective, cost);
         near(result.report.budgets[0].value, parts + 1.);
-        let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+        let snapshot = rt.factory_snapshot(P, F).unwrap();
         let solution = snapshot.delivery(&result).unwrap();
         let loader = solution
             .activities

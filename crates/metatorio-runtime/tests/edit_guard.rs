@@ -463,8 +463,8 @@ fn replacing_the_world_expires_guards_and_plans_even_at_the_same_revision() {
     )
     .unwrap();
     let old = r.edit_guard(P).unwrap();
-    let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let universe = r.solve_snapshot_inputs(P, FactoryId(6)).unwrap();
+    let ordinary = r.factory_snapshot(P, FactoryId(2)).unwrap();
+    let universe = r.factory_snapshot(P, FactoryId(6)).unwrap();
     let version = r.input_version();
     r.replace_workspace(r.state().clone()).unwrap();
     let fresh = r.edit_guard(P).unwrap();
@@ -491,8 +491,8 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
     )
     .unwrap();
-    let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let universe = r.solve_snapshot_inputs(P, FactoryId(6)).unwrap();
+    let ordinary = r.factory_snapshot(P, FactoryId(2)).unwrap();
+    let universe = r.factory_snapshot(P, FactoryId(6)).unwrap();
     let original = r.state().read_snapshot();
     let assert_restored = |r: &Runtime| {
         for scope in [FACTORY, UNIVERSE] {
@@ -514,7 +514,7 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
         assert!(universe.current(&r));
     }
     assert_restored(&r);
-    let newer = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let newer = r.factory_snapshot(P, FactoryId(2)).unwrap();
     for strict in [true, false] {
         r.dispatch(AppMessage::edit(
             P,
@@ -527,11 +527,7 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
     }
     assert_restored(&r);
     assert!(!ordinary.current(&r));
-    assert!(
-        r.solve_snapshot_inputs(P, FactoryId(6))
-            .unwrap()
-            .current(&r)
-    );
+    assert!(r.factory_snapshot(P, FactoryId(6)).unwrap().current(&r));
 }
 
 #[test]
@@ -543,8 +539,8 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
     )
     .unwrap();
-    let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let u = r.solve_snapshot_inputs(P, FactoryId(6)).unwrap();
+    let f = r.factory_snapshot(P, FactoryId(2)).unwrap();
+    let u = r.factory_snapshot(P, FactoryId(6)).unwrap();
     let original = *r
         .state()
         .read_project(P)
@@ -587,15 +583,11 @@ fn a_task_keeps_its_captured_catalog_and_graph_when_the_active_context_changes()
             .unwrap();
     }
     runtime.set_active_context(Some("A".into()));
-    let following = |rt: &Runtime| {
-        let task = rt.factory_task(ProjectId(8), FactoryId(9)).unwrap();
-        assert!(task.view().project_context(ProjectId(8)).unwrap().is_none());
-        task.resolve().unwrap()
-    };
+    let following = |rt: &Runtime| rt.factory_snapshot(ProjectId(8), FactoryId(9)).unwrap();
     let first = following(&runtime);
     runtime.set_active_context(Some("B".into()));
     let second = following(&runtime);
-    let pinned = runtime.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let pinned = runtime.factory_snapshot(P, FactoryId(2)).unwrap();
     assert_eq!(first.resolved_context_id, "A");
     assert_eq!(second.resolved_context_id, "B");
     assert_eq!(pinned.resolved_context_id, "A");
@@ -631,7 +623,7 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
         .to_activity()
         .unwrap();
     let mut plan = [old.clone(), old];
-    r.analysis_snapshot(P, FACTORY)
+    r.factory_snapshot(P, FACTORY)
         .unwrap()
         .publish(&mut r, &plan)
         .unwrap();
@@ -648,7 +640,7 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
         metatorio_core::PlanColumn::placed(row, Some(metatorio_core::Location::planet("nauvis")))
     });
     let patch = r
-        .analysis_snapshot(P, FACTORY)
+        .factory_snapshot(P, FACTORY)
         .unwrap()
         .publish(&mut r, &plan)
         .unwrap();

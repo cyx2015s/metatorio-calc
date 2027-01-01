@@ -11,8 +11,8 @@ mod fixture;
 use metatorio_core::{Location, ProcessKey, Resource};
 use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_runtime::{
-    AppMessage, EditGuard, MechanicId, NewMechanic, ProcessFilter, ProjectId,
-    analysis::AnalysisScope, prototype::EditorTarget, validate::MechanicPicker,
+    AppMessage, EditGuard, FactoryId, MechanicId, NewMechanic, ProcessFilter, ProjectId,
+    prototype::EditorTarget, validate::MechanicPicker,
 };
 use serde::Deserialize;
 use std::io::{self, BufRead, Write};
@@ -33,15 +33,15 @@ enum Request {
     },
     EffectiveQualityLimit {
         expected: EditGuard,
-        target: Option<AnalysisScope>,
+        target: Option<FactoryId>,
     },
     MachineReview {
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
     },
     SolveScope {
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
     },
     NaturalSources {
         request: app::PreviewRequest,

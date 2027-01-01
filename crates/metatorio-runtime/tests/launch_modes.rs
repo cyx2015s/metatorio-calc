@@ -239,7 +239,7 @@ fn exclusions_precede_alias_selection_and_legacy_rows_block_the_whole_mode() {
     let catalog = store(json!({"a":slots(2),"b":slots(2),"weight":weight(1000)}));
     let mut by_name = project(DualVar::rocket_slots(), 1.);
     let rt = installed(&catalog, by_name.clone(), PlanMode::Physical);
-    let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let rows = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert_eq!(
         rows.iter()
             .filter(|m| m.components().kind == MechanicKind::ItemLaunch)
@@ -305,7 +305,7 @@ fn a_rocket_cannot_lift_half_an_item_or_rebind_an_incompatible_pin() {
     let p = project(DualVar::rocket_weight(), 0.);
     for mode in MODES {
         let mut rt = installed(&catalog, p.clone(), mode);
-        let offers = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let offers = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         assert!(
             !offers
                 .iter()

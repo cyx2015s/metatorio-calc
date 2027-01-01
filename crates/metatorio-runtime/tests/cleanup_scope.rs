@@ -58,7 +58,7 @@ fn pending_cleanup_is_scoped_to_its_solved_rows_and_rejects_stale_evidence() {
     let mut runtime = setup();
     let prepare = |runtime: &Runtime, scope| {
         runtime
-            .analysis_task(P, scope)
+            .factory_task(P, scope)
             .unwrap()
             .resolve()
             .unwrap()

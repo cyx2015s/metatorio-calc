@@ -155,7 +155,7 @@ fn publishing_a_staged_graph_rekeys_only_that_graph_and_replays_once() {
             table.mechanic_version(ids.mechanics[0]),
             Some(rt.state().revision())
         );
-        let frozen = rt.solve_snapshot_inputs(p, f).unwrap();
+        let frozen = rt.factory_snapshot(p, f).unwrap();
         assert_eq!(frozen.frame().mechanics[0].id, ids.mechanics[0]);
         assert_eq!(
             frozen.frame().target_expressions[0].terms[0].id,

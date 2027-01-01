@@ -36,8 +36,8 @@ fn audit(
     consumption: &[(&str, f64)],
 ) -> Result<(), String> {
     let rt = runtime(store, vec![factory]);
-    let snap = rt.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let result = metatorio_runtime::solve_snapshot(&snap).unwrap();
+    let snap = rt.factory_snapshot(P, FactoryId(2)).unwrap();
+    let result = snap.solve().unwrap();
     check(&result, usages);
     let SolveStatus::Solved { mechanics, .. } = &result.status else {
         unreachable!()
@@ -119,8 +119,8 @@ fn only_a_live_converter_can_cover_the_combined_draws_and_still_export_fuel() {
         amount: 25_000.,
     });
     let rt = runtime(fixture(), vec![f]);
-    let snap = rt.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let result = metatorio_runtime::solve_snapshot(&snap).unwrap();
+    let snap = rt.factory_snapshot(P, FactoryId(2)).unwrap();
+    let result = snap.solve().unwrap();
     // 0.04 carbon/s at 2.5 MJ supplies the burner and a separate 25 kW order.
     check(&result, &[0.7, 0.04]);
     let converter = MechanicId(26);

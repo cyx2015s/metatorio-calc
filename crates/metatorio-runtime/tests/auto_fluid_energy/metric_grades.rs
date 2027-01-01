@@ -104,7 +104,7 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
         rt.solve(P, F).unwrap().into_result().status,
         rt.solve(P, U).unwrap().into_result().status,
     );
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+    let snapshot = rt.factory_snapshot(P, F).unwrap();
     assert!(
         snapshot
             .store
@@ -134,7 +134,7 @@ fn a_saved_intermediate_output_minimum_survives_planning_and_replay() {
 #[test]
 fn both_price_books_use_only_the_measured_sites_local_outlets() {
     let mut rt = install(&fixture(), project(115));
-    let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let cs = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     for stage in [step(15, 115), step(115, 200), step(15, 200)] {
         assert_eq!(cs.iter().filter(|m| m.activity == stage).count(), 1);
     }
@@ -145,7 +145,7 @@ fn both_price_books_use_only_the_measured_sites_local_outlets() {
     let site = Some(Location::planet("nauvis"));
     for scope in [F, U] {
         for quotes in [false, true] {
-            let s = rt.analysis_snapshot(P, scope).unwrap();
+            let s = rt.factory_snapshot(P, scope).unwrap();
             let book = if quotes {
                 s.recipe_quotes(|_, _| {})
             } else {
@@ -202,7 +202,7 @@ fn frontier_replaces_saved_measurements_and_both_axes_can_request_steps() {
             tolerance: 1e-6,
         };
         let evaluate = |rt: &Runtime| {
-            rt.analysis_snapshot(P, scope)
+            rt.factory_snapshot(P, scope)
                 .unwrap()
                 .analyze(true, &query, |_, _| {})
                 .unwrap()
@@ -277,7 +277,7 @@ fn a_metered_thermal_inlet_can_use_a_hotter_supply_via_cooling() {
     let rt = install(&d, p);
     for scope in [F, U] {
         let page = rt
-            .analysis_snapshot(P, scope)
+            .factory_snapshot(P, scope)
             .unwrap()
             .candidate_recipe_prices(|_, _| {})
             .unwrap()

@@ -90,7 +90,7 @@ fn quotes_and_candidate_prices_see_the_replacement_only_at_the_blocked_site() {
     rt.replace_workspace(RuntimeState::new(doc).unwrap())
         .unwrap();
     for scope in [F, U] {
-        let snapshot = rt.analysis_snapshot(P, scope).unwrap();
+        let snapshot = rt.factory_snapshot(P, scope).unwrap();
         for (candidates, query) in [
             (true, AnalysisQuery::RecipeLoss),
             (false, AnalysisQuery::RecipeQuotes),
@@ -123,7 +123,7 @@ fn disabled_empty_layout_does_not_admit_an_extra_machine_when_slots_remain() {
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let mut rt = ranked("compact", false, true);
         mode.install(&mut rt);
-        let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let rows = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         let count = rows
             .iter()
             .map(|m| m.components())
@@ -214,7 +214,7 @@ fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_nam
         .unwrap();
         rt.install_context("extraction".into(), store.clone())
             .unwrap();
-        let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let rows = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         let mut seen = rows
             .iter()
             .map(|m| m.components())

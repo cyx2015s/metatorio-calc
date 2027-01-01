@@ -104,8 +104,8 @@ fn main() {
             for mode in [i % 2, 1 - i % 2] {
                 let start = Instant::now();
                 let result = if mode == 0 {
-                    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
-                    solve_snapshot(&snapshot).unwrap().into_result()
+                    let snapshot = rt.factory_snapshot(P, F).unwrap();
+                    snapshot.solve().unwrap().into_result()
                 } else {
                     rt.solve(P, F).unwrap().into_result()
                 };

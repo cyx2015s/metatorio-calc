@@ -131,8 +131,8 @@ fn both_tables_replay_old_cost_with_a_single_effective_coefficient() {
     };
     assert_eq!(cost, 4.);
 
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let u = rt.solve_snapshot_inputs(P, U).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
+    let u = rt.factory_snapshot(P, U).unwrap();
     let local = &f.frame().target_expressions[0].terms;
     let remote = &u.frame().target_expressions[0].terms;
     assert_eq!((local.len(), remote.len()), (2, 2));

@@ -196,7 +196,7 @@ fn check_delivery<const N: usize>(
     };
     close(cost, expected);
     let report = &solved.report;
-    let snapshot = rt.solve_snapshot_inputs(P, scope).unwrap();
+    let snapshot = rt.factory_snapshot(P, scope).unwrap();
     let delivery = snapshot.delivery(solved).unwrap();
     assert_eq!(report.budgets.len(), snapshot.frame().budgets.len());
     let key = |name: &str| {
@@ -347,7 +347,7 @@ fn equal_net_ports_still_charge_the_actual_hanger_returns() {
 
 fn reject_delivery(rt: &Runtime, point: &ScopedSolution) {
     let rejected = rt
-        .solve_snapshot_inputs(P, point.scope)
+        .factory_snapshot(P, point.scope)
         .unwrap()
         .delivery(point)
         .is_err();
@@ -371,7 +371,7 @@ fn check_edited_mix(rt: &Runtime, replay: &ScopedSolution, ids: [MechanicId; 2])
             m.amount = 0.5;
         }
     }
-    let snapshot = rt.solve_snapshot_inputs(P, replay.scope).unwrap();
+    let snapshot = rt.factory_snapshot(P, replay.scope).unwrap();
     snapshot.settlement(&edited).unwrap();
     reject_delivery(rt, &ScopedSolution::detached(edited));
     let v = replay.revision;
@@ -445,7 +445,7 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
             assert_eq!(check_delivery(&restored, scope, &replay, loads, 3.75), ids);
             check_edited_mix(&restored, &replay, ids);
             let prices = restored
-                .analysis_snapshot(P, scope)
+                .factory_snapshot(P, scope)
                 .unwrap()
                 .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                 .unwrap();

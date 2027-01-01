@@ -381,7 +381,7 @@ pub(super) struct PlanningStateParams {
     project: Option<u64>,
     /// 项目索引返回的工厂地址，例如 2 或 3。需要 project。
     #[serde(default)]
-    target: Option<AnalysisScope>,
+    target: Option<FactoryId>,
     /// 机制 id，或待试配的配置，例如 {"template":{"kind":"plant"}}。
     /// 可在模板同层指定 location。不带 picker 时返回生效配置及单位流量。
     #[serde(default)]
@@ -405,7 +405,7 @@ const PREVIEW_RATES: &str = "单位负荷每秒的名义流量，含机器速度
 async fn mechanic_level_value(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    target: AnalysisScope,
+    target: FactoryId,
     scope: metatorio_runtime::state::read::ReadScope<'_>,
     row: planning::RowTask,
     page: Page,

@@ -70,7 +70,7 @@ fn prepare(override_for_soplex: bool) {
     let frame = runtime.state().read_snapshot();
     for project in frame.project_rows() {
         for (id, factory) in project.factories() {
-            let snapshot = runtime.solve_snapshot_inputs(project.id(), id).unwrap();
+            let snapshot = runtime.factory_snapshot(project.id(), id).unwrap();
             let preview = snapshot.preview();
             let errors: Vec<_> = preview
                 .mechanics

@@ -3,9 +3,8 @@
 use super::*;
 use metatorio_runtime::{
     Diagnostic, EditGuard,
-    analysis::AnalysisSnapshot,
     message::CleanupAction,
-    solve::{AutoPlanReport, SnapshotTask},
+    solve::{AutoPlanReport, FactoryTask},
 };
 
 impl SolveOrigin {
@@ -33,10 +32,10 @@ impl SolveOrigin {
         &mut self,
         state: &FactorioEditor,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
         action: ScopeAction,
         expected: Option<&EditGuard>,
-    ) -> Result<SnapshotTask<AnalysisSnapshot>, Diagnostic> {
+    ) -> Result<FactoryTask, Diagnostic> {
         ensure_context_for_project_offlock(state, project).await?;
         let runtime = state.runtime.lock()?;
         if runtime.workspace_id() != self.workspace {
@@ -49,14 +48,14 @@ impl SolveOrigin {
         if let Some(guard) = expected {
             runtime.check_edit(guard, &AppMessage::edit(project, target, action))?;
         }
-        Ok(runtime.analysis_task(project, target)?)
+        Ok(runtime.factory_task(project, target)?)
     }
 }
 
 pub(super) fn solve_error(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    target: AnalysisScope,
+    target: FactoryId,
     origin: Option<SolveOrigin>,
     diagnostic: Diagnostic,
 ) {
@@ -91,7 +90,7 @@ pub(super) enum Publication {
 impl Publication {
     pub(super) fn attach(
         self,
-        key: (ProjectId, AnalysisScope),
+        key: (ProjectId, FactoryId),
         read: SolveOrigin,
         solution: &mut ScopedSolution,
     ) -> Option<Diagnostic> {
@@ -125,7 +124,7 @@ impl Publication {
 pub(super) async fn recompute(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    target: AnalysisScope,
+    target: FactoryId,
     publication: Option<Publication>,
 ) -> CommandOutcome {
     let mut origin = SolveOrigin::initial(host, project);
@@ -151,7 +150,7 @@ pub(super) async fn recompute(
 pub(super) async fn plan(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    target: AnalysisScope,
+    target: FactoryId,
     expected: Option<&EditGuard>,
     cancellation: Option<&CancellationToken>,
 ) -> CommandOutcome {
@@ -239,7 +238,7 @@ pub(super) async fn plan(
 pub(super) async fn cleanup(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    target: AnalysisScope,
+    target: FactoryId,
     action: CleanupAction,
     expected: Option<&EditGuard>,
 ) -> CommandOutcome {
@@ -282,7 +281,7 @@ pub(super) async fn cleanup(
 async fn after_write(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    scope: AnalysisScope,
+    scope: FactoryId,
     written: DispatchResult,
     publication: Option<Publication>,
 ) -> CommandOutcome {

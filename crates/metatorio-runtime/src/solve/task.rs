@@ -1,45 +1,38 @@
-//! Pin the document generation and installed catalog in one short read.
-//! Worker threads materialize the selected scope and effective settings.
-//! Only a graph query needs to compile the shared dependencies.
+//! A task captures a World revision and its catalog under the editor lock.
+//! Settings resolution and every row read run on the worker.
 use super::*;
-use crate::{
-    analysis::{AnalysisScope, AnalysisSnapshot},
-    state::read::ReadSnapshot,
-};
-
+use crate::state::read::{ReadScope, ReadSnapshot};
 /// Inputs independent of a particular document projection. Lazy graph and
 /// access cache handles remain usable even if the host replaces this catalog.
 struct Source {
+    project: ProjectId,
+    view: ReadSnapshot,
     games: metatorio_games::Games,
     version: InputVersion,
     context_id: String,
     context_generation: u64,
     installed: InstalledContext,
-    edit_sessions: Arc<EditSessions>,
     accessibilities: Arc<Mutex<access::Cache>>,
 }
 
 impl Source {
-    fn assemble(
+    fn resolve(
         self,
-        project: ProjectId,
-        target: Option<AnalysisScope>,
-        selected: ResolvedSettings,
-        solve_generation: Option<u64>,
-    ) -> Result<ProjectSnapshot, RuntimeError> {
+        target: Option<FactoryId>,
+    ) -> Result<(ReadSnapshot, ProjectSnapshot), RuntimeError> {
+        let selected = self
+            .view
+            .resolved_inputs(self.project, target, &self.installed.store)?;
         let accessibility_options = selected.accessibility_options(&self.installed.store)?;
         let accessibility = self
             .accessibilities
             .lock()
             .unwrap()
             .find(&self.installed.store, &accessibility_options);
-        Ok(ProjectSnapshot(Arc::new(ProjectInputs {
+        let inputs = ProjectSnapshot(Arc::new(ProjectInputs {
             games: self.games,
             session: self.version.session,
-            target,
-            solve_generation,
-            edit_sessions: self.edit_sessions,
-            project,
+            project: self.project,
             revision: self.version.revision,
             accessibility_epoch: self.version.accessibility_epoch,
             context_generation: self.context_generation,
@@ -48,231 +41,154 @@ impl Source {
             accessibility_options,
             accessibility: accessibility.map_or_else(OnceLock::new, OnceLock::from),
             selected,
-        })))
+        }));
+        Ok((self.view, inputs))
     }
 }
 
-type Projection<T> = dyn FnOnce(&ReadSnapshot, ProjectSnapshot) -> Result<T, RuntimeError> + Send;
-
-/// Move-only work. The World is retained only until materialization, never
-/// for the duration of an LP solve or in the solver's result cache.
-pub struct SnapshotTask<T> {
+/// A settings/page read can be scoped to a factory, or to its project.
+pub struct SettingsTask {
     source: Source,
-    view: ReadSnapshot,
-    project: ProjectId,
-    target: Option<AnalysisScope>,
-    generation: Option<u64>,
-    build: Box<Projection<T>>,
+    target: Option<FactoryId>,
+}
+impl SettingsTask {
+    pub fn view(&self) -> &ReadSnapshot {
+        &self.source.view
+    }
+    pub fn scope_key(&self) -> Option<(ProjectId, FactoryId)> {
+        Some((self.source.project, self.target?))
+    }
+    pub fn scope(&self) -> Option<ReadScope<'_>> {
+        self.view().scope(self.source.project, self.target?)
+    }
+    pub fn store(&self) -> &Arc<PrototypeStore> {
+        &self.source.installed.store
+    }
+    pub fn resolve(self) -> Result<ProjectSnapshot, RuntimeError> {
+        self.resolve_with(|_, inputs| inputs)
+    }
+    pub fn resolve_with<R>(
+        self,
+        read: impl FnOnce(&ReadSnapshot, ProjectSnapshot) -> R,
+    ) -> Result<R, RuntimeError> {
+        let (view, inputs) = self.source.resolve(self.target)?;
+        Ok(read(&view, inputs))
+    }
 }
 
-impl<T> SnapshotTask<T> {
-    pub fn view(&self) -> &ReadSnapshot {
-        &self.view
-    }
-
-    /// Address captured with the World. A worker queue can check it
-    /// before looking up a result, without materializing the table.
-    pub fn scope_key(&self) -> Option<(ProjectId, AnalysisScope)> {
-        Some((self.project, self.target?))
-    }
-
-    /// Borrow the precise table selected when this task was captured.
-    /// Project-wide computations have no table.
-    pub fn scope(&self) -> Option<crate::state::read::ReadScope<'_>> {
-        self.view.scope(self.project, self.target?)
+/// Only a factory capture has a numerical generation and can enter a solve queue.
+pub struct FactoryTask {
+    source: Source,
+    factory: FactoryId,
+    generation: u64,
+    sessions: Arc<EditSessions>,
+}
+impl FactoryTask {
+    pub fn scope_key(&self) -> (ProjectId, FactoryId) {
+        (self.source.project, self.factory)
     }
     pub fn version(&self) -> InputVersion {
         self.source.version
     }
-
-    /// For comparisons within the same project and scope, with the same
-    /// installed store. Settings-only requests have no numerical key.
-    pub fn numerical_key(&self) -> Option<(WorkspaceId, u64, u64)> {
-        Some((
+    pub fn numerical_key(&self) -> (WorkspaceId, u64, u64) {
+        (
             self.version().session,
-            self.generation?,
+            self.generation,
             self.source.context_generation,
-        ))
+        )
     }
-
     pub fn games(&self) -> &metatorio_games::Games {
         &self.source.games
     }
-
     pub fn store(&self) -> &Arc<PrototypeStore> {
         &self.source.installed.store
     }
-
-    /// Call outside the runtime mutex, preferably on a blocking worker.
-    pub fn resolve(self) -> Result<T, RuntimeError> {
-        self.resolve_with(|_, output| output)
-    }
-
-    /// Inspect the exact World that produced these inputs. The borrow
-    /// cannot escape, even when a caller selects only part of a table.
-    pub fn resolve_with<R>(
-        self,
-        read: impl FnOnce(&ReadSnapshot, T) -> R,
-    ) -> Result<R, RuntimeError> {
-        let selected =
-            self.view
-                .resolved_inputs(self.project, self.target, &self.source.installed.store)?;
-        let inputs = self
-            .source
-            .assemble(self.project, self.target, selected, self.generation)?;
-        let output = (self.build)(&self.view, inputs)?;
-        Ok(read(&self.view, output))
-    }
-}
-
-/// A frozen production frame and the World inputs used to interpret it.
-/// The scope and capture are inseparable: editing a detached frame can
-/// never authorize a publication against this capture.
-///
-/// ```compile_fail
-/// fn reroute(mut capture: metatorio_runtime::SolveSnapshot) {
-///     capture.frame.id = metatorio_runtime::FactoryId(2);
-/// }
-/// ```
-/// ```compile_fail
-/// fn change_price(mut capture: metatorio_runtime::UniverseSnapshot) {
-///     capture.frame().external_inputs[0].penalty = 1.;
-/// }
-/// ```
-/// ```compile_fail
-/// fn change_rules(mut capture: metatorio_runtime::SolveSnapshot) {
-///     capture.selected.settings.quality_limit = None;
-/// }
-/// ```
-#[derive(Debug, Clone)]
-pub struct ScopeSnapshot<T> {
-    inputs: ProjectSnapshot,
-    // Publication metadata, not numerical dependencies. Keep only the
-    // keys: resolved field values already live in inputs.selected.
-    name: Arc<str>,
-    local: Vec<crate::SettingKey>,
-    frame: T,
-}
-
-pub type SolveSnapshot = ScopeSnapshot<FactoryFrame>;
-
-impl<T> ScopeSnapshot<T> {
-    fn capture(
-        inputs: ProjectSnapshot,
-        scope: crate::state::read::ReadScope<'_>,
-        frame: T,
-    ) -> Self {
-        Self {
+    pub fn resolve(self) -> Result<FactorySnapshot, RuntimeError> {
+        let (view, inputs) = self.source.resolve(Some(self.factory))?;
+        Ok(FactorySnapshot {
             inputs,
-            frame,
-            name: Arc::from(scope.name()),
-            local: scope
-                .local_fields()
-                .filter(|k| k.impact().planning())
-                .collect(),
-        }
+            capture: Arc::new(Capture {
+                factory: self.factory,
+                view,
+                sessions: self.sessions,
+                frame: OnceLock::new(),
+            }),
+        })
     }
+}
 
-    pub(super) fn matches_header(&self, live: crate::state::read::ReadScope<'_>) -> bool {
-        live.name() == self.name()
-            && live
-                .local_fields()
-                .filter(|k| k.impact().planning())
-                .eq(self.local.iter().copied())
-    }
+struct Capture {
+    factory: FactoryId,
+    view: ReadSnapshot,
+    sessions: Arc<EditSessions>,
+    frame: OnceLock<FactoryFrame>,
+}
 
-    // Numerical unit tests exercise a modified model with the exact
-    // same session and template. No mutable frame leaves this module
-    // in a normal build.
-    #[cfg(test)]
-    pub(super) fn trial(&mut self) -> &mut T {
-        &mut self.frame
-    }
+/// Immutable factory in one document revision. Planning and inspection share
+/// the full row table. A numerical solve can read just the active rows or RHS.
+#[derive(Clone)]
+pub struct FactorySnapshot {
+    inputs: ProjectSnapshot,
+    capture: Arc<Capture>,
+}
 
-    #[cfg(test)]
-    pub(super) fn trial_settings(&mut self) -> &mut crate::ProjectSettings {
-        &mut Arc::get_mut(&mut self.inputs.0)
-            .expect("unique trial")
-            .selected
-            .settings
+impl std::fmt::Debug for FactorySnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FactorySnapshot")
+            .field("project", &self.project)
+            .field("factory", &self.factory_id())
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
     }
+}
 
-    pub fn frame(&self) -> &T {
-        &self.frame
+impl FactorySnapshot {
+    pub fn factory_id(&self) -> FactoryId {
+        self.capture.factory
     }
-    /// For labels and exports only. Numeric jobs don't request this.
+    pub fn scope(&self) -> ReadScope<'_> {
+        self.capture
+            .view
+            .scope(self.project, self.factory_id())
+            .expect("factory validated in captured World")
+    }
+    pub fn frame(&self) -> &FactoryFrame {
+        self.capture
+            .frame
+            .get_or_init(|| self.scope().factory_frame())
+    }
     pub fn name(&self) -> &str {
-        &self.name
+        self.scope().name()
+    }
+    pub fn inputs(&self) -> (&ProjectSnapshot, FactoryId) {
+        (&self.inputs, self.factory_id())
     }
     pub fn into_inputs(self) -> ProjectSnapshot {
         self.inputs
     }
+    pub(super) fn edit_sessions(&self) -> &EditSessions {
+        &self.capture.sessions
+    }
 }
-
-impl<T> std::ops::Deref for ScopeSnapshot<T> {
+impl std::ops::Deref for FactorySnapshot {
     type Target = ProjectSnapshot;
     fn deref(&self) -> &Self::Target {
         &self.inputs
     }
 }
-
-fn missing_scope(project: ProjectId, target: AnalysisScope) -> RuntimeError {
-    RuntimeError::FactoryNotFound {
-        project,
-        factory: target,
-    }
-}
-
 impl Runtime {
-    fn source(&self, binding: Option<&str>) -> Result<Source, RuntimeError> {
+    fn source(&self, project: ProjectId) -> Result<Source, RuntimeError> {
+        let binding = self.state.project_context(project)?;
         let (id, installed, context_generation) = self.installed(binding)?;
         Ok(Source {
+            project,
+            view: self.state.read_snapshot(),
             games: self.games.clone(),
             version: self.input_version(),
             context_id: id.to_owned(),
             context_generation,
             installed: installed.clone(),
-            edit_sessions: self.edit_sessions.clone(),
             accessibilities: self.accessibilities.clone(),
-        })
-    }
-
-    fn capture<T>(
-        &self,
-        project: ProjectId,
-        target: Option<AnalysisScope>,
-        build: impl FnOnce(&ReadSnapshot, ProjectSnapshot) -> Result<T, RuntimeError> + Send + 'static,
-    ) -> Result<SnapshotTask<T>, RuntimeError> {
-        let binding = self.state.project_context(project)?;
-        let generation = target
-            .map(|scope| {
-                self.state
-                    .solve_version(project, scope)
-                    .ok_or_else(|| missing_scope(project, scope))
-            })
-            .transpose()?;
-        let source = self.source(binding)?;
-        Ok(SnapshotTask {
-            source,
-            view: self.state.read_snapshot(),
-            project,
-            target,
-            generation,
-            build: Box::new(build),
-        })
-    }
-
-    /// Pin just the selected numeric inputs. A target-only edit can bind
-    /// the prepared matrix without copying the editable table. Analysis
-    /// and planning use [Runtime::analysis_task] for the full frame.
-    pub fn calculation(
-        &self,
-        project: ProjectId,
-        target: AnalysisScope,
-    ) -> Result<SnapshotTask<Calculation>, RuntimeError> {
-        self.capture(project, Some(target), move |view, inputs| {
-            let scope = view.required_scope(project, target)?;
-            Ok(Calculation::read(scope, inputs, target))
         })
     }
 
@@ -280,48 +196,32 @@ impl Runtime {
         &self,
         project: ProjectId,
         factory: FactoryId,
-    ) -> Result<SnapshotTask<SolveSnapshot>, RuntimeError> {
-        self.capture(project, Some(factory), move |view, inputs| {
-            view.factory(inputs, factory)
+    ) -> Result<FactoryTask, RuntimeError> {
+        let source = self.source(project)?;
+        let generation = self
+            .state
+            .solve_version(project, factory)
+            .ok_or(RuntimeError::FactoryNotFound { project, factory })?;
+        Ok(FactoryTask {
+            source,
+            factory,
+            generation,
+            sessions: self.edit_sessions.clone(),
         })
-    }
-
-    pub fn analysis_task(
-        &self,
-        project: ProjectId,
-        target: AnalysisScope,
-    ) -> Result<SnapshotTask<AnalysisSnapshot>, RuntimeError> {
-        self.factory_task(project, target)
     }
 
     pub fn settings_task(
         &self,
         project: ProjectId,
-        target: Option<AnalysisScope>,
-    ) -> Result<SnapshotTask<ProjectSnapshot>, RuntimeError> {
-        let mut task = self.capture(project, target, |_, inputs| Ok(inputs))?;
-        task.generation = None;
-        Ok(task)
-    }
-}
-
-impl ReadSnapshot {
-    fn required_scope(
-        &self,
-        project: ProjectId,
-        target: AnalysisScope,
-    ) -> Result<crate::state::read::ReadScope<'_>, RuntimeError> {
-        self.scope(project, target)
-            .ok_or_else(|| missing_scope(project, target))
-    }
-
-    fn factory(
-        &self,
-        inputs: ProjectSnapshot,
-        factory: FactoryId,
-    ) -> Result<SolveSnapshot, RuntimeError> {
-        let scope = self.required_scope(inputs.project, factory.into())?;
-        Ok(ScopeSnapshot::capture(inputs, scope, scope.factory_frame()))
+        target: Option<FactoryId>,
+    ) -> Result<SettingsTask, RuntimeError> {
+        let source = self.source(project)?;
+        if let Some(factory) = target
+            && source.view.scope(project, factory).is_none()
+        {
+            return Err(RuntimeError::FactoryNotFound { project, factory });
+        }
+        Ok(SettingsTask { source, target })
     }
 }
 

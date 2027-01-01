@@ -2,8 +2,9 @@
 //! server-side preview. Clients can choose a point, never supply its contents.
 use super::{FactorioEditor, ensure_context_for_project_offlock, finish_dispatch, with_runtime};
 use metatorio_runtime::DispatchResult;
-use metatorio_runtime::analysis::{
-    AnalysisReport, AnalysisRequest, AnalysisResult, AnalysisRun, AnalysisSnapshot, Budget,
+use metatorio_runtime::{
+    FactorySnapshot,
+    analysis::{AnalysisReport, AnalysisRequest, AnalysisResult, AnalysisRun, Budget},
 };
 use std::sync::{
     Arc,
@@ -17,7 +18,7 @@ pub use quotes::recipe_quote_window;
 pub(crate) use quotes::{PriceMode, Read as QuoteRead, read_quotes};
 
 fn evaluate(
-    snapshot: AnalysisSnapshot,
+    snapshot: FactorySnapshot,
     request: AnalysisRequest,
     inspectors: &metatorio_runtime::analysis::inspection::Inspectors,
     progress: impl FnMut(usize, usize),
@@ -94,7 +95,7 @@ pub(crate) async fn analyze_snapshot(
     let inspections = host.inspections.clone();
     ensure_context_for_project_offlock(host, request.project).await?;
     let task = with_runtime(host, |r| {
-        r.analysis_task(request.project, request.scope)
+        r.factory_task(request.project, request.scope)
             .map_err(|e| e.to_string())
     })?;
     let workspace = task.version().workspace_id();

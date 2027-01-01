@@ -464,7 +464,7 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
     let req = metatorio_runtime::analysis::AnalysisRequest::parse(query).unwrap();
     assert!(!req.candidates);
     let task = h
-        .try_read(|rt| rt.analysis_task(req.project, req.scope))
+        .try_read(|rt| rt.factory_task(req.project, req.scope))
         .unwrap()
         .unwrap()
         .unwrap();

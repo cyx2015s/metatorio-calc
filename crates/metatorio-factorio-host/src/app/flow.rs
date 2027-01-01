@@ -9,10 +9,10 @@ use metatorio_runtime::{
     AppMessage, Diagnostic, EditGuard, MechanicId, ProjectId, ProjectSnapshot, ScopeAction,
     editor::{ProcessSite, UnitExpansion},
     flow::Resource,
-    solve::SnapshotTask,
+    solve::SettingsTask,
     state::read::{ReadRow, ReadScope},
 };
-use metatorio_runtime::{InputVersion, analysis::AnalysisScope, validate};
+use metatorio_runtime::{FactoryId, InputVersion, validate};
 use metatorio_runtime::{editor::PreviewRows, prototype::DeviceControls};
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ metatorio_json::json_record! {
     pub struct PreviewRequest {
         pub session: String,
         pub project: ProjectId,
-        pub scope: AnalysisScope,
+        pub scope: FactoryId,
         pub revision: u64,
         pub context_generation: Option<u64>,
     }
@@ -194,7 +194,7 @@ pub async fn mechanic_options(
 }
 
 pub(crate) async fn read_options(
-    task: SnapshotTask<ProjectSnapshot>,
+    task: SettingsTask,
     mechanic: PickerTarget,
     field: validate::MechanicPicker,
 ) -> Result<Option<validate::MechanicOptions>, String> {
@@ -217,7 +217,7 @@ pub(crate) async fn read_options(
 
 const STALE_VIEW: &str = "机制或游戏数据已过期，请刷新后重试";
 impl PreviewRequest {
-    async fn pin(&self, state: &FactorioEditor) -> Result<SnapshotTask<ProjectSnapshot>, String> {
+    async fn pin(&self, state: &FactorioEditor) -> Result<SettingsTask, String> {
         if self.context_generation.is_none() {
             ensure_context_for_project_offlock(state, self.project).await?;
         }
@@ -236,10 +236,7 @@ impl PreviewRequest {
         })
     }
 
-    async fn pin_template(
-        &self,
-        state: &FactorioEditor,
-    ) -> Result<SnapshotTask<ProjectSnapshot>, String> {
+    async fn pin_template(&self, state: &FactorioEditor) -> Result<SettingsTask, String> {
         let task = self.pin_rows(state, []).await?;
         // Inference can observe planning preferences even in a manual draft.
         if task.scope().ok_or(STALE_VIEW)?.planning_version() > self.revision {
@@ -252,7 +249,7 @@ impl PreviewRequest {
         &self,
         state: &FactorioEditor,
         rows: impl IntoIterator<Item = MechanicId>,
-    ) -> Result<SnapshotTask<ProjectSnapshot>, String> {
+    ) -> Result<SettingsTask, String> {
         let task = self.pin(state).await?;
         // An unrelated edit need not invalidate a visible page or menu.
         let scope = task.scope().ok_or(STALE_VIEW)?;
@@ -329,7 +326,7 @@ impl ProductionPreview {
 #[cfg(any(feature = "mcp", test))]
 pub(crate) async fn focus_row(
     state: &FactorioEditor,
-    task: SnapshotTask<ProjectSnapshot>,
+    task: SettingsTask,
     index: usize,
 ) -> Result<ProductionPreview, String> {
     preview_rows(state, task, move |scope, page, store| {
@@ -347,7 +344,7 @@ pub(crate) async fn focus_row(
 
 pub(crate) async fn focus_template(
     state: &FactorioEditor,
-    task: SnapshotTask<ProjectSnapshot>,
+    task: SettingsTask,
     template: metatorio_runtime::NewMechanic,
     location: Option<metatorio_core::Location>,
 ) -> Result<ProductionPreview, String> {
@@ -383,7 +380,7 @@ pub async fn preview_template(
 pub async fn mechanic_preview(
     host: &Arc<FactorioEditor>,
     project: ProjectId,
-    scope: AnalysisScope,
+    scope: FactoryId,
     version: InputVersion,
     index: usize,
     id: MechanicId,
@@ -409,7 +406,7 @@ pub async fn mechanic_preview(
 /// leaves the blocking worker. No row, World clone or task handle escapes.
 async fn preview_rows<T: Send + 'static>(
     state: &FactorioEditor,
-    task: SnapshotTask<ProjectSnapshot>,
+    task: SettingsTask,
     read: impl for<'r> FnOnce(
         ReadScope<'r>,
         &mut PreviewRows<'r>,
@@ -463,7 +460,7 @@ async fn run_preview<T: Send + 'static>(
 /// Independent full snapshot oracle for the paged reader.
 #[cfg(test)]
 pub(super) fn mechanic_flow_from_snapshot(
-    snapshot: &metatorio_runtime::SolveSnapshot,
+    snapshot: &metatorio_runtime::FactorySnapshot,
     mechanic: MechanicId,
 ) -> Result<MechanicColumn, String> {
     let factory = snapshot.frame();
@@ -489,7 +486,7 @@ pub(super) fn mechanic_flow_from_snapshot(
 pub(crate) fn request(
     state: &FactorioEditor,
     project: ProjectId,
-    scope: impl Into<AnalysisScope>,
+    scope: impl Into<FactoryId>,
 ) -> PreviewRequest {
     let r = state.runtime.lock().unwrap();
     PreviewRequest {

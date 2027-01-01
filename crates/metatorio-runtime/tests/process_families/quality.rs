@@ -41,7 +41,7 @@ fn sorter(key: &ProcessKey) -> NewMechanic {
 }
 
 fn candidate(rt: &Runtime, key: &ProcessKey) -> bool {
-    solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+    solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap())
         .unwrap()
         .iter()
         .any(|r| r.components().process == Some(key))

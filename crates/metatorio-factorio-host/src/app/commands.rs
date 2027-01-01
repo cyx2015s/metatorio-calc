@@ -117,7 +117,7 @@ impl SolveOrigin {
     pub(super) fn read(
         runtime: &Runtime,
         project: ProjectId,
-        scope: metatorio_runtime::analysis::AnalysisScope,
+        scope: metatorio_runtime::FactoryId,
     ) -> Self {
         Self {
             planning_version: runtime.state().planning_version(project, scope),

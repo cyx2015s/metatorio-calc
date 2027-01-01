@@ -138,7 +138,7 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity,
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let mut rt = install(dump, project.clone());
         mode.install(&mut rt);
-        let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         assert_eq!(
             candidates.iter().filter(|m| m.activity == expected).count(),
             1,

@@ -3,7 +3,7 @@
 //! the host lock, while writes always finish it in the transaction.
 use super::*;
 use crate::{
-    analysis::{AnalysisScope, AnalysisSnapshot, PlanColumn},
+    analysis::PlanColumn,
     state::{PlacementPolicy, read::ReadSnapshot},
 };
 
@@ -30,11 +30,11 @@ impl ProjectSnapshot {
                     id == self.resolved_context_id && generation == self.context_generation
                 })
     }
-    fn check(&self, scope: AnalysisScope, runtime: &Runtime, inspections: bool) -> Check {
+}
+impl FactorySnapshot {
+    fn check(&self, runtime: &Runtime, inspections: bool) -> Check {
         let snapshot = self;
-        if snapshot.target != Some(scope) {
-            return Check::Known(false);
-        }
+        let scope = self.factory_id();
         if snapshot.version() == runtime.input_version() {
             return Check::Known(true);
         }
@@ -60,32 +60,27 @@ impl ProjectSnapshot {
             Check::Known(true)
         }
     }
-}
-
-impl<F: CapturedTable> ScopeSnapshot<F> {
     fn same_inputs(&self, view: &ReadSnapshot) -> bool {
-        let scope = self.frame().scope();
+        let scope = self.factory_id();
         // A local edit can be display-only (e.g. reordering prices). Compare
         // just this scope and its effective inputs, never a whole workspace.
         let Some(live) = view.plan_scope(self.project, scope, &self.store, &self.selected) else {
             return false;
         };
-        self.matches_header(live) && self.frame().matches_source(live)
+        let captured = self.scope();
+        live.name() == captured.name()
+            && live
+                .local_fields()
+                .filter(|k| k.impact().planning())
+                .eq(captured.local_fields().filter(|k| k.impact().planning()))
+            && self.frame().matches_source(live)
     }
     pub fn current(&self, runtime: &Runtime) -> bool {
-        match self.check(self.frame().scope(), runtime, false) {
+        match self.check(runtime, false) {
             Check::Known(value) => value,
             Check::Read { view, .. } => self.same_inputs(&view),
         }
     }
-}
-
-impl AnalysisSnapshot {
-    /// Installed game, resolved settings and scope form one publication.
-    pub fn inputs(&self) -> (&ProjectSnapshot, AnalysisScope) {
-        (self, self.frame().id)
-    }
-
     /// Pin the report's read version in the critical section. Inspection
     /// fields may define expensive equality; compare after unlocking.
     pub fn report_check<'a>(
@@ -93,8 +88,7 @@ impl AnalysisSnapshot {
         runtime: &Runtime,
         inspections: bool,
     ) -> impl FnOnce() -> bool + use<'a> {
-        let (source, scope) = self.inputs();
-        let check = source.check(scope, runtime, inspections);
+        let check = self.check(runtime, inspections);
         move || match check {
             Check::Known(valid) => valid,
             Check::Read {
@@ -143,7 +137,7 @@ impl AnalysisSnapshot {
 /// Only a frozen task can construct it. A host can neither switch its owner
 /// nor pair a report with the rows of a different calculation.
 pub struct PreparedAutoPlan {
-    source: AnalysisSnapshot,
+    source: FactorySnapshot,
     rows: Vec<PlanColumn>,
     report: AutoPlanReport,
 }
@@ -151,12 +145,12 @@ pub struct PreparedAutoPlan {
 /// Keep the original snapshot alive until the caller has released the write
 /// lock. The host uses its identity to check the subsequent numerical solve.
 pub struct CommittedAutoPlan {
-    source: AnalysisSnapshot,
+    source: FactorySnapshot,
     pub written: DispatchResult,
     pub report: AutoPlanReport,
 }
 
-impl AnalysisSnapshot {
+impl FactorySnapshot {
     /// Compute outside the runtime lock. Planning and the post-write solve
     /// use the same physical enumerators as the synchronous entry points.
     pub fn prepare_auto_plan(
@@ -235,12 +229,12 @@ impl PreparedAutoPlan {
 }
 
 impl CommittedAutoPlan {
-    pub fn inputs(&self) -> (&ProjectSnapshot, AnalysisScope) {
+    pub fn inputs(&self) -> (&ProjectSnapshot, FactoryId) {
         self.source.inputs()
     }
 }
 
-impl AnalysisSnapshot {
+impl FactorySnapshot {
     pub(crate) fn prepare_frontier<'a>(
         &'a self,
         edit: crate::BudgetEdit,

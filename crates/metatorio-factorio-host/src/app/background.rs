@@ -1,7 +1,7 @@
 //! MCP creates a draft synchronously and polls the subsequent numerical run.
 //! Publication, persistence and verification are independent outcomes. A file
 //! conflict cannot turn a valid committed solution into a missing solution.
-use super::{AnalysisScope, CommandOutcome, FactorioEditor, ProjectId, STALE_PLAN, production};
+use super::{CommandOutcome, FactorioEditor, FactoryId, ProjectId, STALE_PLAN, production};
 use crate::solve_jobs::SolveKey;
 use metatorio_runtime::{Diagnostic, EditGuard, ScopedSolution};
 use std::sync::Arc;
@@ -65,7 +65,7 @@ impl FactorioEditor {
     pub(crate) fn auto_plan_status(
         &self,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
     ) -> Option<Arc<PlanPoll>> {
         let plans = self.auto_plans.lock().ok()?;
         let slot = plans.get(&(project, target))?;
@@ -85,7 +85,7 @@ impl FactorioEditor {
     }
 }
 
-pub(crate) fn spawn_auto_plan(host: Arc<FactorioEditor>, target: AnalysisScope, guard: EditGuard) {
+pub(crate) fn spawn_auto_plan(host: Arc<FactorioEditor>, target: FactoryId, guard: EditGuard) {
     tokio::spawn(queued_auto_plan(host, target, guard));
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn spawn_auto_plan(host: Arc<FactorioEditor>, target: AnalysisScope, 
 // workspace displace a newer job or publish events under its identity.
 pub(super) fn queued_auto_plan(
     host: Arc<FactorioEditor>,
-    target: AnalysisScope,
+    target: FactoryId,
     guard: EditGuard,
 ) -> impl Future<Output = ()> + Send + 'static {
     let project = guard.project;

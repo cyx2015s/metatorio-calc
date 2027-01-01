@@ -80,7 +80,7 @@ fn graph_and_planner_share_terrain_but_relaxing_it_never_unlocks_the_machine() {
         let session = games.open("factorio", input, "{}").unwrap();
         let runtime = session.read::<Project>().unwrap().runtime();
         let access = runtime.project_accessibility(P).unwrap();
-        let candidates = factory_candidates(&runtime.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let candidates = factory_candidates(&runtime.factory_snapshot(P, F).unwrap()).unwrap();
         let mut ids = candidates
             .iter()
             .filter_map(|row| row.components().process.map(|key| key.id.as_str()))

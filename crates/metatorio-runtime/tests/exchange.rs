@@ -94,8 +94,8 @@ fn factory() -> FactoryDocument {
     }
 }
 
-fn capture(input: &FactoryDocument) -> SolveSnapshot {
-    open(input.clone()).solve_snapshot_inputs(P, F).unwrap()
+fn capture(input: &FactoryDocument) -> FactorySnapshot {
+    open(input.clone()).factory_snapshot(P, F).unwrap()
 }
 
 fn program() -> Program<String, String> {
@@ -153,7 +153,7 @@ fn ports() -> Vec<Port> {
     ]
 }
 
-fn run(snapshot: &SolveSnapshot) -> Report {
+fn run(snapshot: &FactorySnapshot) -> Report {
     exchange::solve(snapshot, &program(), &ports()).unwrap()
 }
 fn close(got: f64, want: f64) {
@@ -179,7 +179,7 @@ fn computes_a_single_optimum_without_changing_the_original_factory() {
         SolveStatus::NotSolved { .. }
     ));
     let before = rt.state().checkpoint();
-    let s = rt.solve_snapshot_inputs(P, F).unwrap();
+    let s = rt.factory_snapshot(P, F).unwrap();
     let report = run(&s);
     assert_eq!(report.revision, s.revision);
     // x+y=4, 2x+0.5y<=5, y>=1, so (x,y)=(2,2). Native press costs 4.

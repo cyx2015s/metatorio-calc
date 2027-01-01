@@ -157,7 +157,7 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
         rejected(rt.auto_plan(P, F));
         rejected(rt.auto_plan(P, U));
         rejected(solve::factory_candidates(
-            &rt.solve_snapshot_inputs(P, F).unwrap(),
+            &rt.factory_snapshot(P, F).unwrap(),
         ));
         rejected(rt.dispatch(factory(ScopeAction::MechanicList(
             MechanicListAction::Clone { mechanic: F_ROW },
@@ -290,9 +290,9 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
             .replace(U_ROW),
         )),
     );
-    rejected(rt.analysis_snapshot(P, F).unwrap().publish(&mut rt, &[old]));
+    rejected(rt.factory_snapshot(P, F).unwrap().publish(&mut rt, &[old]));
     rejected(
-        rt.analysis_snapshot(P, U)
+        rt.factory_snapshot(P, U)
             .unwrap()
             .publish(&mut rt, &[located]),
     );
@@ -392,7 +392,7 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
     rejected(rt.auto_plan(P, F));
     rejected(rt.auto_plan(P, U));
     for scope in [F, U] {
-        let snapshot = rt.analysis_snapshot(P, scope).unwrap();
+        let snapshot = rt.factory_snapshot(P, scope).unwrap();
         rejected(snapshot.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}));
     }
     assert_eq!(rt.state().read_snapshot().export_document(), doc);
@@ -403,7 +403,7 @@ fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
 fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_route() {
     let mut rt = runtime("basic", "fixed", false, true);
     let previous = rt.state().read_snapshot();
-    let all = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let all = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert!(
         all.iter()
             .any(|m| { m.components().recipe.is_some_and(|r| r.id == "advanced") })
@@ -445,7 +445,7 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
     assert!(expand_components([((), old)], &ctx).variables.is_empty());
-    let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     let recipes: Vec<_> = candidates
         .iter()
         .filter(|m| m.components().kind == MechanicKind::Recipe)

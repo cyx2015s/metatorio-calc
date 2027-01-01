@@ -143,7 +143,7 @@ fn start(
     query: AnalysisQuery,
 ) -> AnalysisRun {
     runtime
-        .analysis_task(PROJECT, scope)
+        .factory_task(PROJECT, scope)
         .unwrap()
         .resolve()
         .unwrap()
@@ -151,8 +151,8 @@ fn start(
         .unwrap()
 }
 
-fn snapshot(runtime: &Runtime) -> AnalysisSnapshot {
-    runtime.analysis_snapshot(PROJECT, FACTORY).unwrap()
+fn snapshot(runtime: &Runtime) -> FactorySnapshot {
+    runtime.factory_snapshot(PROJECT, FACTORY).unwrap()
 }
 #[cfg(feature = "highs")]
 fn remove_cheap(rt: &mut Runtime, scope: FactoryId) {
@@ -353,7 +353,7 @@ fn auto_candidates_are_not_written_until_confirmation() {
 fn located_resource_prices_and_caps_do_not_leak_across_locations() {
     let mut rt = fixture();
     let scope = UNIVERSE;
-    let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
+    let s = rt.factory_snapshot(PROJECT, scope).unwrap();
     assert!(
         s.analyze(
             false,
@@ -371,7 +371,7 @@ fn located_resource_prices_and_caps_do_not_leak_across_locations() {
     assert_eq!(f.points.len(), 2);
     let original = rt.state().read_snapshot();
     run.apply(&mut rt, 0).unwrap();
-    let new = rt.analysis_snapshot(PROJECT, scope).unwrap();
+    let new = rt.factory_snapshot(PROJECT, scope).unwrap();
     let p = new
         .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
         .unwrap();
@@ -584,7 +584,7 @@ fn quotes_never_borrow_a_price_from_another_location() {
     let mut rt = fixture();
     remove_cheap(&mut rt, UNIVERSE);
     let before = rt.state().read_snapshot();
-    let s = rt.analysis_snapshot(PROJECT, UNIVERSE).unwrap();
+    let s = rt.factory_snapshot(PROJECT, UNIVERSE).unwrap();
     let report = s
         .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
         .unwrap();
@@ -624,7 +624,7 @@ fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
     );
 
     for scope in [FACTORY, UNIVERSE] {
-        let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
+        let s = rt.factory_snapshot(PROJECT, scope).unwrap();
         let full = s
             .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
             .unwrap();

@@ -129,7 +129,7 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
         reject(rt.auto_plan(P, F), key);
         reject(rt.auto_plan(P, U), key);
         reject(
-            solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()),
+            solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()),
             key,
         );
         reject(
@@ -378,10 +378,10 @@ fn protected_flows_are_caught_before_aggregation_and_in_orbital_cargo() {
     reject(rt.auto_plan(P, U), "script-module");
     // The worker must reject this before publication, even if it would
     // otherwise choose an empty or fully regenerated list.
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+    let snapshot = rt.factory_snapshot(P, F).unwrap();
     reject(solve::factory_candidates(&snapshot), "script-module");
     for scope in [F, U] {
-        let source = rt.analysis_snapshot(P, scope).unwrap();
+        let source = rt.factory_snapshot(P, scope).unwrap();
         reject(source.plan(|_| {}), "script-module");
     }
     let project = &mut doc.projects[0];

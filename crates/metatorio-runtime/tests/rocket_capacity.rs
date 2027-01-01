@@ -52,7 +52,7 @@ fn check(status: &SolveStatus, expected: Option<f64>) {
 }
 
 fn delivered(rt: &Runtime) -> ScopedSolution {
-    let snapshot = rt.solve_snapshot_inputs(P, U).unwrap();
+    let snapshot = rt.factory_snapshot(P, U).unwrap();
     let result = snapshot.solve().unwrap();
     if matches!(result.status, SolveStatus::Solved { .. }) {
         snapshot.delivery(&result).unwrap();
@@ -77,8 +77,8 @@ fn weight_boundary(result: &SolveResult, role: BoundaryRole, amount: f64) {
 }
 
 fn both(rt: &Runtime, expected: Option<f64>) {
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
-    let result = solve_snapshot(&snapshot).unwrap();
+    let snapshot = rt.factory_snapshot(P, F).unwrap();
+    let result = snapshot.solve().unwrap();
     check(&result.status, expected);
     if expected.is_some() {
         snapshot.delivery(&result).unwrap();
@@ -451,7 +451,7 @@ fn a_single_grade_matches_the_routed_model_including_disabled_oversize_and_quote
             let expected = Some(6. * 2. + 4. * 16. + 2.);
             let rt = runtime(data, doc.clone());
             check(&delivered(&rt).status, expected);
-            let snapshot = rt.analysis_snapshot(P, U).unwrap();
+            let snapshot = rt.factory_snapshot(P, U).unwrap();
             let AnalysisResult::RecipeLoss(prices) = snapshot
                 .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                 .unwrap()

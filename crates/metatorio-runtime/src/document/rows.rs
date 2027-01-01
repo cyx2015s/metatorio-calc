@@ -19,10 +19,6 @@ impl<T> Default for MechanicRows<T> {
 }
 
 impl<T> MechanicRows<T> {
-    pub(crate) fn same_storage(&self, rhs: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &rhs.0)
-    }
-
     /// Cleanup probes start with a shared frozen table. Keep the shared
     /// handle for a no-op and never clone a row the probe will discard.
     pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool)

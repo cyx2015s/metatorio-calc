@@ -71,7 +71,7 @@ fn incumbents(cheap_wood: bool, dirty: bool) -> FactoryDocument {
 }
 
 fn offers(rt: &Runtime, scope: FactoryId) -> PriceReport {
-    let read = || rt.analysis_snapshot(P, scope).unwrap();
+    let read = || rt.factory_snapshot(P, scope).unwrap();
     let AnalysisResult::RecipeLoss(full) = read()
         .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
         .unwrap()

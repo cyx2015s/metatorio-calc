@@ -156,7 +156,7 @@ fn fixture_slots(games: Games, cap: bool, pinned: bool, slots: u16) -> Runtime {
 }
 
 fn verify(rt: &mut Runtime, machine: &str, expected: f64) {
-    let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let rows = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert_eq!(
         rows.iter()
             .filter(|m| m.components().kind == MechanicKind::Recipe
@@ -172,7 +172,7 @@ fn verify(rt: &mut Runtime, machine: &str, expected: f64) {
             (cost - expected).abs() < 1e-8,
             "{target:?} {cost} expected {expected}"
         );
-        let snap = rt.analysis_snapshot(P, target).unwrap();
+        let snap = rt.factory_snapshot(P, target).unwrap();
         for (candidates, query) in [
             (true, AnalysisQuery::RecipeLoss),
             (false, AnalysisQuery::RecipeQuotes),
@@ -200,11 +200,7 @@ fn check_single_column_pages(scope: FactoryId, cap: bool) {
     let pricer = Arc::new(First::default());
     let mut rt = fixture_slots(custom(pricer.clone()), cap, false, 128);
     PlanMode::Physical.install(&mut rt);
-    let (_, reference) = rt
-        .analysis_snapshot(P, scope)
-        .unwrap()
-        .plan(|_| {})
-        .unwrap();
+    let (_, reference) = rt.factory_snapshot(P, scope).unwrap().plan(|_| {}).unwrap();
     assert_eq!(reference.plan.method, solve::PlanMethod::Enumerated);
     assert_eq!(reference.plan.objective, 4.);
     assert_eq!(pricer.cost.load(Ordering::SeqCst), 0);
@@ -321,7 +317,7 @@ fn registered_families_feed_both_scopes_quotes_and_both_phases() {
 #[test]
 fn candidate_service_is_optional_and_captured_per_snapshot() {
     let mut rt = fixture(custom(Arc::new(First::default())), false, false);
-    let frozen = [F, U].map(|scope| rt.analysis_snapshot(P, scope).unwrap());
+    let frozen = [F, U].map(|scope| rt.factory_snapshot(P, scope).unwrap());
     let previous = rt.games().clone();
     let revision = rt.state().revision();
     rt.install_games(factorio::bundled()).unwrap();
@@ -361,7 +357,7 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
         SolveStatus::Solved { .. }
     ));
     for target in [F, U] {
-        let snap = rt.analysis_snapshot(P, target).unwrap();
+        let snap = rt.factory_snapshot(P, target).unwrap();
         assert!(
             snap.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
                 .is_err()

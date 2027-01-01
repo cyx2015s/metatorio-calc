@@ -38,8 +38,8 @@ fn check_invalid(row: LocalActivity, field: &str) {
     runtime
         .install_context("game".into(), PrototypeStore::load(&json!({})).unwrap())
         .unwrap();
-    let factory = runtime.analysis_snapshot(P, F).unwrap();
-    let universe = runtime.analysis_snapshot(P, U).unwrap();
+    let factory = runtime.factory_snapshot(P, F).unwrap();
+    let universe = runtime.factory_snapshot(P, U).unwrap();
     let before = runtime.state().read_snapshot();
     let history = runtime.state().history_status();
     let local = |mechanic| PlanColumn::placed(mechanic, Some(Location::space()));

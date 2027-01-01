@@ -20,7 +20,7 @@ pub(crate) struct UniverseInputs<'a> {
     lifts: OnceCell<crate::solve::rockets::Lifts>,
 }
 
-impl crate::SolveSnapshot {
+impl crate::FactorySnapshot {
     pub(crate) fn universe_inputs(&self) -> UniverseInputs<'_> {
         UniverseInputs::new(self, self.frame())
     }

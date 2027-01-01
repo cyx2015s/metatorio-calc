@@ -192,7 +192,7 @@ fn generated_and_physical_plans_pay_the_same_actual_generator_emissions() {
     let mut rt = scenario(fuel, false);
     let manual = fixed(&mut rt);
     check(&rt, &manual, "wheel", fuel, 1.);
-    let snapshot = rt.solve_snapshot_inputs(P, U).unwrap();
+    let snapshot = rt.factory_snapshot(P, U).unwrap();
     let (_, cg_cost, stats) = solve_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
     check_cost(cg_cost, 31.);
     PlanMode::Physical.install(&mut rt);

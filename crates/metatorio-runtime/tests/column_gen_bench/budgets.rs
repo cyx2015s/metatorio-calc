@@ -157,11 +157,11 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
         rt
     };
     let mut rt = runtime(&doc);
-    let snapshot = |rt: &Runtime| rt.analysis_snapshot(ProjectId(1), FactoryId(2)).unwrap();
+    let snapshot = |rt: &Runtime| rt.factory_snapshot(ProjectId(1), FactoryId(2)).unwrap();
     let optimized = snapshot(&rt);
     PlanMode::Physical.install(&mut rt);
     let physical = snapshot(&rt);
-    let plan = |snapshot: &metatorio_runtime::analysis::AnalysisSnapshot| {
+    let plan = |snapshot: &metatorio_runtime::FactorySnapshot| {
         let mut sizes = Vec::new();
         let (_, report) = snapshot
             .plan(|p| {
@@ -403,7 +403,7 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
         runtime
             .install_context("bench".into(), store.clone())
             .unwrap();
-        let snapshot = runtime.solve_snapshot_inputs(ProjectId(1), id).unwrap();
+        let snapshot = runtime.factory_snapshot(ProjectId(1), id).unwrap();
         metatorio_runtime::column_gen::solve_autoplan_column_gen(&snapshot, |_, _| {})
     };
     let (idle, cost, _) = solve(None, Some(0.), false).unwrap();

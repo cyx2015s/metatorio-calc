@@ -138,11 +138,7 @@ mod tests {
             let saved = saved.unwrap_or_else(export);
             for (frame, table) in frames.iter().zip(saved.factories()) {
                 assert_eq!(frame.id, table.id);
-                assert!(frame.mechanics.same_storage(&table.mechanics));
-                assert_eq!(
-                    frame.mechanics,
-                    view.scope(P, frame.id).unwrap().factory_frame().mechanics
-                );
+                assert_eq!(frame.mechanics, table.mechanics);
             }
         }
     }
@@ -159,12 +155,7 @@ mod tests {
             assert_eq!(active.mechanics.len(), 1);
             assert_eq!(full.mechanics, table.mechanics);
             assert_eq!(full.mechanics.len(), 2);
-            assert!(
-                active
-                    .mechanics
-                    .same_storage(&scope.numerical_factory(&store).mechanics)
-            );
-            assert_eq!(active.world_values(scope), Some(vec![]));
+            assert_eq!(active.mechanics[0], full.mechanics[0]);
             if table.id == U {
                 assert!(active.retained.contains(&Location::planet("remote")));
                 assert!(active.retained.contains(&Location::space()));

@@ -96,14 +96,14 @@ fn change(rt: &mut Runtime) {
     );
 }
 
-fn cold(s: &SolveSnapshot) -> SolveStatus {
+fn cold(s: &FactorySnapshot) -> SolveStatus {
     crate::universe::solve_universe_probe(&s.universe_inputs(), s.frame())
         .unwrap()
         .status
 }
 
 fn compare(rt: &Runtime, result: &SolveResult, expected: f64) {
-    let current = rt.solve_snapshot_inputs(P, U).unwrap();
+    let current = rt.factory_snapshot(P, U).unwrap();
     assert_eq!(result.revision, current.revision);
     assert_eq!(
         result.report.context_generation,
@@ -121,32 +121,9 @@ fn compare(rt: &Runtime, result: &SolveResult, expected: f64) {
 #[test]
 fn dual_site_targets_bind_by_location_with_a_separate_expression() {
     let mut rt = runtime();
-    let first = rt.solve_snapshot_inputs(P, U).unwrap();
-    let base = first.frame();
     compare(&rt, &rt.solve(P, U).unwrap(), 67.);
     change(&mut rt);
-    let live = rt.state().read_scope(P, U).unwrap();
-    let current = live.numerical_factory(&first.store);
-    let amounts = vec![4., 1., -1., 4.];
-    assert_eq!(base.world_values(live), Some(amounts.clone()));
-    assert_eq!(base.draft_values(&current), Some(amounts));
     compare(&rt, &rt.solve(P, U).unwrap(), 44.);
-    for mutate in [
-        (|d: &mut crate::FactoryFrame| d.external_inputs[0].penalty += 1.)
-            as fn(&mut crate::FactoryFrame),
-        |d| d.external_inputs.swap(0, 1),
-        |d| d.targets.swap(0, 1),
-        |d| d.targets[1].flow.location = Some(Location::space()),
-        |d| d.strict_source = false,
-        |d| d.strict_sink = false,
-        |d| d.target_expressions[0].terms[0].coefficient = 0.,
-        |d| d.target_expressions[0].terms[0].flow.location = Some(Location::planet("nauvis")),
-        |d| d.mechanics = Vec::new().into(),
-    ] {
-        let mut next = current.clone();
-        mutate(&mut next);
-        assert_eq!(base.draft_values(&next), None);
-    }
     edit(
         &mut rt,
         crate::ScopeAction::TargetExpression(TargetExpressionAction::SetTermCoefficient {
@@ -155,32 +132,15 @@ fn dual_site_targets_bind_by_location_with_a_separate_expression() {
             coefficient: 1.,
         }),
     );
-    let live = rt.state().read_scope(P, U).unwrap();
-    assert_eq!(base.world_values(live), None);
     compare(&rt, &rt.solve(P, U).unwrap(), 66.);
 }
 
-fn job(rt: &Runtime) -> Calculation {
-    rt.calculation(P, U.into()).unwrap().resolve().unwrap()
-}
-fn slot(rt: &Runtime) -> Arc<Template> {
-    rt.edit_sessions.prepared.lock().unwrap().clone().unwrap()
-}
-
 #[test]
-fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
+fn solve_and_delivery_stay_bound_to_the_captured_world_across_reinstall() {
     let mut rt = runtime();
-    assert!(matches!(job(&rt).table, Input::Full(_)));
     compare(&rt, &rt.solve(P, U).unwrap(), 67.);
-    let original = slot(&rt);
     change(&mut rt);
-    let saved = job(&rt);
-    let Input::Targets { base, values } = &saved.table else {
-        panic!("universe did not reuse its LP")
-    };
-    assert!(Arc::ptr_eq(&original, base));
-    assert_eq!(values, &[4., 1., -1., 4.]);
-    assert_eq!(&*base.rhs(values), &[3., 1., 4.]);
+    let saved = rt.factory_snapshot(P, U).unwrap();
     let answer = saved.solve().unwrap();
     compare(&rt, &answer, 44.);
     let [space, planet, ore] = answer.report.boundary.as_slice() else {
@@ -191,13 +151,7 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     assert_eq!(planet.resource.location, Some(Location::planet("nauvis")));
     assert_eq!(planet.direct_target, Some(1.));
     assert_eq!(ore.direct_target, None);
-    assert!(
-        rt.solve_snapshot_inputs(P, U)
-            .unwrap()
-            .delivery(&answer)
-            .is_ok()
-    );
-    assert!(Arc::ptr_eq(&slot(&rt), base));
+    assert!(rt.factory_snapshot(P, U).unwrap().delivery(&answer).is_ok());
     let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
     token.scope(|| {
@@ -209,7 +163,6 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     // Historical names or identical documents cannot substitute a new
     // catalog under the same string ID. A pinned worker finishes on its own.
     rt.install_context("main".into(), catalog()).unwrap();
-    assert!(matches!(job(&rt).table, Input::Full(_)));
     edit(
         &mut rt,
         crate::ScopeAction::Target(TargetAction::SetAmount {
@@ -218,22 +171,15 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
         }),
     );
     compare(&rt, &rt.solve(P, U).unwrap(), 51.);
-    let next = slot(&rt);
-    assert!(!Arc::ptr_eq(base, &next));
     let held = saved.solve().unwrap();
     assert_eq!(held.status, answer.status);
-    assert!(
-        rt.solve_snapshot_inputs(P, U)
-            .unwrap()
-            .delivery(&held)
-            .is_err()
-    );
+    assert!(rt.factory_snapshot(P, U).unwrap().delivery(&held).is_err());
     assert_eq!(held.revision, answer.revision);
     assert_eq!(
         held.report.context_generation,
         answer.report.context_generation
     );
-    assert!(Arc::ptr_eq(&slot(&rt), &next));
+    compare(&rt, &rt.solve(P, U).unwrap(), 51.);
     // Neither the template nor the session should keep each other or
     // an obsolete catalog alive after the last in-flight reader finishes.
     let retired = Arc::downgrade(&saved.store);
@@ -245,97 +191,46 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
 }
 
 #[test]
-fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
-    let rt = runtime();
-    compare(&rt, &rt.solve(P, U).unwrap(), 67.);
-    let snapshot = rt.solve_snapshot_inputs(P, U).unwrap();
-    let check = |draft: &SolveSnapshot| {
-        assert_eq!(draft.revision, snapshot.revision);
-        let result = draft.solve().unwrap();
-        assert_eq!(result.status, cold(draft));
-        result
-    };
-    let first = slot(&rt);
-    let mut rhs = snapshot.clone();
-    rhs.trial().targets[0].amount = 8.;
-    rhs.trial().target_expressions[0].constant = 8.;
-    assert!(matches!(check(&rhs).status,SolveStatus::Solved{cost,..} if (cost-113.).abs()<1e-8));
-    assert!(Arc::ptr_eq(&slot(&rt), &first));
-    // A price or a transport cost may leave the same physical matrix but
-    // changes the objective. Production settings are checked after access.
-    let mut price = rt.solve_snapshot_inputs(P, U).unwrap();
-    *price.trial() = rhs.frame().clone();
-    price.trial().external_inputs[1].penalty = 1.;
-    assert!(matches!(check(&price).status,SolveStatus::Solved{cost,..} if (cost-101.).abs()<1e-8));
-    let second = slot(&rt);
-    assert!(!Arc::ptr_eq(&second, &first));
-    price
-        .trial_settings()
-        .orbital_transport_costs
-        .rocket_export_per_kg += 1.;
-    check(&price);
-    let third = slot(&rt);
-    assert!(!Arc::ptr_eq(&third, &second));
-    price
-        .trial_settings()
-        .reactor_neighbours
-        .insert("reactor".into(), 3);
-    check(&price);
-    assert!(!Arc::ptr_eq(&third, &slot(&rt)));
-    // Same coefficient and same site as the ore expression, but this
-    // now also constrains the direct electrical balance to a different RHS.
-    let flow = price.frame().targets[0].flow.clone();
-    price.trial().target_expressions[0].terms[0].flow = flow;
-    assert!(matches!(
-        check(&price).status,
-        SolveStatus::NotSolved { .. }
-    ));
-}
-
-#[test]
 fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     let mut rt = runtime();
     compare(&rt, &rt.solve(P, U).unwrap(), 67.);
-    let first = slot(&rt);
-    rt.dispatch(AppMessage::edit(
-        P,
-        U,
-        serde_json::from_value(json!({
-            "set-budgets":{"budgets":[{"metric":"cost","max":1.}]}
-        }))
-        .unwrap(),
-    ))
-    .unwrap();
-    assert!(matches!(job(&rt).table, Input::Full(_)));
+    edit(
+        &mut rt,
+        crate::ScopeAction::SetBudgets(crate::BudgetEdit {
+            budgets: vec![crate::analysis::Budget {
+                metric: crate::analysis::Indicator::Cost,
+                max: Some(1.),
+                min: None,
+                penalty: None,
+            }],
+            expected: None,
+        }),
+    );
     assert!(matches!(
         rt.solve(P, U).unwrap().status,
         SolveStatus::NotSolved { .. }
     ));
-    assert!(Arc::ptr_eq(&first, &slot(&rt)));
     rt.dispatch(AppMessage::History {
         project: None,
         action: crate::HistoryAction::Undo,
     })
     .unwrap();
     compare(&rt, &rt.solve(P, U).unwrap(), 67.);
-    let mut draft = rt.solve_snapshot_inputs(P, U).unwrap();
     let heat = located(Location::space(), DualVar::heat());
-    draft.trial().targets.push(FlowTarget {
-        id: TargetId(12),
-        flow: heat.clone(),
-        amount: 0.,
-    });
-    assert!(matches!(
-        draft.solve().unwrap().status,
-        SolveStatus::Solved { .. }
-    ));
-    let cached = slot(&rt);
-    draft.trial().targets[3].amount = 2.;
-    assert!(cached.table.draft_values(draft.frame()).is_some());
+    edit(
+        &mut rt,
+        crate::ScopeAction::Target(TargetAction::add(heat.clone(), 0.)),
+    );
+    compare(&rt, &rt.solve(P, U).unwrap(), 67.);
+    let target = rt.state().read_scope(P, U).unwrap().target_id(3).unwrap();
+    edit(
+        &mut rt,
+        crate::ScopeAction::Target(TargetAction::SetAmount { target, amount: 2. }),
+    );
+    let draft = rt.factory_snapshot(P, U).unwrap();
     let missing = draft.solve().unwrap();
     assert_eq!(missing.status, cold(&draft));
     assert!(
         matches!(&missing.status,SolveStatus::NotSolved{no_provider,..} if no_provider.contains(&heat.into()))
     );
-    assert!(Arc::ptr_eq(&cached, &slot(&rt)));
 }

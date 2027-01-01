@@ -150,7 +150,7 @@ fn legacy_cargo_is_recoverable_but_invalid_references_cannot_supply_a_column() {
             assert_eq!(row.content.peer, Some(&Location::space()));
 
             let preview = runtime
-                .solve_snapshot_inputs(ProjectId(1), FactoryId(3))
+                .factory_snapshot(ProjectId(1), FactoryId(3))
                 .unwrap()
                 .preview();
             let [entry] = preview.mechanics.as_slice() else {
@@ -236,7 +236,7 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
         panic!("{added:?}")
     };
     assert_ne!(*drop_id, MechanicId(10));
-    let snapshot = r.solve_snapshot_inputs(ProjectId(1), FactoryId(3)).unwrap();
+    let snapshot = r.factory_snapshot(ProjectId(1), FactoryId(3)).unwrap();
     let result = snapshot.solve().unwrap();
     let delivered = snapshot.delivery(&result).unwrap();
     let item = |location| Resource::new(location, DualVar::item(ore()));
@@ -688,7 +688,7 @@ fn separate_warehouses_only_connect_through_chosen_station_and_survive_replay() 
             .unwrap()
             .id;
         let verify = |r: &Runtime| {
-            let frame = r.solve_snapshot_inputs(p, u).unwrap();
+            let frame = r.factory_snapshot(p, u).unwrap();
             let result = frame.solve().unwrap();
             let delivery = frame.delivery(&result).unwrap();
             let goods = |at: &Location| Resource::new(at.clone(), DualVar::item(ore()));

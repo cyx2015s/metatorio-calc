@@ -48,7 +48,7 @@ fn planner(strategy: impl Planner + 'static) -> Games {
 fn custom_subset_runs_through_both_commits_and_keeps_its_scope_notice() {
     let mut rt = fixture(planner(NoModules), true, false);
     for scope in [F, U] {
-        let snapshot = rt.analysis_snapshot(P, scope).unwrap();
+        let snapshot = rt.factory_snapshot(P, scope).unwrap();
         let (rows, report) = snapshot.plan(|_| {}).unwrap();
         let [row] = rows.as_slice() else {
             panic!("{rows:?}")
@@ -152,7 +152,7 @@ fn an_empty_selection_can_deliver_through_a_retained_drop_at_the_default_site() 
 fn planning_is_optional_and_cannot_revive_a_prepared_result() {
     let original = factorio::bundled();
     let mut rt = fixture(original.clone(), true, false);
-    let task = rt.analysis_task(P, F).unwrap().resolve().unwrap();
+    let task = rt.factory_task(P, F).unwrap().resolve().unwrap();
     let prepared = task.prepare_auto_plan(|_| {}).unwrap();
     let version = rt.state().revision();
     let mut off = original.clone();
@@ -170,7 +170,7 @@ fn planning_is_optional_and_cannot_revive_a_prepared_result() {
         .is_err()
     );
     assert!(
-        !factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+        !factory_candidates(&rt.factory_snapshot(P, F).unwrap())
             .unwrap()
             .is_empty()
     );
@@ -185,8 +185,8 @@ fn explicit_physical_provider_does_not_call_the_pricer() {
     let counter = Arc::new(First::default());
     let mut rt = fixture(custom(counter.clone()), true, false);
     PlanMode::Physical.install(&mut rt);
-    let factory = rt.analysis_task(P, F).unwrap();
-    let universe = rt.analysis_task(P, U).unwrap();
+    let factory = rt.factory_task(P, F).unwrap();
+    let universe = rt.factory_task(P, U).unwrap();
     let version = rt.state().revision();
 
     // Freeze before switching the live host. A worker may complete its
@@ -234,11 +234,7 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
     PlanMode::Physical.install(&mut rt);
     let objective = |rt: &Runtime| {
         [F, U].map(|scope| {
-            let (_, report) = rt
-                .analysis_snapshot(P, scope)
-                .unwrap()
-                .plan(|_| {})
-                .unwrap();
+            let (_, report) = rt.factory_snapshot(P, scope).unwrap().plan(|_| {}).unwrap();
             report.plan.objective
         })
     };
@@ -255,8 +251,8 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
     assert_eq!(objective(&rt), [1.; 2]);
 
     PlanMode::Optimized.install(&mut rt);
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let u = rt.solve_snapshot_inputs(P, U).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
+    let u = rt.factory_snapshot(P, U).unwrap();
     let mut loads = factory_candidates(&f)
         .unwrap()
         .into_iter()
@@ -301,18 +297,14 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
         ),
     })
     .unwrap();
-    let factory = rt.solve_snapshot_inputs(P, F).unwrap();
-    let universe = rt.solve_snapshot_inputs(P, U).unwrap();
+    let factory = rt.factory_snapshot(P, F).unwrap();
+    let universe = rt.factory_snapshot(P, U).unwrap();
     PlanMode::Physical.install(&mut rt);
     // The selected compact machine produces 1/s empty or 3/s loaded.
     // At 12/s, cost is 12 + 3 for the seed, 4 + 3 after admitting speed.
     // The default generator would instead pick line, with total cost 2 + 3.
     for scope in [F, U] {
-        let (_, reference) = rt
-            .analysis_snapshot(P, scope)
-            .unwrap()
-            .plan(|_| {})
-            .unwrap();
+        let (_, reference) = rt.factory_snapshot(P, scope).unwrap().plan(|_| {}).unwrap();
         assert_eq!(reference.plan.objective, 7.);
     }
     assert_eq!(counter.cost.load(Ordering::SeqCst), 0);
@@ -345,8 +337,8 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
 
 fn rejected_before_master(rt: &Runtime, reason: &str) {
     let version = rt.state().revision();
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let u = rt.solve_snapshot_inputs(P, U).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
+    let u = rt.factory_snapshot(P, U).unwrap();
     for error in [
         solve_autoplan_column_gen(&f, |_, _| panic!("unexpected master")).unwrap_err(),
         solve_autoplan_column_gen(&u, |_, _| panic!("unexpected master")).unwrap_err(),
@@ -441,8 +433,8 @@ fn soft_machine_caps_and_hard_cost_floors_use_the_selected_pricer() {
         penalty: Some(2.),
     };
     install(&mut rt, vec![soft.clone()]);
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let u = rt.solve_snapshot_inputs(P, U).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
+    let u = rt.factory_snapshot(P, U).unwrap();
     let (_, cost, stats) = solve_autoplan_column_gen(&f, |_, _| {}).unwrap();
     assert_eq!(cost, 6.);
     assert!(stats.added_columns > 0 && provider.cost.load(Ordering::SeqCst) > 0);
@@ -455,11 +447,7 @@ fn soft_machine_caps_and_hard_cost_floors_use_the_selected_pricer() {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             mode.install(rt);
             for scope in [F, U] {
-                let (_, report) = rt
-                    .analysis_snapshot(P, scope)
-                    .unwrap()
-                    .plan(|_| {})
-                    .unwrap();
+                let (_, report) = rt.factory_snapshot(P, scope).unwrap().plan(|_| {}).unwrap();
                 // Four compact machines + 2 per machine above three,
                 // or the hard lower bound on the unpenalized cost.
                 assert_eq!(report.plan.objective, 6.);
@@ -509,8 +497,8 @@ fn soft_machine_caps_and_hard_cost_floors_use_the_selected_pricer() {
             penalty: None,
         }],
     );
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let u = rt.solve_snapshot_inputs(P, U).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
+    let u = rt.factory_snapshot(P, U).unwrap();
     assert_eq!(solve_autoplan_column_gen(&f, |_, _| {}).unwrap().1, 6.);
     assert_eq!(solve_autoplan_column_gen(&u, |_, _| {}).unwrap().1, 6.);
     check(&mut rt);

@@ -190,7 +190,7 @@ fn only_the_contributed_loaded_grade_unlocks_the_thermal_consumer() {
         temperature: Some(165.into()),
     };
     let check_inlet = |rt: &Runtime| {
-        factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+        factory_candidates(&rt.factory_snapshot(P, F).unwrap())
             .unwrap()
             .iter()
             .any(|row| {
@@ -453,7 +453,7 @@ fn fixed_and_delayed_contributions_reach_both_plans_and_survive_without_the_plug
         };
         close(cost);
         for scope in [F, U] {
-            let snapshot = rt.analysis_snapshot(P, scope).unwrap();
+            let snapshot = rt.factory_snapshot(P, scope).unwrap();
             for (candidates, query) in [
                 (true, AnalysisQuery::RecipeLoss),
                 (false, AnalysisQuery::RecipeQuotes),
@@ -473,7 +473,7 @@ fn fixed_and_delayed_contributions_reach_both_plans_and_survive_without_the_plug
 fn choices_are_pinned_to_the_job_and_duplicate_equipment_does_not_multiply_columns() {
     let initial = installed(&Arc::default());
     let mut rt = runtime(initial.clone());
-    let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+    let snapshot = rt.factory_snapshot(P, F).unwrap();
     let count = |rows: Vec<metatorio_core::PlanColumn>| {
         let count_kind = |kind| {
             rows.iter()
@@ -497,7 +497,7 @@ fn choices_are_pinned_to_the_job_and_duplicate_equipment_does_not_multiply_colum
             .unwrap();
         rt.install_games(games).unwrap();
         assert_eq!(
-            count(factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap()),
+            count(factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap()),
             expected
         );
         assert_eq!(count(factory_candidates(&snapshot).unwrap()), (5, 4));
@@ -574,7 +574,7 @@ fn an_independent_shortlist_can_rank_actual_grades_but_not_displace_a_pin() {
     data["assembling-machine"]["faster"]["crafting_speed"] = json!(10);
     let search = |p| {
         let rt = setup(games.clone(), p, PrototypeStore::load(&data).unwrap());
-        factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+        factory_candidates(&rt.factory_snapshot(P, F).unwrap())
     };
     for (pinned, expected) in [(None, "press"), (Some("faster"), "faster")] {
         let mut p = project();

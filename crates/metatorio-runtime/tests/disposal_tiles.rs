@@ -204,7 +204,7 @@ impl Planner for LavaHotOnly {
 fn physical_catalog_and_column_counts_include_all_eligible_sinks() {
     for blocked in [vec![], vec!["lava"], vec!["lava-hot"]] {
         let rt = runtime(&blocked);
-        let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+        let snapshot = rt.factory_snapshot(P, F).unwrap();
         let physical = solve::factory_candidates(&snapshot).unwrap();
         let (_, _, stats) = column_gen::solve_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
         assert_eq!(stats.raw_full_candidates, physical.len());

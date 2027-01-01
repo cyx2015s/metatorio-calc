@@ -4,9 +4,7 @@
 
 use crate::RuntimeError;
 use crate::state::{ChildOf, DisplayAnnotation, Entity, RowAnnotation, read::ReadSnapshot};
-use crate::{
-    Diagnostic, FactoryId, MechanicId, ProjectId, ProjectImport, Runtime, analysis::AnalysisScope,
-};
+use crate::{Diagnostic, FactoryId, MechanicId, ProjectId, ProjectImport, Runtime};
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Document, Empty, Games, Source, Writable};
 use serde::{Deserialize, Serialize};
@@ -18,14 +16,14 @@ pub struct Selection {
     /// File ID. Omit only for a single project.
     pub project: Option<ProjectId>,
     /// Complete file scope. Omit only for a project with exactly one table.
-    pub scope: Option<AnalysisScope>,
+    pub scope: Option<FactoryId>,
 }
 
 /// The scope prefix in editor forms uses the live IDs after file repairs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopePath {
     pub project: ProjectId,
-    pub scope: AnalysisScope,
+    pub scope: FactoryId,
 }
 
 impl std::fmt::Display for ScopePath {
@@ -61,7 +59,7 @@ impl ScopePath {
 pub struct Project {
     runtime: Runtime,
     id: ProjectId,
-    scope: AnalysisScope,
+    scope: FactoryId,
     context_id: String,
     notices: Arc<[Diagnostic]>,
 }
@@ -94,7 +92,7 @@ pub struct Project {
 pub struct ScopeDraft<'a> {
     runtime: &'a mut Runtime,
     project: ProjectId,
-    scope: AnalysisScope,
+    scope: FactoryId,
     failed: bool,
 }
 
@@ -134,9 +132,7 @@ impl ScopeDraft<'_> {
         planner: &dyn crate::solve::planning::Planner,
     ) -> Result<super::plan::Plan, RuntimeError> {
         self.step(|draft| {
-            let source = draft
-                .runtime
-                .analysis_snapshot(draft.project, draft.scope)?;
+            let source = draft.runtime.factory_snapshot(draft.project, draft.scope)?;
             super::plan::calculate(source, planner, Some(draft.runtime))
         })
     }
@@ -181,7 +177,7 @@ impl ScopeDraft<'_> {
 #[derive(Serialize)]
 pub struct Answer<'a, T> {
     project: ProjectId,
-    scope: AnalysisScope,
+    scope: FactoryId,
     context_id: &'a str,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     import_notices: &'a [Diagnostic],
@@ -291,7 +287,7 @@ impl Project {
     pub fn id(&self) -> ProjectId {
         self.id
     }
-    pub fn scope(&self) -> AnalysisScope {
+    pub fn scope(&self) -> FactoryId {
         self.scope
     }
     pub fn scope_path(&self) -> ScopePath {

@@ -16,7 +16,6 @@ use metatorio_runtime::{
     ExternalInputId, FlowTarget, MechanicId, ProjectDocument, Runtime, SolveStatus, TargetId,
     analysis::{Budget, Indicator},
     flow::FlowKey,
-    solve_snapshot,
 };
 use rocket::*;
 use serde_json::{Value, json};
@@ -91,9 +90,9 @@ fn waits<D, K: FlowKey>(
 fn a_small_rocket_cannot_start_a_large_launch_that_returns_its_own_parts() {
     for (tokens, purchased, blocked) in [(5, 1., 0), (4, 0., 2)] {
         let rt = two_launches(tokens);
-        let factory = rt.solve_snapshot_inputs(P, F).unwrap();
-        let universe = rt.solve_snapshot_inputs(P, U).unwrap();
-        let f = solve_snapshot(&factory).unwrap();
+        let factory = rt.factory_snapshot(P, F).unwrap();
+        let universe = rt.factory_snapshot(P, U).unwrap();
+        let f = factory.solve().unwrap();
         let u = universe.solve().unwrap();
         let here = factory.delivery(&f).unwrap();
         let there = universe.delivery(&u).unwrap();
@@ -133,7 +132,7 @@ fn freight_can_start_with_purchased_lift_or_a_larger_physical_rocket() {
     // 2000 g batch launches locally and a quarter batch carries 500 g.
     for (p, cargo, active, grams) in [(purchased, "heavy", 1, 1500.), (physical, "light", 3, 0.)] {
         let rt = runtime(&catalog(true), p);
-        let universe = rt.solve_snapshot_inputs(P, U).unwrap();
+        let universe = rt.factory_snapshot(P, U).unwrap();
         let result = universe.solve().unwrap();
         let point = universe.delivery(&result).unwrap();
         let landed = Resource::new(Location::space(), item(cargo));
@@ -255,9 +254,9 @@ fn purchased_carbon_cannot_bootstrap_the_other_burners_assigned_wood() {
         // 10 * 0.5 + 1 * 2 = 7. Any diversion of wood to brick breaks the cap.
         let (data, p) = two_burners(named, (item("brick"), 1.), 7.);
         let rt = paired::install(&data, p);
-        let factory = rt.solve_snapshot_inputs(paired::P, paired::F).unwrap();
-        let universe = rt.solve_snapshot_inputs(paired::P, paired::U).unwrap();
-        let f = solve_snapshot(&factory).unwrap();
+        let factory = rt.factory_snapshot(paired::P, paired::F).unwrap();
+        let universe = rt.factory_snapshot(paired::P, paired::U).unwrap();
+        let f = factory.solve().unwrap();
         let u = universe.solve().unwrap();
         let here = factory.delivery(&f).unwrap();
         let there = universe.delivery(&u).unwrap();
@@ -281,9 +280,9 @@ fn check_startup(
     f.strict_sink = true;
     u.strict_sink = true;
     let rt = paired::install(data, p);
-    let factory = rt.solve_snapshot_inputs(paired::P, paired::F).unwrap();
-    let universe = rt.solve_snapshot_inputs(paired::P, paired::U).unwrap();
-    let f = solve_snapshot(&factory).unwrap();
+    let factory = rt.factory_snapshot(paired::P, paired::F).unwrap();
+    let universe = rt.factory_snapshot(paired::P, paired::U).unwrap();
+    let f = factory.solve().unwrap();
     let u = universe.solve().unwrap();
     let here = factory.delivery(&f).unwrap();
     let there = universe.delivery(&u).unwrap();

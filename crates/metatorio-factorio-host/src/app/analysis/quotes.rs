@@ -1,7 +1,10 @@
 //! Windowed queries share one price basis and candidate ordering.
 use super::*;
 use metatorio_runtime::ProjectId;
-use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope, RecipeQuotes};
+use metatorio_runtime::{
+    FactoryId,
+    analysis::{AnalysisQuery, RecipeQuotes},
+};
 
 /// Controls the first IPC response, never which configurations are indexed.
 pub(super) const INITIAL_ROWS: usize = 4096;
@@ -54,7 +57,7 @@ impl PriceMode {
 
     pub(super) fn open(
         self,
-        snapshot: AnalysisSnapshot,
+        snapshot: FactorySnapshot,
         progress: impl FnMut(usize, usize),
     ) -> Result<RecipeQuotes, String> {
         match self {
@@ -65,7 +68,7 @@ impl PriceMode {
     }
 }
 
-type Owner = (ProjectId, AnalysisScope, PriceMode);
+type Owner = (ProjectId, FactoryId, PriceMode);
 
 pub(super) struct Book {
     window: usize,
@@ -142,7 +145,7 @@ pub(crate) async fn read_quotes(
         };
         ensure_context_for_project_offlock(state, project).await?;
         let snapshot = with_runtime(state, |r| {
-            r.analysis_task(project, scope).map_err(|e| e.to_string())
+            r.factory_task(project, scope).map_err(|e| e.to_string())
         })?;
         Source::Start((project, scope, mode), Box::new(snapshot))
     };
@@ -228,10 +231,7 @@ pub(crate) async fn read_quotes(
 
 enum Source {
     Cached(Arc<Book>),
-    Start(
-        Owner,
-        Box<metatorio_runtime::solve::SnapshotTask<AnalysisSnapshot>>,
-    ),
+    Start(Owner, Box<metatorio_runtime::solve::FactoryTask>),
 }
 
 pub async fn recipe_quote_window(

@@ -1,8 +1,6 @@
 //! GUI 与 MCP 自动规划入口共用的单次运行进度事件。
 use crate::{FactorioEditor, events::AutoPlanProgressEvent};
-use metatorio_runtime::{
-    ProjectId, analysis::AnalysisScope, solve::AutoPlanProgress, solve::WorkspaceId,
-};
+use metatorio_runtime::{FactoryId, ProjectId, solve::AutoPlanProgress, solve::WorkspaceId};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -22,7 +20,7 @@ impl PlanningProgress {
         host: Arc<FactorioEditor>,
         workspace: WorkspaceId,
         project: ProjectId,
-        target: AnalysisScope,
+        target: FactoryId,
     ) -> Self {
         let event = AutoPlanProgressEvent {
             session: workspace,

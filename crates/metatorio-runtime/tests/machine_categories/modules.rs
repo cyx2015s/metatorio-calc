@@ -205,7 +205,7 @@ fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
         assert!(picker("restricted", "plain", None).is_empty());
         assert_eq!(picker("free", "other", Some(0)), ["gain"]);
     }
-    let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     let (mut bare, mut legal, mut tower) = (false, false, false);
     for candidate in &candidates {
         let r = candidate.components();
@@ -347,7 +347,7 @@ fn invalid_legacy_tower_types_are_reported_without_removing_bare_candidates() {
             });
         }
     });
-    let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     assert!(
         candidates
             .iter()

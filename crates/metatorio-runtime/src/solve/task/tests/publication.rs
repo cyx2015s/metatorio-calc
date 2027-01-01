@@ -95,7 +95,7 @@ fn rename_sibling(rt: &mut Runtime) {
     .unwrap();
 }
 
-const TARGETS: [AnalysisScope; 2] = [F, U];
+const TARGETS: [FactoryId; 2] = [F, U];
 
 #[test]
 fn quality_limit_skips_the_inspection_projection() {
@@ -115,7 +115,7 @@ fn quality_limit_skips_the_inspection_projection() {
 fn a_sibling_edit_does_not_rebuild_the_settings_under_the_host_lock() {
     let rt = Mutex::new(tables());
     for target in TARGETS {
-        let task = rt.lock().unwrap().analysis_task(P, target).unwrap();
+        let task = rt.lock().unwrap().factory_task(P, target).unwrap();
         let snapshot = task.resolve().unwrap();
         let mut live = rt.lock().unwrap();
         rename_sibling(&mut live);
@@ -142,7 +142,7 @@ fn sealed_frontier_apply_preserves_earlier_budgets_and_avoids_reprojection() {
     };
     for target in TARGETS {
         let rt = Mutex::new(tables());
-        let task = rt.lock().unwrap().analysis_task(P, target).unwrap();
+        let task = rt.lock().unwrap().factory_task(P, target).unwrap();
         let snapshot = task.resolve().unwrap();
         let run = snapshot
             .analyze_run(false, query.clone(), |_, _| {})
@@ -196,7 +196,7 @@ fn sibling_edit_allows_cleaning_either_table_without_projecting_settings() {
     for target in TARGETS {
         let mut rt = tables();
         let cleanup = rt
-            .analysis_task(P, target)
+            .factory_task(P, target)
             .unwrap()
             .resolve()
             .unwrap()
@@ -212,8 +212,8 @@ fn sibling_edit_allows_cleaning_either_table_without_projecting_settings() {
 
 #[test]
 fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
-    let key = |r: &Runtime| r.calculation(P, F.into()).unwrap().numerical_key().unwrap();
-    let independent = |r: &Runtime| r.calculation(P, U.into()).unwrap().numerical_key().unwrap();
+    let key = |r: &Runtime| r.factory_task(P, F.into()).unwrap().numerical_key();
+    let independent = |r: &Runtime| r.factory_task(P, U.into()).unwrap().numerical_key();
     let peer = crate::RuntimeCommand::Recompute {
         project: P,
         target: F.into(),
@@ -221,7 +221,7 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
     for online in [true, false] {
         let mut rt = runtime();
         let factory = rt.factory_task(P, F).unwrap().resolve().unwrap();
-        let local = rt.analysis_task(P, U).unwrap().resolve().unwrap();
+        let local = rt.factory_task(P, U).unwrap().resolve().unwrap();
         assert_eq!(
             factory.selected.settings.quality_limit.as_deref(),
             Some("rare")
@@ -241,7 +241,7 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
             .unwrap();
         assert_eq!(receipt.commands.contains(&peer), online);
         if !online {
-            assert!(rt.calculation(P, F.into()).is_err());
+            assert!(rt.factory_task(P, F.into()).is_err());
             rt.install_context("game".into(), catalog()).unwrap();
         }
         // When online we invalidate exactly the dependent scopes. When
@@ -279,8 +279,8 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
 fn sync_and_worker_captures_agree_for_reorders_and_inheritance() {
     let mut rt = tables();
     let target = F;
-    let original = rt.analysis_task(P, target).unwrap().resolve().unwrap();
-    let direct = rt.solve_snapshot_inputs(P, F).unwrap();
+    let original = rt.factory_task(P, target).unwrap().resolve().unwrap();
+    let direct = rt.factory_snapshot(P, F).unwrap();
     let check = |rt: &Runtime, expected| {
         assert_eq!(original.current(rt), expected);
         assert_eq!(direct.current(rt), expected);
@@ -331,69 +331,15 @@ fn sync_and_worker_captures_agree_for_reorders_and_inheritance() {
 }
 
 #[test]
-fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
-    let planet = json!({"kind":"planet","name":"nauvis"});
-    let doc = crate::AppDocument::from_projects(
-        serde_json::from_value(json!([{
-            "id":P, "context_id":"game",
-            "factories":[{"id":F, "overrides":[{"field":"quality_limit","value":"normal"}],
-                "mechanics":[
-                    {"id":7,"mechanic":{"type":"boiler","output_temperature":100}},
-                    {"id":7,"mechanic":{"type":"boiler","output_temperature":500}}],
-                "target_expressions":[{"id":8,"constant":1.,"terms":[
-                    {"id":9,"flow":"Electricity","coefficient":2.},
-                    {"id":9,"flow":"Heat","coefficient":-1.}]}]}],
-            "universes":[{"id":U,"mechanics":[
-                {"id":7,"mechanic":{"type":"rocket-export","location":planet}},
-                {"id":7,"mechanic":{"type":"orbital-drop","location":planet}},
-                {"id":8,"mechanic":{"type":"local","location":planet,"mechanic":{"type":"boiler"}}}
-            ]}]
-        }]))
-        .unwrap(),
-    );
-    let mut rt = with_probe(doc, catalog());
-    let f = rt.solve_snapshot_inputs(P, F).unwrap();
-    touch_header(&mut rt, F.into());
-    let check = |change: fn(&mut crate::FactoryFrame)| {
-        let mut draft = f.clone();
-        change(&mut draft.frame);
-        assert!(!draft.current(&rt), "{:?}", draft.frame);
-    };
-    assert!(f.current(&rt));
-    check(|d| d.id = FactoryId(30));
-    check(|d| d.environment.planet = Some("vulcanus".into()));
-    assert_eq!(f.selected.settings.quality_limit.as_deref(), Some("normal"));
-    check(|d| d.mechanics.swap(0, 1));
-    check(|d| d.mechanics[1].enabled = false);
-    check(|d| d.target_expressions[0].constant = -1.);
-    check(|d| d.target_expressions[0].terms.swap(0, 1));
-    check(|d| d.target_expressions[0].terms[1].coefficient = 1.);
-    check(|d| d.target_expressions[0].terms[1].id = crate::TargetTermId(22));
-    let mut u = rt.solve_snapshot_inputs(P, U).unwrap();
-    touch_header(&mut rt, U.into());
-    u.frame.mechanics.swap(0, 1);
-    assert!(!u.current(&rt));
-    u.frame.mechanics.swap(0, 1);
-    assert!(u.current(&rt), "equal detached rows");
-    u.frame.mechanics[2].mechanic.location = Some(metatorio_core::Location::space());
-    assert!(!u.current(&rt));
-}
-
-#[test]
 fn comparing_extracted_plans_does_not_clone_unrelated_inspector_values() {
     let mut rt = tables();
-    let mut f = rt.solve_snapshot_inputs(P, F).unwrap();
-    let mut u = rt.solve_snapshot_inputs(P, U).unwrap();
+    let f = rt.factory_snapshot(P, F).unwrap();
+    let u = rt.factory_snapshot(P, U).unwrap();
     touch_header(&mut rt, F.into());
     touch_header(&mut rt, U.into());
     reset_probes();
-    f.frame.external_inputs.reverse();
     assert!(f.current(&rt));
     assert!(u.current(&rt));
-    f.frame.external_inputs[0].penalty += 1.;
-    u.frame.targets[0].amount += 1.;
-    assert!(!f.current(&rt));
-    assert!(!u.current(&rt));
     assert_idle();
 }
 
@@ -401,7 +347,7 @@ fn comparing_extracted_plans_does_not_clone_unrelated_inspector_values() {
 fn report_checks_are_pinned_and_plugin_comparisons_run_outside_the_mutex() {
     for target in TARGETS {
         let rt = Mutex::new(tables());
-        let task = rt.lock().unwrap().analysis_task(P, target).unwrap();
+        let task = rt.lock().unwrap().factory_task(P, target).unwrap();
         let snapshot = task.resolve().unwrap();
         let old = {
             let mut live = rt.lock().unwrap();
@@ -470,7 +416,7 @@ fn synchronous_planning_reads_settings_for_planning_and_replay_only() {
         .unwrap();
         let mut rt = with_probe(doc, press_catalog());
         reset_probes();
-        rt.analysis_task(P, target).unwrap().resolve().unwrap();
+        rt.factory_task(P, target).unwrap().resolve().unwrap();
         assert_eq!(InspectionRegistry::take_reads(), 1);
         assert_eq!(COPIES.get(), 0);
 
@@ -502,7 +448,7 @@ fn both_price_books_hold_the_worker_origin_across_sibling_edits() {
             action: crate::SettingAction::replace::<crate::settings::fields::AllAccessible>(true),
         })
         .unwrap();
-        let snapshot = || rt.analysis_task(P, target).unwrap().resolve().unwrap();
+        let snapshot = || rt.factory_task(P, target).unwrap().resolve().unwrap();
         let books = [
             snapshot().recipe_quotes(|_, _| {}).unwrap(),
             snapshot().candidate_recipe_prices(|_, _| {}).unwrap(),

@@ -203,7 +203,7 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
     let mut rt = installed(store, document(2));
     mode.install(&mut rt);
     let start = Instant::now();
-    let snapshot = rt.analysis_snapshot(P, U).unwrap();
+    let snapshot = rt.factory_snapshot(P, U).unwrap();
     let prepared = start.elapsed();
     let mut matrices = vec![];
     let (rows, report) = snapshot

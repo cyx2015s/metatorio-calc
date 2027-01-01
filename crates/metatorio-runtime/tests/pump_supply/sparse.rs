@@ -158,7 +158,7 @@ fn research_filters_operating_points_before_reserving_a_ranked_slot() {
 }
 
 fn check(rt: &Runtime, expected: &[&str], omitted: bool) {
-    let snap = rt.solve_snapshot_inputs(P, F).unwrap();
+    let snap = rt.factory_snapshot(P, F).unwrap();
     let set = factory_candidates(&snap).unwrap();
     let mut actual = set
         .iter()

@@ -134,12 +134,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     runtime.install_context(id, store)?;
     fs::create_dir_all(&output)?;
     let six = FactoryId(2);
-    let strict = runtime.analysis_snapshot(ProjectId(1), six)?;
+    let strict = runtime.factory_snapshot(ProjectId(1), six)?;
     match strict.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}) {
         Ok(_) => println!("Nauvis with surface conditions: feasible"),
         Err(error) => println!("Nauvis with surface conditions: {error}"),
     }
-    let local = runtime.analysis_snapshot(ProjectId(1), FactoryId(6))?;
+    let local = runtime.factory_snapshot(ProjectId(1), FactoryId(6))?;
     let local = local.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})?;
     fs::write(
         output.join("prices-ground.json"),
@@ -157,7 +157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut baseline = runtime.document_for_save(ProjectId(1))?;
     write_document_file(&baseline, &output.join("space-exploration.metatorio"))?;
     for (i, doc) in baseline.projects[0].scopes.iter().enumerate() {
-        let snapshot = runtime.analysis_snapshot(ProjectId(1), doc.id)?;
+        let snapshot = runtime.factory_snapshot(ProjectId(1), doc.id)?;
         let report = match snapshot.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}) {
             Ok(report) => report,
             Err(e) if i == 6 => {
@@ -195,7 +195,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             serde_json::to_vec(&report)?,
         )?;
     }
-    let snapshot = runtime.analysis_snapshot(ProjectId(1), six)?;
+    let snapshot = runtime.factory_snapshot(ProjectId(1), six)?;
     let query = AnalysisQuery::Frontier {
         x: Indicator::Supply(iron_ore()),
         y: Indicator::Power,
@@ -225,7 +225,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             // Undo invalidates project caches. Never reuse a stale analysis token.
             runtime
-                .analysis_snapshot(ProjectId(1), six)?
+                .factory_snapshot(ProjectId(1), six)?
                 .analyze_run(true, query.clone(), |_, _| {})?
                 .apply(&mut runtime, i)?;
             let selected = runtime.state().read_snapshot().export_document();
@@ -235,7 +235,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "     replay cost {cost:.8}, {} targets OK",
                 requested.targets.len()
             );
-            let check = runtime.analysis_snapshot(ProjectId(1), six)?.analyze(
+            let check = runtime.factory_snapshot(ProjectId(1), six)?.analyze(
                 false,
                 &AnalysisQuery::RecipeLoss,
                 |_, _| {},
@@ -252,7 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if i == 0 {
-                let quotes = runtime.analysis_snapshot(ProjectId(1), six)?.analyze(
+                let quotes = runtime.factory_snapshot(ProjectId(1), six)?.analyze(
                     false,
                     &AnalysisQuery::RecipeQuotes,
                     |_, _| {},
@@ -308,11 +308,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A second document opens with all columns already present. "Current"
     // and "all candidates" must give the same prices on that document.
     let full = FactoryId(3);
-    let source = runtime.analysis_snapshot(ProjectId(1), full)?;
+    let source = runtime.factory_snapshot(ProjectId(1), full)?;
     let candidates = metatorio_runtime::solve::factory_candidates(&source)?;
     println!("Materialising {} mechanisms", candidates.len());
     source.publish(&mut runtime, &candidates)?;
-    let current = runtime.analysis_snapshot(ProjectId(1), full)?.analyze(
+    let current = runtime.factory_snapshot(ProjectId(1), full)?.analyze(
         false,
         &AnalysisQuery::RecipeLoss,
         |_, _| {},
@@ -362,7 +362,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             action: SettingAction::replace::<fields::IgnoreSurfaceConditions>(ignore),
         })?;
         let factory = FactoryId(6); // Four science packs without imports.
-        let snapshot = runtime.analysis_snapshot(ProjectId(1), factory)?;
+        let snapshot = runtime.factory_snapshot(ProjectId(1), factory)?;
         let candidates = metatorio_runtime::solve::factory_candidates(&snapshot)?;
         let ids = candidates
             .iter()
@@ -441,7 +441,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_ne!(project.id(), ProjectId(1));
         assert_eq!(project.scopes().len(), 1);
         let (scope, _) = project.scopes().next().unwrap();
-        let imported = runtime.analysis_snapshot(project.id(), scope)?.analyze(
+        let imported = runtime.factory_snapshot(project.id(), scope)?.analyze(
             name == "ground",
             &AnalysisQuery::RecipeLoss,
             |_, _| {},
@@ -505,7 +505,7 @@ fn verify_script_inputs(
             }],
         }),
     ))?;
-    let report = runtime.analysis_snapshot(ProjectId(1), factory)?.analyze(
+    let report = runtime.factory_snapshot(ProjectId(1), factory)?.analyze(
         false,
         &AnalysisQuery::RecipeLoss,
         |_, _| {},
@@ -604,7 +604,7 @@ fn verify_orbital_candidates(
     let (scope, factory) = project.scopes().next().unwrap();
     assert!(factory.discover_sites());
     let pid = project.id();
-    let snapshot = runtime.analysis_snapshot(pid, scope)?;
+    let snapshot = runtime.factory_snapshot(pid, scope)?;
     let report = snapshot.analyze(true, query, |_, _| {})?;
     fs::write(
         output.join("universe-frontier.json"),
@@ -619,13 +619,13 @@ fn verify_orbital_candidates(
     let requested = &baseline.projects.last().unwrap().scopes[0];
     for (index, vertex) in curve.points.iter().enumerate() {
         runtime
-            .analysis_snapshot(pid, scope)?
+            .factory_snapshot(pid, scope)?
             .analyze_run(true, query.clone(), |_, _| {})?
             .apply(runtime, index)?;
         let result = runtime.solve(pid, scope)?;
         let saved = runtime.document_for_save(pid)?;
         let cost = verify_delivery(requested, &result, vertex)?;
-        let replay = runtime.analysis_snapshot(pid, scope)?.analyze(
+        let replay = runtime.factory_snapshot(pid, scope)?.analyze(
             false,
             &AnalysisQuery::RecipeLoss,
             |_, _| {},

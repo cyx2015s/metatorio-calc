@@ -7,8 +7,8 @@ use metatorio_runtime::{
 
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
-const FACTORY: AnalysisScope = F;
-const UNIVERSE: AnalysisScope = FactoryId(9);
+const FACTORY: FactoryId = F;
+const UNIVERSE: FactoryId = FactoryId(9);
 
 fn fixture(supply_plate: bool) -> FactoryTools {
     let mut dump: Value = serde_json::from_str(DEMO_DUMP).unwrap();
@@ -47,7 +47,7 @@ fn fixture(supply_plate: bool) -> FactoryTools {
 }
 
 // No edit guard here. A stale guard must not mask an accidentally repeated write.
-async fn plan(mcp: &FactoryTools, target: AnalysisScope) -> CallToolResult {
+async fn plan(mcp: &FactoryTools, target: FactoryId) -> CallToolResult {
     let message = AppMessage::edit(P, target, ScopeAction::Solve(SolveAction::AutoPlan));
     mcp.dispatch(Parameters(
         serde_json::from_value(json!({
@@ -66,7 +66,7 @@ fn failed(result: CallToolResult) -> Value {
     reply
 }
 
-fn assert_line(reply: &Value, target: AnalysisScope) {
+fn assert_line(reply: &Value, target: FactoryId) {
     let solve = &reply["solve"];
     assert_eq!(solve["scope"], json!(target));
     assert_eq!(solve["status"]["status"], "solved");
@@ -78,7 +78,7 @@ fn assert_line(reply: &Value, target: AnalysisScope) {
     assert!((cost.as_f64().unwrap() - 3.0).abs() < 1e-8, "{solve}");
 }
 
-async fn conflict(target: AnalysisScope) {
+async fn conflict(target: FactoryId) {
     let mcp = fixture(true);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gear.metatorio");

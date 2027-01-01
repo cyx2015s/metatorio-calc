@@ -3,7 +3,7 @@
 //! Installing this interface alone adds no observations or catalog passes.
 
 pub use super::InspectionFact;
-use super::{AnalysisReport, AnalysisRun, AnalysisScope, PlanInspection, PlanUsage, SupplyUsage};
+use super::{AnalysisReport, AnalysisRun, FactoryId, PlanInspection, PlanUsage, SupplyUsage};
 use crate::{
     LocalSettings, Runtime,
     factorio::{CatalogPasses, ProjectLoader},
@@ -17,7 +17,7 @@ use metatorio_games::Games;
 /// not expose the host, document, other observations, or writeback handles.
 #[non_exhaustive]
 pub struct PointViewV1<'a> {
-    pub scope: AnalysisScope,
+    pub scope: FactoryId,
     /// When true, row IDs belong to this candidate set, not the document.
     pub candidates: bool,
     pub revision: u64,
@@ -134,7 +134,7 @@ impl Inspectors {
 
     pub fn inspect(
         &self,
-        scope: AnalysisScope,
+        scope: FactoryId,
         candidates: bool,
         report: &mut AnalysisReport,
     ) -> Result<(), String> {
@@ -143,7 +143,7 @@ impl Inspectors {
 
     pub fn inspect_with_settings(
         &self,
-        scope: AnalysisScope,
+        scope: FactoryId,
         candidates: bool,
         report: &mut AnalysisReport,
         settings: &LocalSettings,

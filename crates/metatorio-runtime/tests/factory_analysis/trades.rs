@@ -193,8 +193,8 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
         assert_eq!(edge.to.flow, DualVar::heat_at(550.));
         close(edge.amount, 2.5e6);
     }
-    let f = rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
-    let u = rt.solve_snapshot_inputs(PROJECT, UNIVERSE).unwrap();
+    let f = rt.factory_snapshot(PROJECT, FACTORY).unwrap();
+    let u = rt.factory_snapshot(PROJECT, UNIVERSE).unwrap();
     let settle = |answer: &_| u.settlement(answer);
     let planet_port = |flow| Resource::new(Location::planet("nauvis"), flow);
     let at = settle(&planet).unwrap();

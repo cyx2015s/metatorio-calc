@@ -1,7 +1,7 @@
 //! Freeze the base optimum and the physical candidate order together. Asking
 //! for another window must never run a solver or select different duals.
 use super::{
-    AnalysisQuery, AnalysisReport, AnalysisResult, AnalysisSnapshot, PlanEntry,
+    AnalysisQuery, AnalysisReport, AnalysisResult, FactorySnapshot, PlanEntry,
     metrics::MeasuredGrades, pricing,
 };
 use crate::{
@@ -22,12 +22,12 @@ pub struct QuoteWindow {
 /// No physical rows per candidate are retained. The snapshot supplies the
 /// exact prototypes, budgets, price basis and edit versions for all reads.
 pub struct RecipeQuotes {
-    snapshot: AnalysisSnapshot,
+    snapshot: FactorySnapshot,
     report: AnalysisReport,
     index: RecipeIndex,
 }
 
-impl AnalysisSnapshot {
+impl FactorySnapshot {
     /// Solve the complete candidate LP once, with strict sources, selected
     /// surfaces, retained choices, conversion rows and all saved budgets.
     /// Variables and constraints describe the actual LP. The window count

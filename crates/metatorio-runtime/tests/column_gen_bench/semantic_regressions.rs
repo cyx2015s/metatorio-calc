@@ -625,7 +625,7 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
             assert!(local.report.planning_notices.is_empty());
             assert!(located.report.planning_notices.is_empty());
             for scope in [FactoryId(2), FactoryId(3)] {
-                let snap = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+                let snap = rt.factory_snapshot(ProjectId(1), scope).unwrap();
                 let current = snap
                     .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                     .unwrap();

@@ -87,8 +87,8 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     )
     .unwrap();
     r.set_active_context(Some("game".into()));
-    let a = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let u = r.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
+    let a = r.factory_snapshot(P, FactoryId(2)).unwrap();
+    let u = r.factory_snapshot(P, FactoryId(3)).unwrap();
     assert_eq!(values(&r), [5, 5, 5]);
     let base = r.state().read_snapshot();
     r.dispatch(set(None, 12)).unwrap();
@@ -451,7 +451,7 @@ fn equal_typed_values_can_have_distinct_inspection_payloads() {
     )
     .unwrap();
     r.set_active_context(Some("game".into()));
-    let before = r.analysis_snapshot(P, F).unwrap();
+    let before = r.factory_snapshot(P, F).unwrap();
     r.dispatch(message(Some(U), Action::Localize)).unwrap();
     let put = |target| {
         message(
@@ -491,8 +491,8 @@ fn reports_observe_only_their_effective_inspection_fields() {
     )
     .unwrap();
     r.set_active_context(Some("game".into()));
-    let f = r.analysis_snapshot(P, F).unwrap();
-    let u = r.analysis_snapshot(P, U).unwrap();
+    let f = r.factory_snapshot(P, F).unwrap();
+    let u = r.factory_snapshot(P, U).unwrap();
     r.dispatch(message(Some(F), Action::Localize)).unwrap();
     assert!(f.inspections_current(&r));
     r.dispatch(set(None, BIG)).unwrap();
@@ -666,8 +666,8 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
         let _ = r.effective_quality_limit(P, target).unwrap();
         assert_eq!(r.state().setting::<Other>(P, target).unwrap(), &Counter(2));
     }
-    let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let u = r.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
+    let f = r.factory_snapshot(P, FactoryId(2)).unwrap();
+    let u = r.factory_snapshot(P, FactoryId(3)).unwrap();
     assert!(f.current(&r) && u.current(&r));
     let local = &r.state().read_scope(P, F).unwrap().inspection_settings();
     assert_eq!(local.get::<Counter>(), Some(&Counter(BIG)));
@@ -686,13 +686,13 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
             Some(&Counter(BIG))
         );
     }
-    let job = r.calculation(P, FactoryId(2)).unwrap().resolve().unwrap();
-    let located = r.calculation(P, FactoryId(3)).unwrap().resolve().unwrap();
+    let job = r.factory_task(P, FactoryId(2)).unwrap().resolve().unwrap();
+    let located = r.factory_task(P, FactoryId(3)).unwrap().resolve().unwrap();
     assert_eq!(
         located.selected.extensions.value::<Counter>(),
         Some(&Counter(19))
     );
-    let analysis = r.analysis_task(P, U).unwrap().resolve().unwrap();
+    let analysis = r.factory_task(P, U).unwrap().resolve().unwrap();
     assert_eq!(CLONED.load(Relaxed), 0);
     assert_eq!(
         job.selected.extensions.value::<Counter>(),

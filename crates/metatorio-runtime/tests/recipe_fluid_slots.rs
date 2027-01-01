@@ -81,7 +81,7 @@ fn both_planners_skip_incomplete_machines_before_ranking() {
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = fixture("works");
         mode.install(&mut rt);
-        let set = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let set = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         let machines: Vec<_> = set
             .iter()
             .filter_map(|m| {

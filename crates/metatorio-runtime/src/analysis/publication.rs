@@ -13,14 +13,14 @@ use crate::{BudgetEdit, DispatchResult};
 /// }
 /// ```
 pub struct AnalysisRun {
-    source: AnalysisSnapshot,
+    source: FactorySnapshot,
     candidates: bool,
     query: AnalysisQuery,
     report: AnalysisReport,
 }
 
-impl AnalysisSnapshot {
-    /// 需要应用结果时，保留运行对象。只读分析也可以直接调用 AnalysisSnapshot::analyze。
+impl FactorySnapshot {
+    /// 需要应用结果时，保留运行对象。只读分析也可以直接调用 FactorySnapshot::analyze。
     pub fn analyze_run(
         self,
         candidates: bool,
@@ -82,7 +82,7 @@ impl AnalysisRun {
     pub fn inspect_points(
         &mut self,
         mut inspect: impl FnMut(
-            &AnalysisSnapshot,
+            &FactorySnapshot,
             bool,
             &PlanPoint,
         ) -> Result<Vec<PlanInspection>, String>,

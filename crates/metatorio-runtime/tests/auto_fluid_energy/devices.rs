@@ -35,7 +35,7 @@ fn a_preferred_drill_without_the_required_port_cannot_crowd_out_a_working_one() 
         let mut rt = install(&d, p.clone());
         another_source(&mut rt, DualVar::entity("patch".into()));
         mode.install(&mut rt);
-        let choices = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let choices = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         let drills: Vec<_> = choices
             .iter()
             .map(|m| m.components())
@@ -113,7 +113,7 @@ fn mixing_fuels_does_not_merge_distinct_capacities_or_enable_non_fuels() {
     d["fluid"]["kerosene"] = json!({"default_temperature":15,"fuel_value":"1kJ"});
     let mut rt = make_runtime(&d, fluid("oil", 15), &[(product(), 1.)]);
     another_source(&mut rt, fluid("kerosene", 15));
-    let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     let mut names: Vec<_> = candidates
         .iter()
         .filter(|m| m.components().kind == MechanicKind::Recipe)

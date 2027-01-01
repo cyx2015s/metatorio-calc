@@ -175,11 +175,7 @@ fn compare(mut rt: Runtime, expected: f64, usage: f64, charge: f64, phase: Optio
     PlanMode::Physical.install(&mut rt);
     let scopes = [F, U];
     for scope in scopes {
-        let (_, report) = rt
-            .analysis_snapshot(P, scope)
-            .unwrap()
-            .plan(|_| {})
-            .unwrap();
+        let (_, report) = rt.factory_snapshot(P, scope).unwrap().plan(|_| {}).unwrap();
         assert_eq!(report.plan.method, PlanMethod::Enumerated);
         near(report.plan.objective, expected);
     }

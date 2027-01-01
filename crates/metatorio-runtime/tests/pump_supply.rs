@@ -147,7 +147,7 @@ fn moving_a_planned_pump_rebinds_only_relative_orders_and_natural_sources() {
     }
     paid(fixed(&mut rt));
     let pending = rt
-        .analysis_snapshot(P, F)
+        .factory_snapshot(P, F)
         .unwrap()
         .prepare_auto_plan(|_| {})
         .unwrap();

@@ -310,7 +310,7 @@ fn fixed_recipe_and_partial_legacy_prototypes_do_not_turn_into_blanket_exclusion
         ));
     }
     let mut rt = runtime(recipe("assembler", "alien"), true);
-    let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let candidates = solve::factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
     let pair = |id: &str, name: &str| {
         candidates.iter().any(|m| {
             let r = m.components();

@@ -161,7 +161,7 @@ pub type ColumnPlan<M> = Result<(Vec<M>, f64, ColumnGenStats), crate::RuntimeErr
 
 const DIRECTIONAL_MODEL: &str = "燃料或火箭运力的净出口方向取决于混合目标，需使用完整定向模型";
 
-impl crate::SolveSnapshot {
+impl crate::FactorySnapshot {
     /// The backend, saved budgets and providers must belong to the same
     /// captured scope, even when a caller bypasses the automatic planner.
     fn pricing_host(&self) -> Result<&metatorio_games::Games, crate::RuntimeError> {
@@ -434,7 +434,7 @@ fn verify_universe_support(
 /// Reports an unavailable provider or unsupported budget without silently
 /// changing the requested algorithm. The normal planner can choose a full LP.
 pub fn solve_autoplan_column_gen(
-    snapshot: &crate::SolveSnapshot,
+    snapshot: &crate::FactorySnapshot,
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<PlanColumn> {
     let pricing = snapshot.required_pricing()?;
@@ -1063,9 +1063,7 @@ mod tests {
             ..Default::default()
         };
         let runtime = crate::universe::tests::mount(&store, &project, &universe);
-        let snapshot = runtime
-            .solve_snapshot_inputs(project.id, universe.id)
-            .unwrap();
+        let snapshot = runtime.factory_snapshot(project.id, universe.id).unwrap();
         let inputs = snapshot.universe_inputs();
         let check = |alternative: Option<MechanicId>| {
             verify_universe_support(

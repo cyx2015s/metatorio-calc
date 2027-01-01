@@ -77,7 +77,7 @@ fn thermal_generators_can_use_a_local_grade_absent_from_the_dump() {
         close(cost, 1.);
 
         let mut rt = install(&d, p);
-        let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
         assert_eq!(
             candidates.iter().filter(|m| m.activity == expected).count(),
             1
@@ -109,7 +109,7 @@ fn supplied_grades_neither_duplicate_catalog_points_nor_bypass_inlet_limits() {
         d[kind]["engine"]["maximum_input_temperature"] = json!(300);
         for (temp, expected) in [(120, 0), (300, 1), (301, 0)] {
             let rt = make_runtime(&d, fluid("steam", temp), &[]);
-            let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+            let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
             assert_eq!(
                 candidates
                     .iter()
@@ -152,8 +152,8 @@ fn explicit_pricing_sees_the_same_signed_expression_in_both_scopes() {
         }],
     });
     let rt = install(&turbine(false), p);
-    let factory = rt.solve_snapshot_inputs(P, F).unwrap();
-    let universe = rt.solve_snapshot_inputs(P, U).unwrap();
+    let factory = rt.factory_snapshot(P, F).unwrap();
+    let universe = rt.factory_snapshot(P, U).unwrap();
     assert!(factory.frame().external_inputs.is_empty());
     assert!(universe.frame().external_inputs.is_empty());
     let (selected, cost, _) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
@@ -205,7 +205,7 @@ fn unfiltered_limits_are_diagnosed_without_bypassing_the_filter_or_fuel_value() 
         json!({"default_temperature":15,"max_temperature":150,"fuel_value":"200J"});
     let candidates = |d: &Value| {
         let rt = make_runtime(d, fluid("steam", 15), &[]);
-        factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+        factory_candidates(&rt.factory_snapshot(P, F).unwrap())
             .unwrap()
             .into_iter()
             .filter(|m| m.components().kind == MechanicKind::Generator)
@@ -230,7 +230,7 @@ fn unfiltered_limits_are_diagnosed_without_bypassing_the_filter_or_fuel_value() 
     );
     let notes = |d: &Value| {
         let rt = make_runtime(d, fluid("steam", 15), &[(fluid("steam", 15), 1.)]);
-        rt.analysis_snapshot(P, F)
+        rt.factory_snapshot(P, F)
             .unwrap()
             .candidate_recipe_prices(|_, _| {})
             .unwrap()
@@ -260,7 +260,7 @@ fn only_generators_that_destroy_inert_fluid_offer_a_disposal_column() {
         for destroy in [true, false] {
             d["generator"]["engine"]["destroy_non_fuel_fluid"] = json!(destroy);
             let rt = make_runtime(&d, fluid("used", 15), &[]);
-            let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+            let candidates = factory_candidates(&rt.factory_snapshot(P, F).unwrap()).unwrap();
             let sink = LocalActivity::generator(GeneratorMechanic {
                 generator: "engine".into(),
                 fluid: "used".into(),
@@ -316,7 +316,7 @@ fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
         draft.factories_mut().next().unwrap().mechanics[0].enabled = enabled;
         let rt = install(&d, draft);
         assert!(
-            !factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+            !factory_candidates(&rt.factory_snapshot(P, F).unwrap())
                 .unwrap()
                 .iter()
                 .map(|m| &m.activity)
