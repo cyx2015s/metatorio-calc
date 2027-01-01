@@ -198,8 +198,7 @@ impl metatorio_games::Writable for Document {
     }
 }
 
-impl metatorio_games::Operation for Export {
-    type Document = Document;
+impl metatorio_games::Operation<Document> for Export {
     type Input = Solve;
     fn invoke<'a>(
         document: &'a Document,
@@ -226,19 +225,22 @@ fn base_contracts(app: &mut App) {
     app.provide::<Game>(
         Game::writable::<Document>("黄铜混料", "热模式、设备与应力网络").with_adapters(super::bind),
     );
-    app.provide::<Service>(Service::editor::<Parameters>(
+    app.provide::<Service>(Service::editor::<Document, Parameters>(
         "调整参数",
         "按字段修改原生混料工程，保留物料、设备与端口定义",
     ));
     app.provide::<Service>(
-        Service::worksheet::<worksheet::Orders>("混料订单", "调整目标、选机、应力和原料采购")
-            .requires::<Parameters>(),
+        Service::worksheet::<Document, worksheet::Orders>(
+            "混料订单",
+            "调整目标、选机、应力和原料采购",
+        )
+        .requires::<Parameters>(),
     );
-    app.provide::<Service>(Service::command::<Export>(
+    app.provide::<Service>(Service::command::<Document, Export>(
         "导出",
         "使用同一次求解的原生工程与负荷",
     ));
-    app.provide::<Service>(Service::command::<candidates::Candidates>(
+    app.provide::<Service>(Service::command::<Document, candidates::Candidates>(
         "混料设备候选",
         "查看物理筛选、保留设备和等量替代依据",
     ));
@@ -247,7 +249,7 @@ fn base_contracts(app: &mut App) {
 #[cfg(feature = "highs")]
 fn pricing_contract(app: &mut App) {
     app.provide::<Service>(
-        Service::command::<pricing::Pricer>("混料设备定价", "按需向主问题提交设备方案")
+        Service::command::<Document, pricing::Pricer>("混料设备定价", "按需向主问题提交设备方案")
             .requires::<candidates::Candidates>(),
     );
 }

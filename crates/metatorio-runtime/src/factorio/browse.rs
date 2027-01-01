@@ -30,11 +30,10 @@ pub struct Lookup {
     pub name: String,
 }
 
-impl metatorio_games::Operation for Browser {
-    type Document = super::Project;
+impl metatorio_games::Operation<super::Project> for Browser {
     type Input = Lookup;
     fn invoke<'a>(
-        document: &'a Self::Document,
+        document: &'a super::Project,
         inspect: metatorio_games::Selected<'a, Self>,
         input: Lookup,
     ) -> Result<impl metatorio_games::Response + 'a, String> {
@@ -97,7 +96,7 @@ impl metatorio_games::Operation for Browser {
 }
 
 pub fn install_service(app: &mut App) {
-    app.provide::<Service>(Service::command::<Browser>(
+    app.provide::<Service>(Service::command::<super::Project, Browser>(
         "原型浏览",
         "查看目录原型的属性和计算依据",
     ));

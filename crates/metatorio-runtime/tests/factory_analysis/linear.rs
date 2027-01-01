@@ -1,4 +1,8 @@
 use super::*;
+use metatorio_factorio_engine::analysis::{
+    AnalysisQuery, AnalysisResult, PriceReport, RecipeStatus,
+};
+use metatorio_factorio_engine::{SolveDiagnostics, SolveStatus};
 
 fn definition() -> LinearIndicator {
     // Each machine produces 1 gear/s. Per gear: cheap = 2+4+2+1.5+0.5 = 10,
@@ -58,7 +62,7 @@ fn constrained_prices(p: &PriceReport, base: f64, site: Option<Location>) {
 }
 
 #[cfg(feature = "highs")]
-fn constrained_purchases(report: &solve::SolveDiagnostics, site: Option<Location>) {
+fn constrained_purchases(report: &SolveDiagnostics, site: Option<Location>) {
     assert_eq!(report.budgets.len(), 1);
     close(report.budgets[0].value, 7.5);
     assert_eq!(report.supplies.len(), 2);

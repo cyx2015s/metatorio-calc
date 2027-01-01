@@ -2,13 +2,14 @@
 //! The shared prototype catalog has neither a line nor a 337/338 °C grade.
 use super::{DualVar, ResourceId, import, install, near, reopen, select_providers};
 use metatorio_factorio_catalog::processes::{Connection, Location, Resource};
+use metatorio_factorio_engine::PlanMethod;
 use metatorio_factorio_model::{Diagnostic, ExternalInputId, FactoryId, ProjectId, TargetId};
 use metatorio_factorio_project::{
     AppMessage, ExternalInputAction, ScopeAction, SettingAction, TargetAction,
     settings::fields::Connections,
 };
 use metatorio_games::Preference;
-use metatorio_runtime::{Runtime, ScopedSolution, factorio::Project, solve::PlanMethod};
+use metatorio_runtime::{Runtime, ScopedSolution, factorio::Project};
 use metatorio_solver::FailureReason;
 use std::path::Path;
 

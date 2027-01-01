@@ -1,12 +1,12 @@
 use super::*;
 use metatorio_core::Resource;
+use metatorio_factorio_engine::column_gen::solve_autoplan_column_gen;
 use metatorio_factorio_model::ExternalInput;
 use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_model::FlowTarget;
 use metatorio_factorio_model::TargetExpression;
 use metatorio_factorio_model::TargetTerm;
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_runtime::column_gen::solve_autoplan_column_gen;
 
 #[test]
 fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
@@ -68,9 +68,11 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
     // Both direct CG entries must run Phase I for the delayed grid module;
     // their error cannot silently turn this test into a full reference LP.
     let factory = rt.factory_snapshot(P, f.id).unwrap();
-    let (_, cost, single) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
+    let (_, cost, single) =
+        solve_autoplan_column_gen(&factory.factory_inputs(), |_, _| {}).unwrap();
     let snapshot = rt.factory_snapshot(P, u.id).unwrap();
-    let (_, located_cost, located) = solve_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
+    let (_, located_cost, located) =
+        solve_autoplan_column_gen(&snapshot.factory_inputs(), |_, _| {}).unwrap();
     for (value, stats) in [(cost, &single), (located_cost, &located)] {
         near(value, 10.5);
         assert!(
@@ -166,9 +168,9 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     rt.install_context("py".into(), fixture()).unwrap();
 
     let factory = rt.factory_snapshot(P, f.id).unwrap();
-    let ordinary = solve_autoplan_column_gen(&factory, |_, _| {});
+    let ordinary = solve_autoplan_column_gen(&factory.factory_inputs(), |_, _| {});
     let snapshot = rt.factory_snapshot(P, u.id).unwrap();
-    let columns = solve_autoplan_column_gen(&snapshot, |_, _| {});
+    let columns = solve_autoplan_column_gen(&snapshot.factory_inputs(), |_, _| {});
     let master_columns = columns.as_ref().ok().map(|(_, _, stats)| stats.final_cols);
     if mixed_goal {
         for error in [ordinary.unwrap_err(), columns.unwrap_err()] {
@@ -209,7 +211,7 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     assert_eq!(
         matches!(
             planned.report.plan.as_ref().unwrap().method,
-            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+            metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
         ),
         !mixed_goal
     );
@@ -237,7 +239,7 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     assert_eq!(
         matches!(
             planned.report.plan.as_ref().unwrap().method,
-            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+            metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
         ),
         !mixed_goal
     );

@@ -52,8 +52,7 @@ struct Args {
     index: usize,
 }
 
-impl Operation for Sample {
-    type Document = Textile;
+impl Operation<Textile> for Sample {
     type Input = Args;
     fn invoke<'a>(
         doc: &'a Textile,
@@ -66,7 +65,10 @@ impl Operation for Sample {
 
 fn app() -> App {
     let mut app = App::new();
-    app.provide::<Service>(Service::command::<Sample>("Sample", "Pick a thread"));
+    app.provide::<Service>(Service::command::<Textile, Sample>(
+        "Sample",
+        "Pick a thread",
+    ));
     app.provide::<Provider>(
         Provider::new::<Sample>(
             "pick",
@@ -119,8 +121,7 @@ fn worksheet_offers_keep_their_own_provider_across_unrelated_game_changes() {
         const ID: &'static str = "threads";
         type Provider = ();
     }
-    impl Editor for Threads {
-        type Document = Textile;
+    impl Editor<Textile> for Threads {
         type Change = Vec<RowEdit>;
         fn edit(
             _: &Textile,
@@ -143,7 +144,7 @@ fn worksheet_offers_keep_their_own_provider_across_unrelated_game_changes() {
             Ok(())
         }
     }
-    impl WorksheetEditor for Threads {
+    impl WorksheetEditor<Textile> for Threads {
         fn worksheet(doc: &Textile, _: Selected<'_, Self>) -> Result<Worksheet, String> {
             Ok(Worksheet {
                 groups: vec![SheetGroup {
@@ -166,7 +167,10 @@ fn worksheet_offers_keep_their_own_provider_across_unrelated_game_changes() {
 
     let mut app = App::new();
     app.provide::<Game>(Game::writable::<Textile>("Loom", "Weave fabric"));
-    app.provide::<Service>(Service::worksheet::<Threads>("Threads", "Remove a colour"));
+    app.provide::<Service>(Service::worksheet::<Textile, Threads>(
+        "Threads",
+        "Remove a colour",
+    ));
     let shared = Arc::new(());
     for id in ["local", "alias"] {
         app.provide::<Provider>(Provider::new::<Threads>(

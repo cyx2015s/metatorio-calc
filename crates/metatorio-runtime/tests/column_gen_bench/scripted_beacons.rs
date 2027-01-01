@@ -192,7 +192,7 @@ fn stored_plans(plans: Vec<AutoBeaconPlan>) -> Runtime {
 
 #[test]
 fn script_only_module_inside_a_buildable_tower_cannot_poison_the_full_model() {
-    use metatorio_runtime::SolveStatus;
+    use metatorio_factorio_engine::SolveStatus;
     column_generation_session(|| {
         for valid_alternative in [false, true] {
             let mut plans = vec![tower_plan("bonus")];
@@ -305,8 +305,8 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
 #[test]
 fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
     use metatorio_core::Accessible;
+    use metatorio_factorio_engine::{SolveStatus, analysis::AnalysisResult};
     use metatorio_factorio_project::Milestone;
-    use metatorio_runtime::{SolveStatus, analysis::AnalysisResult};
 
     column_generation_session(|| {
         let (p, f, u) = (ProjectId(1), FactoryId(2), FactoryId(3));

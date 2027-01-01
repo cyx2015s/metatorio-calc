@@ -4,7 +4,7 @@
 //! even an item absent from all rows could improve the objective.
 
 #[cfg(test)]
-use crate::universe::shipment;
+use crate::fixtures::shipment;
 #[cfg(test)]
 use metatorio_core::DualVar;
 #[cfg(test)]
@@ -175,27 +175,16 @@ pub(super) fn routes(
     links: Vec<OrbitalLink>,
     costs: metatorio_factorio_model::OrbitalTransportCosts,
 ) -> RouteIndex {
-    use metatorio_factorio_candidates::{FactoryInputs, MeasuredGrades};
-    let mut settings = metatorio_factorio_project::ResolvedSettings::default();
-    settings.planning.orbital_links = Some(links);
-    settings.settings.all_accessible = true;
-    settings.settings.orbital_transport_costs = costs;
-    let frame = metatorio_factorio_model::FactoryFrame::default();
-    let mut game = metatorio_core::GameState::catalog(store);
-    game.max_quality = game.qualities.len().saturating_sub(1);
-    let access =
-        metatorio_core::build_graph(store).compute(&settings.accessibility_options(store).unwrap());
-    let games = crate::factorio::bundled();
-    let inputs = FactoryInputs::bind(
-        metatorio_factorio_model::ProjectId(1),
-        &games,
-        store,
-        settings.factory_rules(),
-        &frame,
-        &access,
-        game,
-    );
-    inputs.search(MeasuredGrades::default()).unwrap().routes
+    let settings = metatorio_factorio_model::PlanningPreferences {
+        orbital_links: Some(links),
+        ..Default::default()
+    };
+    crate::fixtures::with_inputs(store, &Default::default(), &settings, costs, |inputs| {
+        inputs
+            .search(metatorio_factorio_candidates::MeasuredGrades::default())
+            .unwrap()
+            .routes
+    })
 }
 
 #[cfg(test)]
@@ -206,7 +195,7 @@ fn physical(
     lifts: &metatorio_factorio_candidates::lifts::Lifts,
 ) -> (metatorio_solver::Sparse<Resource>, f64) {
     let game = metatorio_core::GameState::default();
-    crate::universe::column(
+    crate::compile::column(
         &lifts.context(store, &game),
         mechanic.location(),
         mechanic.components(),

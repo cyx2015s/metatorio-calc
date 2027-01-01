@@ -221,8 +221,7 @@ impl Capability for PlanFeed {
     const ID: &'static str = "author-feed";
     type Provider = Compilers;
 }
-impl Operation for PlanFeed {
-    type Document = Document;
+impl Operation<Document> for PlanFeed {
     type Input = Request;
 
     fn invoke<'a>(
@@ -282,7 +281,7 @@ pub fn install(app: &mut App) -> Result<(), String> {
 
 fn register(app: &mut App, lua: Compilers, rust: Compilers) {
     app.provide::<Service>(
-        Service::command::<PlanFeed>(
+        Service::command::<Document, PlanFeed>(
             "共享进料设置",
             "按传送带、并行数量和预留份额编译一个物品的总进料限制",
         )

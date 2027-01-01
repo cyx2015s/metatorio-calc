@@ -1,12 +1,10 @@
 //! Both editors, the desktop and MCP commit the same scoped calculation.
 //! The write is single-shot. Numerical reads can follow newer World versions.
 use super::*;
+use metatorio_factorio_engine::AutoPlanReport;
 use metatorio_factorio_model::Diagnostic;
 use metatorio_factorio_project::message::CleanupAction;
-use metatorio_runtime::{
-    EditGuard,
-    solve::{AutoPlanReport, FactoryTask},
-};
+use metatorio_runtime::{EditGuard, solve::FactoryTask};
 
 impl SolveOrigin {
     // Background jobs can first be polled after another workspace took over.
@@ -320,7 +318,7 @@ impl FactorioEditor {
     ) -> Result<(metatorio_factorio_project::DispatchResult, EditGuard), String> {
         let (receipt, guard) = {
             let mut runtime = self.runtime.lock()?;
-            metatorio_runtime::solve::planning::check_available(runtime.games())?;
+            metatorio_factorio_engine::planning::check_available(runtime.games())?;
             let receipt = draft.publish(&mut runtime).map_err(|e| e.to_string())?;
             let guard = runtime
                 .edit_guard(receipt.created.projects[0])

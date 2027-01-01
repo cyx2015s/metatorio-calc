@@ -8,7 +8,7 @@ use super::metrics::{BudgetRows, Columns};
 use super::{AnalysisReport, AnalysisResult, BudgetUsage, RuntimeError};
 use super::{Candidate, metrics::Evaluator};
 use crate::ExpandedVarId;
-use crate::solve::combustion::{MW, Routing};
+use crate::combustion::{MW, Routing};
 use metatorio_core::dual_var::role as port;
 use metatorio_core::expand::launch::batch_capacity;
 use metatorio_core::resource::{FlowView, Resource};
@@ -346,7 +346,7 @@ fn price_recipe<'k>(
     let mut metered = None;
     let mut unpriced = None;
     if !fuels.is_empty()
-        && let Some((d, raw)) = crate::solve::combustion::burner_inlet(rates.clone())
+        && let Some((d, raw)) = crate::combustion::burner_inlet(rates.clone())
         && let (Some(neutral), false) = lookup(d)
         && (current.is_some() || fuels.iter().any(|f| f.multiplier != 1. && f.accepts(d)))
     {
@@ -401,9 +401,8 @@ fn price_recipe<'k>(
     // column. Use the same order for an unsubmitted candidate and for readout
     // from the admitted activity so paging cannot reorder public terms.
     let multiplier = chosen.map_or(1., |(_, fuel, _)| fuel.multiplier);
-    let adjusted = |k: &Resource| {
-        metered.is_some_and(|d| crate::solve::combustion::burner_pollutant(d, k).is_some())
-    };
+    let adjusted =
+        |k: &Resource| metered.is_some_and(|d| crate::combustion::burner_pollutant(d, k).is_some());
     let emissions = metered
         .into_iter()
         .flat_map(|_| rates.clone())
@@ -438,7 +437,7 @@ fn emission_cost<'k>(
     budgets: &[(f64, Evaluator<'_>)],
 ) -> Result<f64, RuntimeError> {
     let emissions = rates
-        .filter(|(k, _)| crate::solve::combustion::burner_pollutant(inlet, k).is_some())
+        .filter(|(k, _)| crate::combustion::burner_pollutant(inlet, k).is_some())
         .map(|(k, v)| (k, v * m));
     let mut value = CompensatedSum::default();
     for (k, v) in emissions.clone() {
@@ -722,7 +721,7 @@ impl<'a> QuoteValues<'a> {
                 let price = self.lookup.get(&flow.resource()).copied();
                 let missing = self.current.is_none()
                     && price.is_none()
-                    && !crate::solve::unconstrained_flow(flow.flow());
+                    && !crate::unconstrained_flow(flow.flow());
                 (price, missing)
             },
             self.fuels,

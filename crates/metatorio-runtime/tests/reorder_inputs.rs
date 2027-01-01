@@ -1,5 +1,6 @@
 //! A visual move must not change a physical demand. Exercise dispatch,
 //! cache versions and fresh LP solves as independent observations.
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     ExternalInputId, FactoryId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
 };

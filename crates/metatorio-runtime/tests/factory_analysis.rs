@@ -1,6 +1,11 @@
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
 mod planner;
+use metatorio_core::Resource;
+use metatorio_factorio_engine::SolveStatus;
+use metatorio_factorio_engine::analysis::{
+    AnalysisQuery, AnalysisResult, PlanInspection, PriceReport, RecipeStatus,
+};
 use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use metatorio_factorio_model::{
     Diagnostic, ExternalInputId, FactoryId, MechanicId, RuntimeError, TargetExpressionId, TargetId,

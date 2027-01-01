@@ -6,6 +6,7 @@ mod order;
 #[path = "support/planner.rs"]
 mod planner;
 use metatorio_core::mechanic::MechanicKind;
+use metatorio_factorio_engine::{PlanMethod, SolveStatus};
 use metatorio_factorio_model::{
     Diagnostic, ExternalInputId, FactoryId, MechanicId, RuntimeError, TargetId,
 };
@@ -21,10 +22,10 @@ use ecs_app::App;
 use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_candidates::equipment::*;
+use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
+use metatorio_factorio_engine::column_gen::{Algorithm, Decision, Pricing, Round, Scan};
 use metatorio_factorio_model::budget::{Budget, Indicator};
 use metatorio_games::{Games, Preference, Provider};
-use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
-use metatorio_runtime::column_gen::{Algorithm, Decision, Pricing, Round, Scan};
 use metatorio_runtime::solve::factory_candidates;
 use metatorio_runtime::*;
 use metatorio_solver::matrix::Phase;
@@ -107,7 +108,7 @@ fn custom_with(candidates: Arc<dyn Generator>, pricer: Arc<dyn Algorithm>) -> Ga
     // Keep the loaded process catalog while replacing just candidate
     // generation and pricing. Changing the catalog requires a fresh import.
     metatorio_factorio_catalog::processes::install_providers(&mut app);
-    solve::planning::install_providers(&mut app);
+    metatorio_factorio_engine::planning::install_providers(&mut app);
     app.try_finish(Games::assemble).unwrap()
 }
 
@@ -211,7 +212,7 @@ fn check_single_column_pages(scope: FactoryId, cap: bool) {
     let mut rt = fixture_slots(custom(pricer.clone()), cap, false, 128);
     PlanMode::Physical.install(&mut rt);
     let (_, reference) = rt.factory_snapshot(P, scope).unwrap().plan(|_| {}).unwrap();
-    assert_eq!(reference.plan.method, solve::PlanMethod::Enumerated);
+    assert_eq!(reference.plan.method, PlanMethod::Enumerated);
     assert_eq!(reference.plan.objective, 4.);
     assert_eq!(pricer.cost.load(Ordering::SeqCst), 0);
     assert_eq!(pricer.feasibility.load(Ordering::SeqCst), 0);
@@ -225,7 +226,7 @@ fn check_single_column_pages(scope: FactoryId, cap: bool) {
     let plan = report.plan.as_ref().unwrap();
     assert_eq!(plan.objective, reference.plan.objective);
     assert_eq!(replayed, reference.plan.objective);
-    let solve::PlanMethod::ColumnGeneration {
+    let PlanMethod::ColumnGeneration {
         pricing,
         added_columns,
         phase1_rounds,
@@ -399,7 +400,7 @@ fn purchasing_an_entire_order_needs_no_equipment_pricing_in_either_scope() {
         let receipt = rt.auto_plan(P, scope).unwrap().into_result().report;
         let plan = receipt.plan.unwrap();
         assert!(
-            matches!(&plan.method, solve::PlanMethod::ColumnGeneration { pricing, .. } if pricing == "other"),
+            matches!(&plan.method, PlanMethod::ColumnGeneration { pricing, .. } if pricing == "other"),
             "{plan:?}"
         );
         assert_eq!(plan.objective, 6.);

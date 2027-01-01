@@ -9,8 +9,9 @@ use metatorio_factorio_model::FlowTarget;
 use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_project::FactoryDocument;
 
+use metatorio_factorio_engine::SolveResult;
 use metatorio_factorio_project::{CleanupAction, RuntimeCommand};
-use metatorio_runtime::{CommandEffect, SolveResult};
+use metatorio_runtime::CommandEffect;
 
 const F: FactoryId = FactoryId(2);
 const U: FactoryId = FactoryId(3);

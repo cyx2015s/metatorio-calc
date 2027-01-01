@@ -11,6 +11,7 @@ use metatorio_core::{
     DualVar, Fuel, ItemFuelMechanic, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location,
     RecipeMechanic, Resource, dual_var::role as port,
 };
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_insights::startup;
 use metatorio_factorio_model::{
     ExternalInputId, FlowTarget, MechanicId, TargetId,
@@ -18,7 +19,7 @@ use metatorio_factorio_model::{
 };
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer, Settlement, SolvedActivity};
 use metatorio_factorio_project::ProjectDocument;
-use metatorio_runtime::{Runtime, SolveStatus};
+use metatorio_runtime::Runtime;
 use rocket::*;
 use serde_json::{Value, json};
 

@@ -12,6 +12,7 @@ use metatorio_data::{
 };
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId, RuntimeError};
 use metatorio_factorio_project::{
     AppMessage, HistoryAction, MechanicListAction, RecipeProductivity, RuntimeState, ScopeAction,
@@ -22,8 +23,8 @@ use metatorio_solver::LpSolver;
 use serde_json::json;
 #[cfg(feature = "highs")]
 use {
+    metatorio_factorio_engine::analysis::AnalysisQuery,
     metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
-    metatorio_runtime::analysis::AnalysisQuery,
 };
 
 const P: ProjectId = ProjectId(1);

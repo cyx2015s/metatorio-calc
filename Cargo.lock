@@ -3629,6 +3629,7 @@ dependencies = [
  "metatorio-activity-io",
  "metatorio-data",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-engine",
  "metatorio-forms",
  "metatorio-games",
  "metatorio-json",
@@ -3703,6 +3704,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-factorio-engine"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-factorio-candidates",
+ "metatorio-factorio-catalog",
+ "metatorio-factorio-model",
+ "metatorio-factorio-output",
+ "metatorio-games",
+ "metatorio-json",
+ "metatorio-production",
+ "metatorio-solver",
+ "metatorio-tasks",
+ "rayon",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "specta",
+]
+
+[[package]]
 name = "metatorio-factorio-host"
 version = "0.1.0"
 dependencies = [
@@ -3717,6 +3741,7 @@ dependencies = [
  "metatorio-factorio",
  "metatorio-factorio-browser",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-engine",
  "metatorio-factorio-insights",
  "metatorio-factorio-model",
  "metatorio-factorio-project",
@@ -3747,6 +3772,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-data",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-engine",
  "metatorio-factorio-model",
  "metatorio-factorio-output",
  "metatorio-factorio-project",
@@ -3768,6 +3794,7 @@ dependencies = [
  "ecs-app",
  "metatorio-data",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-engine",
  "metatorio-factorio-model",
  "metatorio-factorio-project",
  "metatorio-games",
@@ -3792,6 +3819,7 @@ dependencies = [
  "metatorio-data",
  "metatorio-extensions",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-engine",
  "metatorio-factorio-host",
  "metatorio-factorio-model",
  "metatorio-factorio-network",
@@ -3844,6 +3872,7 @@ dependencies = [
  "metatorio-data",
  "metatorio-extensions",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-engine",
  "metatorio-factorio-host",
  "metatorio-factorio-model",
  "metatorio-factorio-project",
@@ -3868,6 +3897,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-data",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-engine",
  "metatorio-factorio-model",
  "metatorio-factorio-output",
  "metatorio-factorio-project",
@@ -3935,6 +3965,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-extensions",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-engine",
  "metatorio-factorio-host",
  "metatorio-factorio-model",
  "metatorio-factorio-project",
@@ -4189,6 +4220,7 @@ dependencies = [
  "metatorio-data",
  "metatorio-factorio-candidates",
  "metatorio-factorio-catalog",
+ "metatorio-factorio-engine",
  "metatorio-factorio-model",
  "metatorio-factorio-output",
  "metatorio-factorio-project",
@@ -4197,7 +4229,6 @@ dependencies = [
  "metatorio-production",
  "metatorio-solver",
  "metatorio-tasks",
- "rayon",
  "schemars 1.2.3",
  "serde",
  "serde_json",

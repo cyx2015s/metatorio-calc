@@ -12,6 +12,7 @@ use metatorio_factorio_candidates::{EnumerateOptions, enumerate_with_coverage};
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
 use metatorio_factorio_catalog::processes::{self, Mechanism};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{Diagnostic, FactoryId, ProjectId};
 use metatorio_factorio_project::{AppMessage, MechanicListAction, ScopeAction};
 use metatorio_games::{Games, Provider};

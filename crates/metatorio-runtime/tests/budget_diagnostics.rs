@@ -6,6 +6,7 @@ use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::budget::{Budget, Indicator};
 use metatorio_factorio_model::{
     Diagnostic, ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry,

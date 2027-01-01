@@ -1,11 +1,9 @@
 //! Observer interfaces for the mounted editor. Borrow live results. Only IPC
 //! encodes the captured workspace identity or projects the numerical point.
 use crate::app::ContextList;
+use metatorio_factorio_engine::AutoPlanProgress;
 use metatorio_factorio_model::{Diagnostic, FactoryId, ProjectId};
-use metatorio_runtime::{
-    ScopedSolution,
-    solve::{AutoPlanProgress, WorkspaceId},
-};
+use metatorio_runtime::{ScopedSolution, solve::WorkspaceId};
 use metatorio_workspace::Signal;
 use serde::{Serialize, Serializer};
 

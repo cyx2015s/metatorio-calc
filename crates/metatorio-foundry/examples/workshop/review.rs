@@ -18,8 +18,7 @@ impl Capability for Review {
     type Provider = dyn Fn(&Report<'_>) -> Result<Option<Findings>, String> + Send + Sync;
 }
 
-impl Operation for Review {
-    type Document = Document;
+impl Operation<Document> for Review {
     type Input = Solve;
 
     fn invoke<'a>(
@@ -59,7 +58,7 @@ fn inspect(script: &Script, answer: &Report<'_>) -> Result<Option<Findings>, Str
 // The process owner chooses trusted files. Requests can name only an
 // installed provider, including when the document came from standard input.
 pub fn install(mut app: App, paths: impl IntoIterator<Item = PathBuf>) -> Result<App, String> {
-    app.provide::<Service>(Service::command::<Review>(
+    app.provide::<Service>(Service::command::<Document, Review>(
         "审阅",
         "对本次估算执行只读检查，结果不参与优化",
     ));

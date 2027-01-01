@@ -22,13 +22,14 @@ use metatorio_data::{
     profile,
     store::{PrototypeGroup, PrototypeStore},
 };
+use metatorio_factorio_engine::{SolveResult, SolveStatus};
 use metatorio_factorio_model::{
     Diagnostic, ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry,
     ProjectId, TargetId,
     budget::{Budget, Indicator},
 };
 use metatorio_factorio_project::{AppDocument, FactoryDocument, Milestone, ProjectDocument};
-use metatorio_runtime::{Runtime, SolveResult, SolveStatus};
+use metatorio_runtime::Runtime;
 use metatorio_solver::LpSolver;
 use serde_json::json;
 
@@ -265,8 +266,8 @@ fn py_vonix_dermal_uses_actual_biomass_emissions_on_nauvis() {
 }
 
 use metatorio_core::{ItemFuelMechanic, Location};
+use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
 use metatorio_factorio_model::budget::{LinearIndicator, LinearTerm, Measure};
-use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
 
 fn anonymous(id: u64, limit: f64, wood: bool) -> FactoryDocument {
     let mut f = line(id, limit, wood, true);

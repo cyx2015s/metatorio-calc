@@ -4,6 +4,7 @@
 //! is included in the timings. Use --release --no-default-features --features highs.
 use metatorio_core::{DualVar, LocalActivity, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
     TargetId,

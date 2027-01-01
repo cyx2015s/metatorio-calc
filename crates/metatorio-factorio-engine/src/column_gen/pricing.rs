@@ -400,7 +400,7 @@ pub(super) fn enumerate_cached<'s>(
     let mut fuels = HashSet::new();
     if site.price_emissions {
         for row in seeds.iter().chain(local.retained()) {
-            if let Some((id, _)) = crate::solve::combustion::metered_supply(store, row) {
+            if let Some((id, _)) = crate::combustion::metered_supply(store, row) {
                 fuels.insert(id.to_owned());
             }
         }
@@ -1040,7 +1040,7 @@ fn physical_column(
     costs: &metatorio_factorio_model::OrbitalTransportCosts,
 ) -> Option<(metatorio_core::Flow, f64)> {
     let var = metatorio_core::expand::expand_one((), mechanic.components(), ctx)?;
-    let cost = crate::solve::local_cost(&var, costs);
+    let cost = crate::local_cost(&var, costs);
     Some((var.flow, cost))
 }
 
@@ -1058,7 +1058,7 @@ fn price_expanded(
         // A probe replays the physical declaration independently from the
         // packed numeric block, including installation, returns and charges.
         let Ok(Some((flow, cost))) =
-            crate::universe::column(ctx, prices.site, choice.components(), costs, None)
+            crate::compile::column(ctx, prices.site, choice.components(), costs, None)
         else {
             consider(idx, f64::NAN, 1., 0.);
             return;

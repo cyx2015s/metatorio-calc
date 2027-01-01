@@ -88,8 +88,7 @@ pub struct Layout<'a> {
     pub notes: Vec<String>,
 }
 
-impl Operation for Blueprint {
-    type Document = Document;
+impl Operation<Document> for Blueprint {
     type Input = Input;
 
     fn invoke<'a>(
@@ -214,7 +213,7 @@ fn build<'a>(
 /// Register only the command. A host may then install a different
 /// implementation with Provider::new::<Blueprint>(...).
 pub fn install_service(app: &mut App) {
-    app.provide::<Service>(Service::command::<Blueprint>(
+    app.provide::<Service>(Service::command::<Document,Blueprint>(
         "混料车间蓝图",
         "按求解负荷排布整机，核对占地、物料、燃料、初装工具与网络应力。输出可展开的二维网格和端口。",
     ));

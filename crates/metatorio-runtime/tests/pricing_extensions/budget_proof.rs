@@ -1,8 +1,9 @@
 //! A cost ceiling can be checked against the complete minimum, including
 //! the price of a soft limit. Rejecting a seed before pricing is unsound.
 use super::*;
-use metatorio_runtime::column_gen::solve_autoplan_column_gen;
-use metatorio_runtime::solve::PlanMethod;
+use metatorio_factorio_engine::PlanMethod;
+use metatorio_factorio_engine::SolveStatus;
+use metatorio_factorio_engine::column_gen::solve_autoplan_column_gen;
 use metatorio_solver::FailureReason;
 
 pub(super) fn install(rt: &mut Runtime, budgets: Vec<Budget>) {
@@ -42,12 +43,18 @@ fn a_tight_cost_ceiling_includes_later_soft_limits_and_survives_publication() {
     let mut rt = fixture(custom(Arc::new(First::default())), false, false);
     install(&mut rt, vec![upper(Indicator::Cost, 6.), soft_cap()]);
     for (cost, stats) in [
-        solve_autoplan_column_gen(&rt.factory_snapshot(P, F).unwrap(), |_, _| {})
-            .map(|(_, cost, stats)| (cost, stats))
-            .unwrap(),
-        solve_autoplan_column_gen(&rt.factory_snapshot(P, U).unwrap(), |_, _| {})
-            .map(|(_, cost, stats)| (cost, stats))
-            .unwrap(),
+        solve_autoplan_column_gen(
+            &rt.factory_snapshot(P, F).unwrap().factory_inputs(),
+            |_, _| {},
+        )
+        .map(|(_, cost, stats)| (cost, stats))
+        .unwrap(),
+        solve_autoplan_column_gen(
+            &rt.factory_snapshot(P, U).unwrap().factory_inputs(),
+            |_, _| {},
+        )
+        .map(|(_, cost, stats)| (cost, stats))
+        .unwrap(),
     ] {
         assert!(stats.added_columns > 0);
         assert_eq!(cost, 6.);
@@ -121,9 +128,17 @@ fn infeasible_without_reenumerating(budgets: Vec<Budget>) {
         // Count one direct CG search as the baseline. This deliberately
         // makes no assumption about the number of sites or closure passes.
         if universe {
-            solve_autoplan_column_gen(&rt.factory_snapshot(P, U).unwrap(), |_, _| {}).unwrap_err();
+            solve_autoplan_column_gen(
+                &rt.factory_snapshot(P, U).unwrap().factory_inputs(),
+                |_, _| {},
+            )
+            .unwrap_err();
         } else {
-            solve_autoplan_column_gen(&rt.factory_snapshot(P, F).unwrap(), |_, _| {}).unwrap_err();
+            solve_autoplan_column_gen(
+                &rt.factory_snapshot(P, F).unwrap().factory_inputs(),
+                |_, _| {},
+            )
+            .unwrap_err();
         }
         let direct = generator.0.swap(0, Ordering::SeqCst);
         let improvements =

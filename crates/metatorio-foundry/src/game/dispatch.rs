@@ -29,8 +29,7 @@ struct Sheet<'a> {
     export: NativeExport,
 }
 
-impl Operation for Dispatch {
-    type Document = Document;
+impl Operation<Document> for Dispatch {
     type Input = OnDemand;
 
     fn invoke<'a>(
@@ -60,7 +59,7 @@ impl Operation for Dispatch {
 /// before planning. An unavailable attachment retains its diagnostic.
 pub fn install(app: &mut App) {
     app.provide::<Service>(
-        Service::command::<Dispatch>(
+        Service::command::<Document, Dispatch>(
             "混料调度单",
             "按需规划一次，列出等效负荷并附上同一方案的导出结果",
         )

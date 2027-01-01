@@ -1,6 +1,7 @@
 use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::{FusionGeneratorMechanic, GeneratorMechanic};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_model::TargetExpression;
 use metatorio_factorio_model::TargetTerm;
@@ -135,7 +136,7 @@ fn signed_fluid_balances_can_feed_turbines_without_a_purchase_row() {
 
 #[test]
 fn explicit_pricing_sees_the_same_signed_expression_in_both_scopes() {
-    use metatorio_runtime::column_gen::solve_autoplan_column_gen;
+    use metatorio_factorio_engine::column_gen::solve_autoplan_column_gen;
 
     let key = fluid("steam", 120);
     let mut p = signed_project(key.clone(), 1., (DualVar::electricity(), 105.));
@@ -156,7 +157,8 @@ fn explicit_pricing_sees_the_same_signed_expression_in_both_scopes() {
     let universe = rt.factory_snapshot(P, U).unwrap();
     assert!(factory.frame().external_inputs.is_empty());
     assert!(universe.frame().external_inputs.is_empty());
-    let (selected, cost, _) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
+    let (selected, cost, _) =
+        solve_autoplan_column_gen(&factory.factory_inputs(), |_, _| {}).unwrap();
     close(cost, 1.);
     assert!(
         selected
@@ -164,7 +166,8 @@ fn explicit_pricing_sees_the_same_signed_expression_in_both_scopes() {
             .map(|m| &m.activity)
             .any(|m| m == &unit(false, 120))
     );
-    let (selected, cost, _) = solve_autoplan_column_gen(&universe, |_, _| {}).unwrap();
+    let (selected, cost, _) =
+        solve_autoplan_column_gen(&universe.factory_inputs(), |_, _| {}).unwrap();
     close(cost, 1.);
     assert!(selected.contains(&PlanColumn::placed(
         unit(false, 120),

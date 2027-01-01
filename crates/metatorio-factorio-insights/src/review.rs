@@ -61,8 +61,11 @@ impl DisplayAnnotation for ReviewNote {
 /// Install alongside `factorio::install_game`. No solving or planning service is required.
 pub fn install(app: &mut App) {
     app.provide::<Service>(
-        Service::editor::<Review>("设备复核", "标记一行设备或运输，附加备注及同项目的关联行")
-            .prepare(InspectionRegistry::declare::<IncludeDisabled>),
+        Service::editor::<Project, Review>(
+            "设备复核",
+            "标记一行设备或运输，附加备注及同项目的关联行",
+        )
+        .prepare(InspectionRegistry::declare::<IncludeDisabled>),
     );
     app.provide::<Provider>(
         Provider::new::<Review>(
@@ -143,8 +146,7 @@ fn current(
     Ok(mark)
 }
 
-impl Editor for Review {
-    type Document = Project;
+impl Editor<Project> for Review {
     type Change = BTreeMap<String, String>;
 
     fn schema(document: &Project, selected: Selected<'_, Self>) -> Result<Value, String> {

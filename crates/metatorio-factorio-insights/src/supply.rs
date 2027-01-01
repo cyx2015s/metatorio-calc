@@ -1,7 +1,8 @@
 use ecs_app::{App, order::Node};
 use metatorio_core::{AIndexMap, DualVar, dimensions::Dimensions};
+use metatorio_factorio_engine::analysis::InspectionFact;
 use metatorio_factorio_model::budget::{LinearIndicator, Measure};
-use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
+use metatorio_runtime::analysis::inspection::{Findings, Inspector, PointViewV1};
 use metatorio_solver::CompensatedSum;
 use std::fmt::Write;
 

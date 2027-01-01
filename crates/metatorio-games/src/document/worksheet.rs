@@ -11,11 +11,11 @@ use std::sync::{Mutex, Weak};
 pub(super) struct Displayed(Mutex<Option<(BindingIdentity, Weak<Worksheet>)>>);
 
 impl Native {
-    fn controls<C: WorksheetEditor>(
+    fn controls<D: Editable, C: WorksheetEditor<D>>(
         &self,
         selected: Binding<'_>,
     ) -> Result<Arc<Worksheet>, String> {
-        let document = self.for_command::<C::Document>(selected)?;
+        let document = self.for_command::<D>(selected)?;
         let cached = || self.displayed.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((binding, weak)) = &*cached()
             && binding.matches(selected)
@@ -38,25 +38,25 @@ pub(super) struct SheetHandler {
 
 impl Service {
     /// Use the same native draft, proposal and undo path as a form editor.
-    pub fn worksheet<C: WorksheetEditor>(
+    pub fn worksheet<D: Editable, C: WorksheetEditor<D>>(
         label: impl Into<String>,
         description: impl Into<String>,
     ) -> Self {
-        let mut service = Self::editor::<C>(label, description);
+        let mut service = Self::editor::<D, C>(label, description);
         let handler = service.operation.as_mut().expect("registered editor");
         handler.schema = schema::<SheetRequest>;
         handler.worksheet = Some(SheetHandler {
-            read: Native::controls::<C>,
+            read: Native::controls::<D, C>,
             solve: |native, selected, input, view| {
-                let document = native.for_command::<C::Document>(selected)?;
+                let document = native.for_command::<D>(selected)?;
                 let answer = C::solve(document, selected.typed::<C>(), arguments(input)?)?;
                 Ok(answer.encode(view)?)
             },
         });
         handler.write = Some(editing::Write::Edit(|native, selected, input| {
             let changes: Vec<_> = arguments(input)?;
-            native.controls::<C>(selected)?.check_edits(&changes)?;
-            let doc = native.for_command::<C::Document>(selected)?;
+            native.controls::<D, C>(selected)?.check_edits(&changes)?;
+            let doc = native.for_command::<D>(selected)?;
             let next = doc.propose(|draft| C::edit(doc, draft, selected.typed::<C>(), changes))?;
             Ok(next.map(Native::new))
         }));

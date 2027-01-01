@@ -100,8 +100,7 @@ impl Capability for DeliveryAnalysis {
     type Provider = dyn Fn(Routing<'_>) -> Result<Vec<Vec<usize>>, String> + Send + Sync;
 }
 
-impl Operation for DeliveryAnalysis {
-    type Document = Document;
+impl Operation<Document> for DeliveryAnalysis {
     type Input = Request;
     fn invoke<'a>(
         doc: &'a Document,
@@ -333,7 +332,7 @@ fn shared(cuts: &[Cut]) -> Vec<Vec<usize>> {
 }
 
 pub fn contract(app: &mut App) {
-    app.provide::<Service>(Service::command::<DeliveryAnalysis>(
+    app.provide::<Service>(Service::command::<Document, DeliveryAnalysis>(
         "输送需求",
         "按物理端口检查输入、产出与回流通量",
     ));

@@ -6,9 +6,10 @@ use std::time::Instant;
 
 use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::{SolveResult, SolveStatus};
 use metatorio_factorio_model::ProjectId;
 use metatorio_factorio_project::AppDocument;
-use metatorio_runtime::{Runtime, SolveResult, SolveStatus};
+use metatorio_runtime::Runtime;
 use metatorio_solver::LpSolver;
 use serde_json::json;
 
@@ -232,11 +233,11 @@ fn timed(store: &PrototypeStore, mode: PlanMode) -> (f64, usize) {
     if physical {
         assert_eq!(
             report.plan.method,
-            metatorio_runtime::solve::PlanMethod::Enumerated
+            metatorio_factorio_engine::PlanMethod::Enumerated
         );
         assert_eq!(columns, first_cols);
     } else {
-        let metatorio_runtime::solve::PlanMethod::ColumnGeneration { added_columns, .. } =
+        let metatorio_factorio_engine::PlanMethod::ColumnGeneration { added_columns, .. } =
             report.plan.method
         else {
             panic!("not CG: {report:?}")
@@ -304,7 +305,7 @@ fn compare_plans() {
             assert!(
                 matches!(
                     plan.report.plan.as_ref().unwrap().method,
-                    metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                    metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
                 ),
                 "default took full fallback: {:?}",
                 plan.report
@@ -320,7 +321,7 @@ fn compare_plans() {
     assert!(
         matches!(
             plan.report.plan.as_ref().unwrap().method,
-            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+            metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
         ),
         "{:?}",
         plan.report
@@ -350,7 +351,7 @@ fn compare_plans() {
     assert!(
         matches!(
             record.method,
-            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+            metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
         ),
         "{record:?} {:?}",
         plan.report.planning_notices

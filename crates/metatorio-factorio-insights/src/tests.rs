@@ -1,11 +1,15 @@
 use super::*;
 use ecs_app::{App, order::Node};
+use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, SolarMechanic};
+use metatorio_factorio_engine::analysis::{
+    AnalysisReport, AnalysisResult, FrontierReport, InspectionFact, PlanInspection, PlanPoint,
+    SupplyUsage,
+};
 use metatorio_factorio_model::budget::{LinearIndicator, LinearTerm, Measure};
 use metatorio_factorio_model::plan::{PlanColumn, PlanUsage};
 use metatorio_factorio_model::{FactoryId, MechanicId};
 use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
-use metatorio_runtime::analysis::*;
 
 const SCOPE: FactoryId = FactoryId(2);
 

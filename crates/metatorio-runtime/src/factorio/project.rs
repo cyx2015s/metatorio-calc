@@ -133,7 +133,7 @@ impl ScopeDraft<'_> {
     /// the source document belongs to a different workspace.
     pub(super) fn plan(
         &mut self,
-        planner: &dyn crate::solve::planning::Planner,
+        planner: &dyn metatorio_factorio_engine::planning::Planner,
     ) -> Result<super::plan::Plan, RuntimeError> {
         self.step(|draft| {
             let source = draft.runtime.factory_snapshot(draft.project, draft.scope)?;
@@ -380,8 +380,8 @@ impl Writable for Project {
     }
 }
 
-fn solve_view(result: &crate::SolveResult) -> metatorio_games::ReportView {
-    use crate::SolveStatus;
+fn solve_view(result: &metatorio_factorio_engine::SolveResult) -> metatorio_games::ReportView {
+    use metatorio_factorio_engine::SolveStatus;
     let report = &result.report;
     let mut view = metatorio_games::ReportView::default();
     view.fact("求解器", report.solver.label());

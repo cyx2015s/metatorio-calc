@@ -327,11 +327,12 @@ fn real_aquilo_consumes_heating_but_its_orbit_and_nauvis_do_not() {
 
 #[test]
 fn runtime_solver_balances_heating_against_net_reactor_output() {
+    use metatorio_factorio_engine::SolveStatus;
     use metatorio_factorio_model::{FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId};
     use metatorio_factorio_project::{
         AppDocument, FactoryDocument, FactorySettings, ProjectDocument, ProjectSettings,
     };
-    use metatorio_runtime::{Runtime, SolveStatus};
+    use metatorio_runtime::Runtime;
     for (planet, surface, required_heat, reactor_heat) in [
         ("cold", None, 170_000., 9_300_000.),
         ("warm", None, 50_000., 10_000_000.),

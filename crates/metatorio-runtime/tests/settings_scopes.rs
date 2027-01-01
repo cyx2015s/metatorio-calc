@@ -2,6 +2,7 @@
 //! solutions, prepared plans, edit lifetimes and visibility use one fixture.
 use metatorio_core::{Accessible, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId};
 use metatorio_factorio_project::settings::{SettingField, fields};
 use metatorio_factorio_project::{

@@ -63,7 +63,7 @@ impl Slot for Offer {
 /// original answer. It cannot change the report or publish an edit itself.
 /// No callback runs for a raw solve, a disabled editor or an explicit-only
 /// provider. The user still has to apply the change to the original ticket.
-pub fn plan_editor<C: Editor<Document = Document>>(
+pub fn plan_editor<C: Editor<Document>>(
     label: impl Into<String>,
     description: impl Into<String>,
     suggest: impl Fn(
@@ -86,7 +86,7 @@ where
         }
         Ok(())
     }));
-    Service::editor::<C>(label, description)
+    Service::editor::<Document, C>(label, description)
         .prepare(move |slots| slots.provide::<Offer>(offer.clone()))
 }
 

@@ -7,6 +7,7 @@ use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction};
 use metatorio_factorio_catalog::preset::{NewMechanic, TemperatureEdit};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     AutoBeaconPlan, ExternalInputId, MechanicId, PlanningPreferences, ProductionEntry, TargetId,
 };

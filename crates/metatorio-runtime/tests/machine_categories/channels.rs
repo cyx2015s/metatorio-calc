@@ -2,6 +2,7 @@
 use super::*;
 use metatorio_core::{BeaconConfig, ModuleConfig};
 use metatorio_data::profile;
+use metatorio_factorio_engine::SolveStatus;
 
 use metatorio_factorio_model::beacon_strategy::resolve_auto_beacon_plan;
 
@@ -200,8 +201,8 @@ fn physical_counts_ignore_shares_zero_rows_and_non_receivers() {
 
 #[test]
 fn dormant_channels_stay_editable_but_do_not_supply_speed_or_occupy_space() {
-    use analysis::{AnalysisQuery, AnalysisResult};
     use metatorio_core::modules::ModuleReception;
+    use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
     use metatorio_factorio_model::budget::Indicator;
 
     let loadout = ModuleConfig {

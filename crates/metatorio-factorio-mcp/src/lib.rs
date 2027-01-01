@@ -95,7 +95,7 @@ impl FactoryTools {
         // A workspace planning job always uses the configured default.
         require(
             Self::auto_plan_tool_attr,
-            metatorio_runtime::solve::planning::check_available,
+            metatorio_factorio_engine::planning::check_available,
         );
         routes
     }

@@ -2,8 +2,8 @@
 //! Try the rated, low-handling point before the ordinary exhaustive scan.
 use super::plating::{ID, REVISION, Setting};
 use metatorio_core::ProcessKey;
+use metatorio_factorio_engine::column_gen::{Algorithm, Decision, Fast, Pricing, Round};
 use metatorio_games::Provider;
-use metatorio_runtime::column_gen::{Algorithm, Decision, Fast, Pricing, Round};
 use std::sync::Arc;
 
 pub const POLICY: &str = "rated-first";

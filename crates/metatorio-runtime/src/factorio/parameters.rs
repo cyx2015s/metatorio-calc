@@ -22,7 +22,7 @@ impl Capability for Parameters {
 }
 
 pub(super) fn install_service(app: &mut App) {
-    app.provide::<Service>(Service::editor::<Parameters>(
+    app.provide::<Service>(Service::editor::<Project, Parameters>(
         "工厂参数",
         "修改选中工厂的目标速率、外供单价及供需约束",
     ));
@@ -148,8 +148,7 @@ fn selected_scope(document: &Project) -> Result<ReadScope<'_>, String> {
         .ok_or_else(|| "选中的工厂不存在".into())
 }
 
-impl Editor for Parameters {
-    type Document = Project;
+impl Editor<Project> for Parameters {
     type Change = BTreeMap<String, Value>;
 
     fn schema(

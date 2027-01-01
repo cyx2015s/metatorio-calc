@@ -22,8 +22,7 @@ impl Capability for Recommend {
     type Provider = dyn for<'a> Fn(&'a Project) -> Option<&'a Machine> + Send + Sync;
 }
 
-impl metatorio_games::Operation for Recommend {
-    type Document = Document;
+impl metatorio_games::Operation<Document> for Recommend {
     type Input = metatorio_games::Empty;
 
     fn invoke<'a>(
@@ -77,7 +76,7 @@ pub fn install(app: &mut App) {
         "保留成本与应力的权衡，给出每台被替代设备的保留项",
         Arc::new(frontier),
     ));
-    app.provide::<Service>(Service::command::<Recommend>(
+    app.provide::<Service>(Service::command::<Document, Recommend>(
         "设备推荐",
         "只比较热模式和端口兼容的设备，不保证应力和原料充足",
     ));

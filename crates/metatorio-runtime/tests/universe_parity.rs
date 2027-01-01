@@ -59,19 +59,19 @@ fn expression_conversion_parity() {
     println!("EXPRESSION ordinary={:?} universe={:?}", a.status, b.status);
     assert!(matches!(
         a.status,
-        metatorio_runtime::SolveStatus::Solved { .. }
+        metatorio_factorio_engine::SolveStatus::Solved { .. }
     ));
     assert!(matches!(
         b.status,
-        metatorio_runtime::SolveStatus::Solved { .. }
+        metatorio_factorio_engine::SolveStatus::Solved { .. }
     ));
     assert!(matches!(
         r.auto_plan(ProjectId(1), FactoryId(2)).unwrap().status,
-        metatorio_runtime::SolveStatus::Solved { .. }
+        metatorio_factorio_engine::SolveStatus::Solved { .. }
     ));
     assert!(matches!(
         r.auto_plan(ProjectId(1), FactoryId(3)).unwrap().status,
-        metatorio_runtime::SolveStatus::Solved { .. }
+        metatorio_factorio_engine::SolveStatus::Solved { .. }
     ));
 }
 
@@ -238,8 +238,8 @@ fn rare_transfer_candidate_parity() {
                 && row.location == Some(&metatorio_core::Location::planet("nauvis"))
         })
         .unwrap();
-    let cost = |status: &metatorio_runtime::SolveStatus, id| {
-        let metatorio_runtime::SolveStatus::Solved {
+    let cost = |status: &metatorio_factorio_engine::SolveStatus, id| {
+        let metatorio_factorio_engine::SolveStatus::Solved {
             cost, mechanics, ..
         } = status
         else {
@@ -266,11 +266,11 @@ fn unfinished_card_tolerance_parity() {
     println!("UNFINISHED ordinary={:?} universe={:?}", a.status, b);
     assert!(matches!(
         a.status,
-        metatorio_runtime::SolveStatus::Solved { .. }
+        metatorio_factorio_engine::SolveStatus::Solved { .. }
     ));
     assert!(matches!(
         b.unwrap().status,
-        metatorio_runtime::SolveStatus::Solved { .. }
+        metatorio_factorio_engine::SolveStatus::Solved { .. }
     ));
 }
 
@@ -374,7 +374,7 @@ fn headless_cleanup_executes_the_universe_command() {
     assert_eq!(solved.revision, runtime.state().revision());
     assert!(matches!(
         solved.status,
-        metatorio_runtime::SolveStatus::Solved { .. }
+        metatorio_factorio_engine::SolveStatus::Solved { .. }
     ));
     assert_eq!(universe_rows(&runtime).len(), 1);
     runtime

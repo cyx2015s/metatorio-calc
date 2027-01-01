@@ -9,10 +9,10 @@ use metatorio_core::{
     Location,
     process::{orbital_drop, orbital_export},
 };
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_model::MechanicId;
 use metatorio_factorio_model::ProductionEntry;
-use metatorio_runtime::SolveStatus;
 use serde_json::json;
 
 fn cargo_catalog() -> serde_json::Value {
@@ -200,7 +200,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
 
 #[test]
 fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
-    use metatorio_runtime::solve::PlanMethod;
+    use metatorio_factorio_engine::PlanMethod;
 
     column_generation_session(|| {
         let store = PrototypeStore::load(&cargo_catalog()).unwrap();

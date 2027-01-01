@@ -1,14 +1,12 @@
 //! The game command reports the planner's exact choices. Publishing on a
 //! private branch may also retain other rows or reactivate their old IDs.
 use super::{Project, labels};
-use crate::{
-    FactorySnapshot, Runtime,
-    solve::{
-        AutoPlanReport, PlanMethod,
-        planning::{Planner, Planning},
-    },
-};
+use crate::{FactorySnapshot, Runtime};
 use metatorio_core::PlanColumn;
+use metatorio_factorio_engine::{
+    AutoPlanReport, PlanMethod,
+    planning::{Planner, Planning},
+};
 use metatorio_factorio_model::RuntimeError;
 use metatorio_factorio_model::plan::PlanEntry;
 use metatorio_games::{Empty, Operation, Proposal, ReportView, Response, Selected, present};
@@ -73,8 +71,7 @@ pub(super) fn calculate(
     })
 }
 
-impl Operation for Planning {
-    type Document = Project;
+impl Operation<Project> for Planning {
     type Input = Empty;
 
     fn invoke<'a>(
@@ -91,7 +88,7 @@ impl Operation for Planning {
     }
 }
 
-impl Proposal for Planning {
+impl Proposal<Project> for Planning {
     const LABEL: &'static str = "采用规划方案";
 
     fn prepare<'a>(
@@ -187,4 +184,15 @@ impl Plan {
         );
         view
     }
+}
+
+use metatorio_games::Service;
+pub(super) fn install_service(app: &mut ecs_app::App) {
+    app.provide::<Service>(
+        Service::proposal::<Project, Planning>(
+            "自动规划",
+            "在独立快照上选择可行生产方式，核对后一次写入",
+        )
+        .requires::<metatorio_factorio_candidates::equipment::Candidates>(),
+    );
 }

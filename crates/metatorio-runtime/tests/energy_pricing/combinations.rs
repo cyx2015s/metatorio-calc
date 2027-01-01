@@ -2,6 +2,7 @@
 //! independent physical optimum with the fully enumerated model.
 use super::*;
 use metatorio_core::Resource;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::ExternalInput;
 use metatorio_factorio_model::FlowTarget;
 

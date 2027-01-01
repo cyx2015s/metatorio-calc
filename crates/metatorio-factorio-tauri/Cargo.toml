@@ -6,6 +6,7 @@ description = "Tauri commands and events for the Metatorio Factorio editor"
 license = "MIT"
 
 [dependencies]
+metatorio-factorio-engine.workspace = true
 metatorio-factorio-model.workspace = true
 metatorio-extensions.workspace = true
 metatorio-factorio-project.workspace = true

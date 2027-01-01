@@ -37,28 +37,25 @@ impl FactorySnapshot {
     }
 }
 
-impl AnalysisReport {
-    /// Live runs and standalone reports publish all observations together.
-    pub(super) fn annotate_frontier(
-        &mut self,
-        inspect: impl FnMut(&PlanPoint) -> Result<Vec<PlanInspection>, String>,
-    ) -> Result<(), String> {
-        let AnalysisResult::Frontier(frontier) = &mut self.result else {
-            return Ok(());
-        };
-        let observations = frontier
-            .points
-            .iter()
-            .map(inspect)
-            .collect::<Result<Vec<_>, _>>()?;
-        // The last inspector may finish after the host requested cancellation.
-        // Once replacement starts, no error can expose a partially updated report.
-        metatorio_tasks::check_cancelled()?;
-        for (point, annotations) in frontier.points.iter_mut().zip(observations) {
-            point.inspections = annotations;
-        }
-        Ok(())
+pub(super) fn annotate_frontier(
+    report: &mut AnalysisReport,
+    inspect: impl FnMut(&PlanPoint) -> Result<Vec<PlanInspection>, String>,
+) -> Result<(), String> {
+    let AnalysisResult::Frontier(frontier) = &mut report.result else {
+        return Ok(());
+    };
+    let observations = frontier
+        .points
+        .iter()
+        .map(inspect)
+        .collect::<Result<Vec<_>, _>>()?;
+    // The last inspector may finish after the host requested cancellation.
+    // Once replacement starts, no error can expose a partially updated report.
+    metatorio_tasks::check_cancelled()?;
+    for (point, annotations) in frontier.points.iter_mut().zip(observations) {
+        point.inspections = annotations;
     }
+    Ok(())
 }
 
 impl AnalysisRun {
@@ -87,8 +84,9 @@ impl AnalysisRun {
             &PlanPoint,
         ) -> Result<Vec<PlanInspection>, String>,
     ) -> Result<(), String> {
-        self.report
-            .annotate_frontier(|point| inspect(&self.source, self.candidates, point))
+        annotate_frontier(&mut self.report, |point| {
+            inspect(&self.source, self.candidates, point)
+        })
     }
 
     pub fn apply(

@@ -1,7 +1,8 @@
 //! Pin the host before it freezes a task. No global flags or worker-local
 //! state: both runs keep the same solver, candidate and pricing providers.
+use metatorio_factorio_engine::planning::Planning;
 use metatorio_games::Preference;
-use metatorio_runtime::{Runtime, solve::planning::Planning};
+use metatorio_runtime::Runtime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanMode {

@@ -6,11 +6,12 @@ use super::*;
 use metatorio_core::Accessible;
 use metatorio_core::mechanic::MechanicKind;
 use metatorio_data::store::PrototypeGroup;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     ExternalInput, ExternalInputId, FactoryId, FlowTarget, ProjectId, TargetId,
 };
 use metatorio_factorio_project::{AppDocument, FactoryDocument, Milestone, ProjectDocument};
-use metatorio_runtime::{Runtime, SolveStatus};
+use metatorio_runtime::Runtime;
 
 fn near(actual: f64, expected: f64) {
     assert!(
@@ -164,7 +165,7 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
         assert_eq!(
             matches!(
                 reply.report.plan.as_ref().unwrap().method,
-                metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
             ),
             mode == PlanMode::Optimized,
             "{case} {mode:?}: {:?}",

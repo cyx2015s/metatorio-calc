@@ -82,7 +82,8 @@ pub struct FactoryInputs<'a> {
     pub access: &'a Accessibility,
     pub game: GameState,
     games: &'a Games,
-    frame: Cow<'a, FactoryFrame>,
+    source: &'a FactoryFrame,
+    bound: Cow<'a, FactoryFrame>,
     lifts: OnceCell<Lifts>,
 }
 
@@ -103,24 +104,35 @@ impl<'a> FactoryInputs<'a> {
             rules,
             access,
             game,
-            frame: frame.bound(),
+            source: frame,
+            bound: frame.bound(),
             lifts: OnceCell::new(),
         }
     }
 
+    pub fn games(&self) -> &'a Games {
+        self.games
+    }
+
+    /// Original placements, including any rows inheriting their factory's home.
+    pub fn source(&self) -> &'a FactoryFrame {
+        self.source
+    }
+
+    /// Physical placements used by enumeration, balances and pricing.
     pub fn frame(&self) -> &FactoryFrame {
-        &self.frame
+        &self.bound
     }
 
     pub fn lifts(&self) -> &Lifts {
         self.lifts
-            .get_or_init(|| Lifts::compile(self.store, &self.frame))
+            .get_or_init(|| Lifts::compile(self.store, self.frame()))
     }
     pub fn plan_frame(
         &self,
         rows: metatorio_factorio_model::MechanicRows<metatorio_factorio_model::ProductionEntry>,
     ) -> FactoryFrame {
-        self.frame
+        self.frame()
             .planned(rows, self.rules.planning.preserve_existing_mechanics)
     }
 
@@ -193,7 +205,7 @@ impl<'a> FactoryInputs<'a> {
         match site {
             Some(location) => self.game.at(self.store, location),
             None => {
-                with_factory_environment(self.store, &self.frame.environment, self.game.clone())
+                with_factory_environment(self.store, &self.frame().environment, self.game.clone())
             }
         }
     }
@@ -412,7 +424,7 @@ impl FactoryInputs<'_> {
         }
         let Search {
             locations, sites, ..
-        } = self.search(MeasuredGrades::saved(&self.frame.budgets))?;
+        } = self.search(MeasuredGrades::saved(&self.frame().budgets))?;
         for site in locations {
             if let Some(rows) = sites.instances.get(&site) {
                 for row in rows {

@@ -2,12 +2,10 @@
 use crate::project::Scope;
 #[cfg(test)]
 use metatorio_core::{DualVar, IdWithQuality};
+use metatorio_factorio_engine::{SolveDiagnostics, SolveStatus};
 use metatorio_factorio_model::MechanicId;
 pub(crate) use metatorio_runtime::factorio::labels::{flow as label, resource, unit};
-use metatorio_runtime::{
-    ScopedSolution, SolveStatus,
-    solve::{SolveDiagnostics, WorkspaceId},
-};
+use metatorio_runtime::{ScopedSolution, solve::WorkspaceId};
 use std::collections::HashMap;
 
 pub(crate) struct Readings {
@@ -164,8 +162,9 @@ mod tests {
     use super::*;
     use metatorio_core::Location;
     use metatorio_core::Resource;
+    use metatorio_factorio_engine::{SolveResult, analysis::SupplyUsage};
     use metatorio_factorio_model::{FactoryId, ProjectId};
-    use metatorio_runtime::{Runtime, SolveResult, analysis::SupplyUsage};
+    use metatorio_runtime::Runtime;
 
     fn render(result: SolveResult) -> Vec<String> {
         let version = Runtime::new().input_version();

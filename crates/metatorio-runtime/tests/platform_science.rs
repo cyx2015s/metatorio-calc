@@ -3,6 +3,7 @@
 use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_project::{
     AppDocument, AppMessage, ApplicationAction, ExternalInputAction, FactoryContextAction,

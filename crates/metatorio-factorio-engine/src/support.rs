@@ -283,7 +283,7 @@ pub(crate) struct Expected {
     pub verify_support: bool,
 }
 
-pub(crate) fn universe<'a>(
+pub(crate) fn verify<'a>(
     inputs: &'a metatorio_factorio_candidates::FactoryInputs<'_>,
     used: &mut Vec<PlanColumn>,
     witnesses: impl Iterator<Item = &'a PlanColumn>,
@@ -314,7 +314,7 @@ pub(crate) fn universe<'a>(
                     })
                     .collect(),
             );
-            let solved = crate::universe::solve_universe_probe(inputs, &probe)?;
+            let solved = crate::compile::solve_probe(inputs, &probe)?;
             match solved.status {
                 SolveStatus::Solved { cost, .. } => check_cost(cost, expected.cost),
                 SolveStatus::NotSolved { description, .. } => Err(RuntimeError::InvalidValue(
@@ -328,7 +328,7 @@ pub(crate) fn universe<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solve::ExpandedVarId;
+    use crate::ExpandedVarId;
     use metatorio_core::DualVar;
 
     #[test]

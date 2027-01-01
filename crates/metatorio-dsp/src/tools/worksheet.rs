@@ -51,8 +51,7 @@ impl Capability for Planning {
     const ID: &'static str = "worksheet";
     type Provider = dyn Planner;
 }
-impl Editor for Planning {
-    type Document = Document;
+impl Editor<Document> for Planning {
     type Change = Vec<RowEdit>;
     fn edit(
         doc: &Document,
@@ -63,7 +62,7 @@ impl Editor for Planning {
         selected.provider.edit(doc, draft, change)
     }
 }
-impl WorksheetEditor for Planning {
+impl WorksheetEditor<Document> for Planning {
     fn solve<'a>(
         doc: &'a Document,
         selected: Selected<'a, Self>,
@@ -89,7 +88,7 @@ impl WorksheetEditor for Planning {
     }
 }
 pub fn install(app: &mut App) {
-    app.provide::<Service>(Service::worksheet::<Planning>(
+    app.provide::<Service>(Service::worksheet::<Document, Planning>(
         "生产规划",
         "修改需求或可用资源，实时检查生产方案",
     ));

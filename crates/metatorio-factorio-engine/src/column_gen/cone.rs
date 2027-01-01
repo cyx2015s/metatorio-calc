@@ -17,10 +17,10 @@ use metatorio_solver::{AIndexMap, AIndexSet};
 
 use super::pricing::pricing_group_io;
 use super::{LocationPricing, RouteIndex};
-use crate::solve::ExpandedVarId;
+use crate::ExpandedVarId;
 use metatorio_core::expand::Terminal;
 
-pub(super) fn prune_universe_backward_cone(
+pub(super) fn prune_backward_cone(
     problem: &mut BalanceModel<Resource, ExpandedVarId>,
     locations: &mut [LocationPricing],
     transport: &mut RouteIndex,

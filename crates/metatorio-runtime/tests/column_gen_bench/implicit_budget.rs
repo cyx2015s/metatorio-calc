@@ -3,9 +3,9 @@
 use super::*;
 use metatorio_core::Location;
 use metatorio_core::Resource;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_model::budget::{Budget, Indicator};
-use metatorio_runtime::SolveStatus;
 use serde_json::json;
 
 #[test]

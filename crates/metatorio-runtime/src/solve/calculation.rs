@@ -1,9 +1,7 @@
 //! Warm and cold solves read exactly the same immutable World.
 //! Reading an old snapshot never requires reconstructing an editable draft.
 use super::*;
-use crate::universe;
-use metatorio_factorio_model::frame::Requirements;
-use std::borrow::Cow;
+use metatorio_factorio_engine::{TargetProgram, prepare};
 
 pub(super) type FactorySlot = Mutex<Option<Arc<Template>>>;
 
@@ -14,12 +12,9 @@ pub(super) struct Template {
     store: StoreIdentity,
     game: GameState,
     table: FactoryFrame,
-    orders: Arc<Requirements>,
-    merged: Option<inputs::MergeOrder>,
     costs: metatorio_factorio_model::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
-    lp: Prepared,
-    origins: Origins,
+    program: TargetProgram,
 }
 
 impl Template {
@@ -37,29 +32,10 @@ impl Template {
         if self.game != inputs.base_game_state() {
             return Ok(None);
         }
-        let rhs = self.rhs(&values);
-        check_solve_cancelled()?;
-        let result = self.lp.resolve(&rhs, &inputs.edit_sessions().factory);
-        check_solve_cancelled()?;
-        Ok(result.map(|solution| {
-            inputs.stamp(self.origins.result(
-                solution,
-                crate::boundary::Boundary::of(
-                    &self.orders,
-                    self.table.strict_sink,
-                    rhs.iter().copied(),
-                ),
-                (inputs.project, inputs.factory_id()),
-                self.solver,
-                Default::default(),
-            ))
-        }))
-    }
-    fn rhs<'a>(&self, values: &'a [f64]) -> Cow<'a, [f64]> {
-        match &self.merged {
-            None => Cow::Borrowed(values),
-            Some(order) => Cow::Owned(order.rhs(values)),
-        }
+        Ok(self
+            .program
+            .resolve(&values, &inputs.edit_sessions().factory)?
+            .map(|result| inputs.stamp(result)))
     }
 }
 impl ProjectSnapshot {
@@ -87,20 +63,16 @@ impl FactorySnapshot {
         }
         let table = self.scope().numerical_factory(&self.store);
         let current = self.bind_factory(&table);
-        let (result, prepared) = universe::solve_for_calculation(&current, &sessions.factory)?;
+        let (result, prepared) = prepare(&current, &sessions.factory)?;
         if let Some(model) = prepared {
-            let orders = current.frame().requirements.clone();
             let game = current.game;
             let next = Arc::new(Template {
                 store: StoreIdentity::of(&self.store),
                 game,
                 table,
-                merged: inputs::MergeOrder::for_template(&orders.targets, model.direct),
-                orders,
                 costs: self.selected.settings.orbital_transport_costs,
                 solver: self.selected.settings.solver,
-                lp: model.lp,
-                origins: model.origins,
+                program: model,
             });
             let _retired = sessions
                 .prepared
@@ -165,7 +137,7 @@ mod tests {
         let updated = rt.solve(P, F).unwrap().into_result();
         let original = rt.factory_snapshot(P, F).unwrap();
         let inputs = original.factory_inputs();
-        let cold = universe::solve_universe_probe(&inputs, inputs.frame()).unwrap();
+        let cold = metatorio_factorio_engine::solve(&inputs, None).unwrap();
         assert_eq!(updated.status, cold.status);
         assert_eq!(updated.report.boundary, cold.report.boundary);
         assert_eq!(updated.revision, rt.state.revision());

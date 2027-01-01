@@ -10,11 +10,10 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_engine::{SolveStatus, column_gen::solve_autoplan_column_gen};
 use metatorio_factorio_model::{FactoryId, MechanicId, ProjectId};
 use metatorio_factorio_project::{AppMessage, ScopeAction};
-use metatorio_runtime::{
-    Runtime, SolveStatus, column_gen::solve_autoplan_column_gen, solve::factory_candidates,
-};
+use metatorio_runtime::{Runtime, solve::factory_candidates};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -363,7 +362,8 @@ fn both_column_masters_use_natural_expiry_and_the_saved_rows_replay() {
     // costing (60 ticks / stack of 60) / 16 each.
     let expected = 2. + 1. + 2. / 16.;
     for snapshot in [f, u] {
-        let (rows, cost, _) = solve_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
+        let (rows, cost, _) =
+            solve_autoplan_column_gen(&snapshot.factory_inputs(), |_, _| {}).unwrap();
         assert!(rows.contains(&local(spoil("fade"))));
         assert!((cost - expected).abs() < 1e-7, "{cost}");
         assert!(snapshot.publish(&mut rt, &rows).unwrap().changed);

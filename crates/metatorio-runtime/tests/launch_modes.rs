@@ -14,12 +14,11 @@ use metatorio_core::{Accessible, DualVar, LaunchChoice, LocalActivity, Location}
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_engine::PlanMethod;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{ExternalInputId, MechanicId, ProductionEntry, TargetId};
 use metatorio_factorio_project::{AppMessage, Milestone, ProjectDocument, ScopeAction};
-use metatorio_runtime::{
-    solve::{PlanMethod, factory_candidates},
-    *,
-};
+use metatorio_runtime::{solve::factory_candidates, *};
 use metatorio_solver::LpSolver;
 use order::{F, P, U};
 use planner::PlanMode;

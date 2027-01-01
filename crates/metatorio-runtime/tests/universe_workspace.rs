@@ -92,7 +92,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
         json!({"scope":"edit","action":{"project":p,"target":scope,"action":{"set-strict-source":{"strict":true}}}}),
     );
     let result = runtime.solve(p, u).unwrap();
-    let metatorio_runtime::SolveStatus::Solved { cost, .. } = result.status else {
+    let metatorio_factorio_engine::SolveStatus::Solved { cost, .. } = result.status else {
         panic!("{result:?}")
     };
     assert!((cost - 21.0).abs() < 1e-6, "{cost}");
@@ -195,8 +195,8 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
 #[test]
 fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery() {
     use metatorio_core::{DualVar, IdWithQuality, Location};
+    use metatorio_factorio_engine::SolveStatus;
     use metatorio_factorio_model::TargetId;
-    use metatorio_runtime::SolveStatus;
     let store=PrototypeStore::load(&json!({"planet":{"nauvis":{}},"item":{"chunk":{"stack_size":50}},"asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"chunk"}}}})).unwrap();
     let flow = DualVar::item(IdWithQuality {
         id: "chunk".into(),

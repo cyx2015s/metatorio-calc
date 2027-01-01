@@ -13,10 +13,10 @@ pub(super) fn disk_name(path: &Path) -> String {
 #[cfg(feature = "highs")]
 use crate::events::observe;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_project::AppDocument;
 use metatorio_factorio_project::message::{ApplicationAction, ProjectAction, SettingAction};
 use metatorio_factorio_project::settings::fields;
-use metatorio_runtime::SolveStatus;
 
 use super::*;
 
@@ -675,10 +675,11 @@ fn cleanup_witnesses_are_bound_to_the_scope_and_catalog_of_the_write() {
 #[tokio::test]
 async fn factory_analysis_previews_are_read_only_cancelable_and_single_use() {
     use metatorio_core::{DualVar, IdWithQuality};
+    use metatorio_factorio_engine::analysis::AnalysisQuery;
     use metatorio_factorio_model::budget::Indicator;
     use metatorio_factorio_model::{ExternalInput, ExternalInputId, FlowTarget, TargetId};
     use metatorio_factorio_project::{FactoryDocument, ProjectDocument};
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisRequest};
+    use metatorio_runtime::analysis::AnalysisRequest;
 
     let host = Arc::new(FactorioEditor::default());
     let state = &host;

@@ -1,6 +1,7 @@
 use super::*;
 use metatorio_core::{BeaconConfig, DualVar, LocalActivity, ModuleConfig, expand::expand};
 use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_engine::SolveStatus;
 
 fn module() -> IdWithQuality {
     IdWithQuality::from("gain")

@@ -21,13 +21,15 @@ mod rocket;
 use metatorio_core::DualVar;
 use metatorio_core::dual_var::role as port;
 use metatorio_core::resource::Resource;
+use metatorio_factorio_engine::BoundaryRole;
+use metatorio_factorio_engine::{SolveResult, SolveStatus};
 use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use metatorio_factorio_model::{
     FlowTarget, RuntimeError, TargetExpression, TargetExpressionId, TargetId, TargetTerm,
     TargetTermId,
 };
 use metatorio_factorio_output::FlowChannel;
-use metatorio_runtime::{solve::BoundaryRole, *};
+use metatorio_runtime::*;
 use metatorio_solver::FailureReason;
 use metatorio_solver::LpSolver;
 use rocket::*;
@@ -271,7 +273,7 @@ fn opposite_shortfalls_on_two_planets_cannot_trade_eligibility() {
 #[cfg(feature = "highs")]
 #[test]
 fn delayed_silo_loadouts_and_freight_agree_with_full_physics_and_replay() {
-    use metatorio_runtime::solve::{PlanMethod, SolveDiagnostics};
+    use metatorio_factorio_engine::{PlanMethod, SolveDiagnostics};
     use planner::PlanMode;
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let plan = |report: &SolveDiagnostics, expected: f64| {
@@ -325,7 +327,7 @@ fn delayed_silo_loadouts_and_freight_agree_with_full_physics_and_replay() {
 #[test]
 fn a_manifest_can_be_required_by_two_quotas_without_any_item_order() {
     use metatorio_core::{Location, process::orbital_export};
-    use metatorio_runtime::solve::PlanMethod;
+    use metatorio_factorio_engine::PlanMethod;
     use planner::PlanMode;
 
     let quota = |name: &str, measure, value| Budget {
@@ -433,7 +435,7 @@ fn stock_space_age_silo_lifts_a_reactor_but_cannot_split_an_atomic_bomb() {
 #[cfg(feature = "highs")]
 #[test]
 fn a_single_grade_matches_the_routed_model_including_disabled_oversize_and_quotes() {
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
+    use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
     use planner::PlanMode;
     let mut single = catalog(true);
     single["rocket-silo"]

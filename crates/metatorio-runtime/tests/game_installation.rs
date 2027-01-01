@@ -329,7 +329,7 @@ fn choosing_another_planner_reuses_imports_but_stales_every_captured_task() {
     assert_eq!(
         runtime
             .games()
-            .select::<metatorio_runtime::solve::planning::Planning>(None)
+            .select::<metatorio_factorio_engine::planning::Planning>(None)
             .unwrap()
             .id(),
         "physical"

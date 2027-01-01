@@ -6,12 +6,10 @@ use super::{
     with_runtime,
 };
 use metatorio_activity_io::{Model, loaders::Loaders};
+use metatorio_factorio_engine::analysis::exchange::{Port, Report};
 use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_project::{AppMessage, ScopeAction, SolveAction};
-use metatorio_runtime::{
-    EditGuard, FactorySnapshot,
-    analysis::exchange::{self, Port, Report},
-};
+use metatorio_runtime::{EditGuard, FactorySnapshot};
 use serde::Serialize;
 use std::path::Path;
 
@@ -111,8 +109,9 @@ fn run(snapshot: &FactorySnapshot, loaders: &Loaders, input: Input) -> Result<Ou
             ));
         }
     }
-    let report =
-        exchange::solve(snapshot, compiled.program(), &ports).map_err(|e| e.to_string())?;
+    let report = snapshot
+        .exchange(compiled.program(), &ports)
+        .map_err(|e| e.to_string())?;
     let activity_units = report
         .activities
         .iter()

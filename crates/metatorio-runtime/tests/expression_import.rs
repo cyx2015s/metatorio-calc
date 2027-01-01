@@ -2,6 +2,7 @@
 //! Only import may repair such a document. Solvers reject ambiguous snapshots.
 #[cfg(feature = "highs")]
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_project::AppDocument;
 use metatorio_runtime::*;

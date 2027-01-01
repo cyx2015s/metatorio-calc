@@ -92,12 +92,18 @@ fn prepare(override_for_soplex: bool) {
             let solved = runtime.solve(project.id(), id).unwrap();
             if !override_for_soplex {
                 assert!(
-                    matches!(solved.status, metatorio_runtime::SolveStatus::Solved { .. }),
+                    matches!(
+                        solved.status,
+                        metatorio_factorio_engine::SolveStatus::Solved { .. }
+                    ),
                     "saved production network failed to solve: {:?}",
                     solved.status
                 );
             }
-            let status = if matches!(solved.status, metatorio_runtime::SolveStatus::Solved { .. }) {
+            let status = if matches!(
+                solved.status,
+                metatorio_factorio_engine::SolveStatus::Solved { .. }
+            ) {
                 "solved"
             } else {
                 "not-solved"

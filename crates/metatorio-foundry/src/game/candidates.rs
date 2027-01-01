@@ -141,8 +141,7 @@ impl Project {
     }
 }
 
-impl Operation for Candidates {
-    type Document = Document;
+impl Operation<Document> for Candidates {
     type Input = metatorio_games::Empty;
 
     fn invoke<'a>(

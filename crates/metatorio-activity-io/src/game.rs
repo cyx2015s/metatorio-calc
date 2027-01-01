@@ -82,7 +82,7 @@ pub fn install_core(app: &mut App, example: Option<&'static str>) {
 }
 
 pub fn install_preview(app: &mut App) {
-    app.provide::<Service>(Service::command::<Preview>(
+    app.provide::<Service>(Service::command::<Document, Preview>(
         "预览",
         "检查所有活动、约束、成本和模型假设",
     ));
@@ -98,7 +98,7 @@ pub fn install_preview(app: &mut App) {
 }
 
 pub fn install_parameters(app: &mut App) {
-    app.provide::<Service>(Service::editor::<Parameters>(
+    app.provide::<Service>(Service::editor::<Document, Parameters>(
         "调整参数",
         "仅支持提供参数表的加载器",
     ));
@@ -332,8 +332,7 @@ impl Parameters {
     }
 }
 
-impl Editor for Parameters {
-    type Document = Document;
+impl Editor<Document> for Parameters {
     type Change = BTreeMap<String, String>;
 
     fn supports(document: &Document, selected: Selected<'_, Self>) -> Result<(), String> {
@@ -404,8 +403,7 @@ impl Capability for Preview {
     type Provider = dyn Fn(&Report) -> ReportView + Send + Sync;
 }
 
-impl Operation for Preview {
-    type Document = Document;
+impl Operation<Document> for Preview {
     type Input = Empty;
 
     fn invoke<'a>(

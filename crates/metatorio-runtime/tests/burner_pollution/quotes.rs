@@ -9,7 +9,7 @@ use metatorio_factorio_model::FlowTarget;
 use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_project::FactoryDocument;
 
-use metatorio_runtime::analysis::{PriceReport, RecipePrice, RecipeStatus};
+use metatorio_factorio_engine::analysis::{PriceReport, RecipePrice, RecipeStatus};
 
 const FACTORY: FactoryId = FactoryId(7);
 fn data(multiplier: f64) -> serde_json::Value {

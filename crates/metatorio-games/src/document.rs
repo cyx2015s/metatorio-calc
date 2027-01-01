@@ -160,14 +160,15 @@ pub trait Document: Sized + Send + Sync + 'static {
 /// Opt in to a read-only transport for a typed service. An implementation
 /// borrows both the document and the chosen provider. No global lookup,
 /// serialized copy of the document or second provider preference is needed.
-pub trait Operation: Capability + Sized {
-    type Document: Document;
+/// The same service can be provided outside the editor. Implement this
+/// binding in the crate that owns the document or the capability.
+pub trait Operation<D: Document>: Capability + Sized {
     type Input: DeserializeOwned + JsonSchema;
 
     /// Structural support for a specific native document and provider.
     /// Called once on publication of each version, before any user input.
     /// Only inspect frozen facts. Do not solve, decode or prepare a report.
-    fn supports(_: &Self::Document, _: Selected<'_, Self>) -> Result<(), String> {
+    fn supports(_: &D, _: Selected<'_, Self>) -> Result<(), String> {
         Ok(())
     }
 
@@ -179,7 +180,7 @@ pub trait Operation: Capability + Sized {
     }
 
     fn invoke<'a>(
-        document: &'a Self::Document,
+        document: &'a D,
         selected: Selected<'a, Self>,
         input: Self::Input,
     ) -> Result<impl crate::Response + 'a, String>;
@@ -444,10 +445,13 @@ impl Game {
 impl Service {
     /// A regular [Service::new] remains internal, even when its implementation
     /// is selectable or it is a prerequisite for another command.
-    pub fn command<C: Operation>(label: impl Into<String>, description: impl Into<String>) -> Self {
+    pub fn command<D: Document, C: Operation<D>>(
+        label: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
         let mut service = Self::new::<C>(label, description);
         service.operation = Some(Handler {
-            document: TypeId::of::<C::Document>(),
+            document: TypeId::of::<D>(),
             schema: || {
                 let mut schema = C::input_schema();
                 schema::expose_string_choices(&mut schema);
@@ -457,7 +461,7 @@ impl Service {
             worksheet: None,
             supports: |document, selected| C::supports(typed(document)?, selected.typed::<C>()),
             invoke: |document, provider, input, view| {
-                let d = document.for_command::<C::Document>(provider)?;
+                let d = document.for_command::<D>(provider)?;
                 C::invoke(d, provider.typed::<C>(), arguments(input)?)?.encode(view)
             },
         });

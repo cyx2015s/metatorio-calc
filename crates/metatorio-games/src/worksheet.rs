@@ -1,7 +1,7 @@
 //! A native editor can expose named collections alongside a live solve.
 //! Row identities are scoped to one document ticket. No model or document
 //! bytes round-trip through the UI. A cell stays text until its owner parses it.
-use crate::{Document, Editor, Response, Selected};
+use crate::{Editor, Response, Selected};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -10,21 +10,18 @@ use std::collections::{BTreeMap, HashSet};
 /// same immutable worksheet, even if one change renames or removes a row.
 /// The editor receives the entire list once to resolve identities before
 /// making changes. The game validates and publishes only the final draft.
-pub trait WorksheetEditor: Editor<Change = Vec<RowEdit>> {
+pub trait WorksheetEditor<D: crate::Editable>: Editor<D, Change = Vec<RowEdit>> {
     /// Read only the current controls. Do not evaluate the plan to populate
     /// the editor: the user must be able to fix infeasible documents too.
-    fn worksheet(
-        document: &Self::Document,
-        selected: Selected<'_, Self>,
-    ) -> Result<Worksheet, String>;
+    fn worksheet(document: &D, selected: Selected<'_, Self>) -> Result<Worksheet, String>;
 
     /// The caller chooses a preset, never a replacement set of arguments.
     /// An editor can attach navigation to an error it can explain, using
     /// this exact provider's controls. The normal game solve is the default.
     fn solve<'a>(
-        document: &'a Self::Document,
+        document: &'a D,
         _: Selected<'a, Self>,
-        input: <Self::Document as Document>::Solve,
+        input: D::Solve,
     ) -> Result<impl Response + 'a, SheetProblem> {
         Ok(document.solve(input)?)
     }

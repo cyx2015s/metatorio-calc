@@ -4,11 +4,9 @@
 
 use super::*;
 use ecs_app::App;
+use metatorio_factorio_engine::column_gen::{Algorithm, Decision, Pricing, Round};
 use metatorio_games::{Games, Preference, Provider};
-use metatorio_runtime::{
-    column_gen::{Algorithm, Decision, Pricing, Round},
-    factorio,
-};
+use metatorio_runtime::factorio;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -43,12 +41,11 @@ impl Algorithm for Optimist {
                 |offer| {
                     improvements += 1;
                     assert!(offer.reduced_cost() < 0.);
-                    if best
-                        .as_ref()
-                        .is_none_or(|b: &metatorio_runtime::column_gen::Offer<'_>| {
+                    if best.as_ref().is_none_or(
+                        |b: &metatorio_factorio_engine::column_gen::Offer<'_>| {
                             offer.reduced_cost() < b.reduced_cost()
-                        })
-                    {
+                        },
+                    ) {
                         best = Some(offer);
                     }
                 },
@@ -95,7 +92,7 @@ pub(super) fn compare(store: &PrototypeStore, full: f64) {
         assert!(
             matches!(
                 plan.report.plan.as_ref().unwrap().method,
-                metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
             ),
             "unexpected full fallback: {:?}",
             plan.report

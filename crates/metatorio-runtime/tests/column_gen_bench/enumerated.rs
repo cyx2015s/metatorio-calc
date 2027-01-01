@@ -11,11 +11,11 @@ use metatorio_factorio_project::FactoryDocument;
 mod candidate_prices;
 use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{LocalActivity, Location, RecipeMechanic};
+use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
 use metatorio_factorio_model::{
     MechanicId, ProductionEntry,
     budget::{Budget, Indicator},
 };
-use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
 use serde_json::json;
 
 /// Exercise the assembled LP with exact effect compression. An upper
@@ -156,7 +156,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
             assert_eq!(m.modules.len(), S);
             assert!(m.modules.iter().any(|v| v.id == "a"));
             let plan = result.report.plan.as_ref().unwrap();
-            use metatorio_runtime::solve::PlanMethod;
+            use metatorio_factorio_engine::PlanMethod;
             assert_eq!(
                 plan.method,
                 match mode {
@@ -177,7 +177,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         frontier(&rt, FactoryId(2), 1., S);
         frontier(&rt, FactoryId(3), 1., S);
         let result = rt.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
-        let metatorio_runtime::SolveStatus::Solved { cost, .. } = result.status else {
+        let metatorio_factorio_engine::SolveStatus::Solved { cost, .. } = result.status else {
             panic!()
         };
         assert!((cost - 1.).abs() < 1e-8);
@@ -453,7 +453,7 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
             assert!(error.to_string().contains("可编号范围"), "{error}");
             let result = rt.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
             assert!(
-                matches!(result.status,metatorio_runtime::SolveStatus::Solved{cost,..}
+                matches!(result.status,metatorio_factorio_engine::SolveStatus::Solved{cost,..}
             if (cost-1.).abs()<1e-8)
             );
         }

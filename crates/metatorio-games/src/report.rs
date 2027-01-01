@@ -69,7 +69,7 @@ pub struct ReportView {
 impl ReportView {
     /// Offer the exact delta, rather than a request to rerun an optimizer.
     /// Failure to encode a convenience action never discards the result.
-    pub fn propose<C: crate::Editor>(
+    pub fn propose<D: crate::Editable, C: crate::Editor<D>>(
         &mut self,
         editor: crate::Selected<'_, C>,
         label: impl Into<String>,

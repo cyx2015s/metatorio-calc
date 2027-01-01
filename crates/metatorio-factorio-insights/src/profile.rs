@@ -4,7 +4,8 @@
 use ecs_app::{App, order::Node};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeGroup};
 use metatorio_factorio_catalog::CatalogPass;
-use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
+use metatorio_factorio_engine::analysis::InspectionFact;
+use metatorio_runtime::analysis::inspection::{Findings, Inspector, PointViewV1};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

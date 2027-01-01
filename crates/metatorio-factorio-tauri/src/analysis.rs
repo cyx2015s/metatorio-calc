@@ -15,7 +15,7 @@ pub(crate) fn parse_linear_indicator(
 #[specta::specta]
 pub(crate) fn parse_exchange_ports(
     text: String,
-) -> Result<Vec<metatorio_runtime::analysis::exchange::Port>, String> {
+) -> Result<Vec<metatorio_factorio_engine::analysis::exchange::Port>, String> {
     app::exchange::parse_ports(&text)
 }
 
@@ -50,7 +50,7 @@ pub(crate) async fn recipe_quote_window(
     offset: usize,
     limit: Option<usize>,
     recipe: Option<String>,
-) -> Result<metatorio_runtime::analysis::AnalysisReport, String> {
+) -> Result<metatorio_factorio_engine::analysis::AnalysisReport, String> {
     app::recipe_quote_window(&host, run_id, offset, limit, recipe).await
 }
 

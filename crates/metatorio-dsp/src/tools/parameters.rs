@@ -12,8 +12,7 @@ impl Capability for Parameters {
     const ID: &'static str = "parameters";
     type Provider = dyn Fn(&Document, &mut Draft, Change) -> Result<(), String> + Send + Sync;
 }
-impl Editor for Parameters {
-    type Document = Document;
+impl Editor<Document> for Parameters {
     type Change = Change;
     fn edit(
         doc: &Document,
@@ -26,7 +25,7 @@ impl Editor for Parameters {
 }
 
 pub fn service() -> Service {
-    Service::editor::<Parameters>("规划输入", "只替换指定的工程集合或规则，保留其余设置")
+    Service::editor::<Document, Parameters>("规划输入", "只替换指定的工程集合或规则，保留其余设置")
 }
 
 pub fn install(app: &mut App) {

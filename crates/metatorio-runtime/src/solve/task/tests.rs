@@ -265,7 +265,8 @@ fn a_delayed_worker_prices_the_captured_ordinary_and_located_rows() {
         panic!()
     };
     assert!((cost - 15.).abs() < 1e-6, "{cost}");
-    let crate::SolveStatus::Solved { cost, .. } = u.solve().unwrap().status else {
+    let metatorio_factorio_engine::SolveStatus::Solved { cost, .. } = u.solve().unwrap().status
+    else {
         panic!()
     };
     assert!((cost - 28.).abs() < 1e-6, "{cost}");

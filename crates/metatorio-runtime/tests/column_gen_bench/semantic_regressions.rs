@@ -11,7 +11,7 @@ use metatorio_factorio_model::TargetExpression;
 use metatorio_factorio_project::FactoryDocument;
 use metatorio_factorio_project::ScopeAction;
 
-use metatorio_runtime::SolveStatus;
+use metatorio_factorio_engine::SolveStatus;
 use serde_json::{Value, json};
 
 fn item(quality: &str) -> DualVar {
@@ -581,7 +581,7 @@ fn millions_of_loadouts_use_the_best_mixed_machine_in_both_scopes() {
             assert_eq!(report.plan.as_ref().unwrap().candidates_used, 1);
             assert!(matches!(
                 report.plan.as_ref().unwrap().method,
-                metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
             ));
             assert!(report.plan.as_ref().unwrap().candidates < 100);
             assert!(report.planning_notices.is_empty());
@@ -606,7 +606,7 @@ fn leaving_four_of_thirty_two_slots_empty_is_strictly_better() {
 
 #[test]
 fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
-    use metatorio_runtime::analysis::AnalysisQuery;
+    use metatorio_factorio_engine::analysis::AnalysisQuery;
 
     column_generation_session(|| {
         let (doc, store) = six_modules(7);
@@ -630,7 +630,7 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
                     .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
                     .unwrap();
                 assert!(current.planning_notices.is_empty());
-                let metatorio_runtime::analysis::AnalysisResult::RecipeLoss(baseline) =
+                let metatorio_factorio_engine::analysis::AnalysisResult::RecipeLoss(baseline) =
                     current.result
                 else {
                     panic!("expected recipe prices")
@@ -642,7 +642,7 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
                 ] {
                     let report = snap.analyze(candidates, &query, |_, _| {}).unwrap();
                     assert!(report.planning_notices.is_empty());
-                    let metatorio_runtime::analysis::AnalysisResult::RecipeLoss(prices) =
+                    let metatorio_factorio_engine::analysis::AnalysisResult::RecipeLoss(prices) =
                         report.result
                     else {
                         panic!("expected recipe prices")

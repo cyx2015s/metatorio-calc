@@ -4,6 +4,7 @@
 
 use metatorio_core::Resource;
 use metatorio_core::mechanic::MechanicKind;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId, RuntimeError, TargetId,
 };
@@ -16,10 +17,11 @@ use ecs_app::App;
 use metatorio_core::{DualVar, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_candidates::equipment::{Equipment, Variants};
+use metatorio_factorio_engine::PlanMethod;
+use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
+use metatorio_factorio_engine::column_gen::{Algorithm, Decision, Pricing, Round, Scan};
 use metatorio_games::{Capability, Games, Preference, Provider};
-use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
-use metatorio_runtime::column_gen::{Algorithm, Decision, Pricing, Round, Scan};
-use metatorio_runtime::solve::{PlanMethod, factory_candidates};
+use metatorio_runtime::solve::factory_candidates;
 use metatorio_runtime::*;
 use planner::PlanMode;
 use serde_json::json;

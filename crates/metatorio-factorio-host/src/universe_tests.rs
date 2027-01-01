@@ -3,10 +3,11 @@ use crate::{
     events::{SolutionEvent, observe},
     solve_jobs::SolveJobs,
 };
+use metatorio_factorio_engine::{SolveResult, SolveStatus};
 use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_project::FactoryDocument;
 use metatorio_factorio_project::document::AppDocument;
-use metatorio_runtime::{FactorySnapshot, Runtime, SolveResult, SolveStatus};
+use metatorio_runtime::{FactorySnapshot, Runtime};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,

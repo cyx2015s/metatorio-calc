@@ -1,8 +1,8 @@
 //! Compare the numeric reader with an independently rebuilt physical model.
 //! A draft may have been changed directly, without a World revision.
 use super::*;
-use crate::{SolveResult, SolveStatus};
 use metatorio_core::{Location, Resource};
+use metatorio_factorio_engine::{SolveResult, SolveStatus};
 use metatorio_factorio_model::{
     ExternalInput, ExternalInputId, FactoryId, FlowTarget, TargetExpression, TargetExpressionId,
     TargetId, TargetTerm, TargetTermId,
@@ -100,7 +100,7 @@ fn change(rt: &mut Runtime) {
 }
 
 fn cold(s: &FactorySnapshot) -> SolveStatus {
-    crate::universe::solve_universe_probe(&s.factory_inputs(), s.frame())
+    metatorio_factorio_engine::solve(&s.factory_inputs(), None)
         .unwrap()
         .status
 }

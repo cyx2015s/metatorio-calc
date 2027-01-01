@@ -2,6 +2,9 @@
 use super::*;
 use metatorio_core::Resource;
 use metatorio_core::dual_var::role as port;
+use metatorio_factorio_engine::analysis::{
+    AnalysisQuery, AnalysisReport, AnalysisResult, RecipeStatus,
+};
 use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_model::OrbitalTransportCosts;
 use metatorio_factorio_project::ScopeAction;

@@ -5,10 +5,11 @@ use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::RecipeMechanic;
 use metatorio_core::Resource;
+use metatorio_factorio_engine::PlanMethod;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::ExternalInput;
 use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_runtime::solve::PlanMethod;
 
 fn ranked(blocked: &str, pinned: bool, modules: bool) -> Runtime {
     let mut rt = fixture(custom(Arc::new(First::default())), false, pinned);

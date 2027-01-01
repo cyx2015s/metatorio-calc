@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// ```compile_fail,E0594
 /// fn graft(mut point: metatorio_runtime::ScopedSolution,
-///          edited: metatorio_runtime::SolveResult) {
+///          edited: metatorio_factorio_engine::SolveResult) {
 ///     point.status = edited.status;
 /// }
 /// ```

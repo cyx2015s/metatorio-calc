@@ -7,6 +7,7 @@ use metatorio_core::Resource;
 use metatorio_core::{beacon::BeaconLayoutStrategy, mechanic::MechanicKind};
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::{ModuleAction, SelectionEdit, TemperatureEdit};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     AutoBeaconPlan, Diagnostic, ExternalInputId, FlowTarget, MechanicId, ProductionEntry,
     TargetExpression, TargetExpressionId, TargetId, TargetTerm, TargetTermId,

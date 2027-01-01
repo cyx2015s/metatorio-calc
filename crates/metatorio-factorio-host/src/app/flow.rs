@@ -478,7 +478,7 @@ pub(super) fn mechanic_flow_from_snapshot(
         operation.location = factory.environment.default_location();
     }
     Ok(
-        universe::expand_located_mechanic(&snapshot.store, &game, &operation)?
+        metatorio_factorio_engine::expand_located_mechanic(&snapshot.store, &game, &operation)?
             .into_iter()
             .flat_map(|(rates, _)| rates)
             .collect(),

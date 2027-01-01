@@ -3,13 +3,14 @@
 use metatorio_core::Resource;
 use metatorio_core::{Accessible, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_model::ProjectId;
 use metatorio_factorio_project::{
     message::{AppMessage, SettingAction},
     settings::fields,
 };
-use metatorio_runtime::{SolveStatus, solve::Runtime};
+use metatorio_runtime::solve::Runtime;
 use serde_json::{Value, json};
 
 fn send(runtime: &mut Runtime, message: Value) -> metatorio_factorio_project::DispatchResult {

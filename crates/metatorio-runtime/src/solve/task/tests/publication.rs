@@ -7,7 +7,7 @@ use metatorio_factorio_project::{
 use std::{cell::Cell, sync::Mutex};
 #[cfg(any(feature = "highs", feature = "microlp"))]
 use {
-    crate::analysis::AnalysisQuery,
+    metatorio_factorio_engine::analysis::AnalysisQuery,
     metatorio_factorio_model::budget::{Budget, Indicator},
     metatorio_factorio_project::CleanupAction,
 };
@@ -440,7 +440,7 @@ fn planning_keeps_extension_payload_shared_through_commit() {
 #[cfg(feature = "highs")]
 #[test]
 fn both_price_books_hold_the_worker_origin_across_sibling_edits() {
-    use crate::analysis::AnalysisResult;
+    use metatorio_factorio_engine::analysis::AnalysisResult;
 
     for target in TARGETS {
         let mut rt = tables();

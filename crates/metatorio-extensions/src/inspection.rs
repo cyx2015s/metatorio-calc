@@ -2,10 +2,9 @@
 //! snapshot to Lua lives here. No Factorio types enter the Lua crate.
 
 use ecs_app::App;
+use metatorio_factorio_engine::analysis::InspectionFact;
 use metatorio_lua::inspection::{Rows, Script};
-use metatorio_runtime::analysis::inspection::{
-    Findings, InspectionFact, Inspector, NamedInspector, PointViewV1,
-};
+use metatorio_runtime::analysis::inspection::{Findings, Inspector, NamedInspector, PointViewV1};
 use serde_json::json;
 use std::path::Path;
 

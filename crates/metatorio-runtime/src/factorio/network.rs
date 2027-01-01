@@ -2,7 +2,8 @@
 //! Providers may use the standard material graph or inspect the original
 //! mechanics, qualities, temperatures and prototypes themselves.
 
-use crate::{FactorySnapshot, SolveStatus};
+use crate::FactorySnapshot;
+use metatorio_factorio_engine::SolveStatus;
 pub use metatorio_factorio_output::{
     Solution,
     network::{
@@ -22,7 +23,7 @@ impl Capability for Network {
 
 pub fn install_service(app: &mut ecs_app::App) {
     use metatorio_games::Service;
-    app.provide::<Service>(Service::command::<Network>(
+    app.provide::<Service>(Service::command::<crate::factorio::Project, Network>(
         "工厂网络分区",
         "按求解后实际启用的生产机制估算功能区与跨区物流",
     ));
@@ -56,11 +57,10 @@ impl Network {
     }
 }
 
-impl metatorio_games::Operation for Network {
-    type Document = crate::factorio::Project;
+impl metatorio_games::Operation<crate::factorio::Project> for Network {
     type Input = metatorio_games::Empty;
     fn invoke<'a>(
-        document: &'a Self::Document,
+        document: &'a crate::factorio::Project,
         selected: metatorio_games::Selected<'a, Self>,
         _: Self::Input,
     ) -> Result<impl metatorio_games::Response + 'a, String> {

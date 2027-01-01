@@ -6,11 +6,12 @@ use super::*;
 use metatorio_core::Accessible;
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
+use metatorio_factorio_engine::SolveStatus;
+use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
 use metatorio_factorio_model::ExternalInput;
 use metatorio_factorio_model::FlowTarget;
 use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_runtime::SolveStatus;
 use metatorio_solver::LpSolver;
 
 fn setup(

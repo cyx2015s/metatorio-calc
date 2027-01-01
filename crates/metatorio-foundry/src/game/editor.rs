@@ -18,8 +18,7 @@ impl Capability for Parameters {
     type Provider = dyn Fn(&mut Project, &mut Fields) -> Result<(), Error> + Send + Sync;
 }
 
-impl Editor for Parameters {
-    type Document = Document;
+impl Editor<Document> for Parameters {
     type Change = BTreeMap<String, String>;
 
     fn schema(document: &Document, selected: Selected<'_, Self>) -> Result<Value, String> {

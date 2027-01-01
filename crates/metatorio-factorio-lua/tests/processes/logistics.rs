@@ -7,6 +7,7 @@ use metatorio_factorio_catalog::processes::{
     Declaration, DimensionValue, Dimensions, Location, Process, Processes, Resource,
     compiled_provider,
 };
+use metatorio_factorio_engine::{PlanMethod, SolveStatus, column_gen::solve_autoplan_column_gen};
 use metatorio_factorio_model::{
     Diagnostic, FactoryId, ProjectId, TargetId,
     budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure},
@@ -18,11 +19,7 @@ use metatorio_factorio_project::{
 };
 use metatorio_games::{Preference, Provider};
 use metatorio_runtime::factorio::{self, Project};
-use metatorio_runtime::{
-    Runtime, ScopedSolution, SolveStatus,
-    column_gen::solve_autoplan_column_gen,
-    solve::{PlanMethod, factory_candidates},
-};
+use metatorio_runtime::{Runtime, ScopedSolution, solve::factory_candidates};
 use metatorio_solver::FailureReason;
 
 const DIR: &str = concat!(
@@ -290,7 +287,8 @@ fn both_planners_deliver_the_order_under_the_two_terminal_limit_and_reopen_it() 
         price_north_overflow(&mut rt);
         if planner == "optimize" {
             let snapshot = rt.factory_snapshot(P, F).unwrap();
-            let (_, cost, stats) = solve_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
+            let (_, cost, stats) =
+                solve_autoplan_column_gen(&snapshot.factory_inputs(), |_, _| {}).unwrap();
             near(cost, 22.5);
             assert!(stats.added_columns > 0, "{stats:?}");
         }

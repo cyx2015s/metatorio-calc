@@ -1,5 +1,6 @@
 use super::*;
 use metatorio_core::dual_var::role as port;
+use metatorio_factorio_engine::SolveStatus;
 
 #[path = "../../../../tests/support/factorio.rs"]
 mod factorio;

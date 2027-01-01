@@ -42,10 +42,11 @@ use metatorio_core::dual_var::role as port;
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
 use metatorio_factorio_model::{AutoBeaconPlan, PlanningPreferences};
 use metatorio_factorio_project::document::{AppDocument, ProjectDocument, ProjectSettings};
-use metatorio_runtime::solve::{Runtime, SolveStatus};
+use metatorio_runtime::solve::Runtime;
 use metatorio_solver::LpSolver;
 
 use metatorio_factorio_project::state::read::ReadScope;
@@ -383,7 +384,7 @@ fn measure_universe(
         .unwrap_or_else(|e| panic!("[{label}] planning failed: {e:?}"))
         .into_result();
     let ms = start.elapsed().as_secs_f64() * 1000.0;
-    let metatorio_runtime::SolveStatus::Solved { cost, flows, .. } = result.status else {
+    let metatorio_factorio_engine::SolveStatus::Solved { cost, flows, .. } = result.status else {
         panic!("[{label}] writeback failed: {:?}", result.status);
     };
     assert!(cost.is_finite(), "[{label}] invalid cost: {cost}");
@@ -571,7 +572,8 @@ fn stress_universe_file() {
         let result = rt.auto_plan(id, uid).unwrap().into_result();
         assert_eq!(result.report.solver, LpSolver::Highs);
         let elapsed = start.elapsed();
-        let metatorio_runtime::SolveStatus::Solved { cost, flows, .. } = result.status else {
+        let metatorio_factorio_engine::SolveStatus::Solved { cost, flows, .. } = result.status
+        else {
             panic!("writeback failed: {:?}", result.status)
         };
         assert!(cost.is_finite());

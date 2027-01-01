@@ -3,6 +3,11 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
+use metatorio_factorio_engine::analysis::exchange::{
+    Direction::{FromFactory, ToFactory},
+    Port, Report,
+};
 use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use metatorio_factorio_model::{
     ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
@@ -10,14 +15,7 @@ use metatorio_factorio_model::{
 };
 use metatorio_factorio_project::{AppDocument, FactoryDocument, ProjectDocument, ProjectSettings};
 use metatorio_production::{ActivityTable, Program, Row};
-use metatorio_runtime::{
-    analysis::exchange::{
-        self,
-        Direction::{FromFactory, ToFactory},
-        Port, Report,
-    },
-    *,
-};
+use metatorio_runtime::*;
 use metatorio_solver::LpSolver;
 use serde_json::json;
 
@@ -159,7 +157,7 @@ fn ports() -> Vec<Port> {
 }
 
 fn run(snapshot: &FactorySnapshot) -> Report {
-    exchange::solve(snapshot, &program(), &ports()).unwrap()
+    snapshot.exchange(&program(), &ports()).unwrap()
 }
 fn close(got: f64, want: f64) {
     assert!(
@@ -310,7 +308,7 @@ fn cost_cap_includes_activity_costs_and_soft_budget_excess() {
     close(report.limits[0].value, 31.5);
     close(report.limits[1].charge, 3.);
     table.budgets[0].max = Some(31.);
-    assert!(exchange::solve(&capture(&table), &program(), &ports()).is_err());
+    assert!(capture(&table).exchange(&program(), &ports()).is_err());
 }
 
 #[test]
@@ -323,7 +321,7 @@ fn direct_and_expression_targets_use_exact_item_qualities() {
     close(report.cost, 24.5);
     let rare = DualVar::item(IdWithQuality::new("ingot", "rare"));
     table.targets[0].flow = rare.clone().into();
-    assert!(exchange::solve(&capture(&table), &program(), &ports()).is_err());
+    assert!(capture(&table).exchange(&program(), &ports()).is_err());
     table.targets.clear();
     table.target_expressions = vec![TargetExpression {
         id: TargetExpressionId(7),
@@ -336,7 +334,7 @@ fn direct_and_expression_targets_use_exact_item_qualities() {
     }];
     let mut p = ports();
     p[2].flow = rare;
-    let report = exchange::solve(&capture(&table), &program(), &p).unwrap();
+    let report = capture(&table).exchange(&program(), &p).unwrap();
     close(report.ports[2].amount, 4.);
     close(report.cost, 24.5);
 }
@@ -363,7 +361,7 @@ fn generated_watts_can_supply_the_factory_and_do_not_count_as_demand() {
     let mut p = ports();
     p.pop();
     p[1].direction = ToFactory;
-    let report = exchange::solve(&capture(&table), &b.finish().unwrap(), &p).unwrap();
+    let report = capture(&table).exchange(&b.finish().unwrap(), &p).unwrap();
     close(report.ports[1].amount, 300_000.);
     close(report.limits[0].value, 0.);
     close(report.cost, 10.5); // 1.5 * 3 + 3 * 2
@@ -390,7 +388,7 @@ fn private_equalities_and_strict_sink_can_block_an_otherwise_free_disposal() {
         flow: item("part"),
         direction: ToFactory,
     }];
-    assert!(exchange::solve(&capture(&table), &model, &p).is_err());
+    assert!(capture(&table).exchange(&model, &p).is_err());
     p.push(Port {
         row: "waste".into(),
         location: None,
@@ -398,12 +396,9 @@ fn private_equalities_and_strict_sink_can_block_an_otherwise_free_disposal() {
         flow: item("ingot"),
         direction: ToFactory,
     });
-    assert!(exchange::solve(&capture(&table), &model, &p).is_err());
+    assert!(capture(&table).exchange(&model, &p).is_err());
     table.strict_sink = false;
-    close(
-        exchange::solve(&capture(&table), &model, &p).unwrap().cost,
-        4.,
-    );
+    close(capture(&table).exchange(&model, &p).unwrap().cost, 4.);
 }
 
 #[test]
@@ -425,7 +420,7 @@ fn a_port_is_not_an_unlimited_source_even_for_a_tiny_input() {
         )
         .unwrap();
         let model = b.finish().unwrap();
-        let result = exchange::solve(&capture(&table), &model, &p);
+        let result = capture(&table).exchange(&model, &p);
         assert!(result.is_err(), "free ore at {ore}: {result:?}");
     }
 }
@@ -505,7 +500,7 @@ fn stale_machine_caps_cannot_disappear_in_joint_optimization() {
         max: Some(0.),
         penalty: None,
     }];
-    let err = exchange::solve(&capture(&table), &program(), &ports()).unwrap_err();
+    let err = capture(&table).exchange(&program(), &ports()).unwrap_err();
     assert!(err.to_string().contains("uncomon"), "{err}");
 }
 
@@ -513,7 +508,7 @@ fn stale_machine_caps_cannot_disappear_in_joint_optimization() {
 fn bindings_are_typed_and_require_one_unambiguous_direction() {
     let mut table = factory();
     let model = program();
-    let fail = |ports: &[Port]| assert!(exchange::solve(&capture(&table), &model, ports).is_err());
+    let fail = |ports: &[Port]| assert!(capture(&table).exchange(&model, ports).is_err());
     fail(&[]);
     let mut p = ports();
     assert_eq!(p[0].expected_unit().unwrap(), "item/s");
@@ -540,5 +535,5 @@ fn bindings_are_typed_and_require_one_unambiguous_direction() {
     p[0].direction = ToFactory;
     fail(&p);
     table.strict_source = false;
-    assert!(exchange::solve(&capture(&table), &model, &ports()).is_err());
+    assert!(capture(&table).exchange(&model, &ports()).is_err());
 }

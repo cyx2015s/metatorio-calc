@@ -1,11 +1,12 @@
 //! External planners get no write handle. Choose physical configurations
 //! in one batch, subject to the game's own eligibility and persisted limits.
 use super::*;
+use metatorio_factorio_engine::{PlanMethod, SolveStatus};
 use metatorio_factorio_model::ExternalInput;
 
+use metatorio_factorio_engine::column_gen::solve_autoplan_column_gen;
+use metatorio_factorio_engine::planning::{Job, Planner, Planning, Verified};
 use metatorio_factorio_project::ScopeAction;
-use metatorio_runtime::column_gen::solve_autoplan_column_gen;
-use metatorio_runtime::solve::planning::{Job, Planner, Planning, Verified};
 
 struct NoModules;
 fn empty_slots(row: metatorio_core::mechanic::MechanicComponents<'_>) -> bool {
@@ -261,8 +262,10 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
         .collect::<Vec<_>>();
     loads.sort();
     assert_eq!(loads, [0, 1, 2]);
-    let (ordinary, cost, stats) = solve_autoplan_column_gen(&f, |_, _| {}).unwrap();
-    let (located, value, other) = solve_autoplan_column_gen(&u, |_, _| {}).unwrap();
+    let (ordinary, cost, stats) =
+        solve_autoplan_column_gen(&f.factory_inputs(), |_, _| {}).unwrap();
+    let (located, value, other) =
+        solve_autoplan_column_gen(&u.factory_inputs(), |_, _| {}).unwrap();
     assert_eq!([cost, value], [1.; 2]);
     for stat in [stats, other] {
         assert_eq!(stat.phase1_rounds, 0, "{stat:?}");
@@ -319,7 +322,8 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
     })
     .unwrap();
     rt.install_games(factorio::bundled()).unwrap();
-    let (rows, cost, stats) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
+    let (rows, cost, stats) =
+        solve_autoplan_column_gen(&factory.factory_inputs(), |_, _| {}).unwrap();
     assert_eq!(cost, 7.);
     assert!(stats.added_columns > 0 && counter.cost.load(Ordering::SeqCst) > 0);
     let [ordinary] = rows.as_slice() else {
@@ -329,7 +333,8 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
     assert_eq!(winner.kind, MechanicKind::Recipe);
     assert_eq!(winner.machine.unwrap().id, "compact");
     let before = counter.cost.load(Ordering::SeqCst);
-    let (rows, cost, stats) = solve_autoplan_column_gen(&universe, |_, _| {}).unwrap();
+    let (rows, cost, stats) =
+        solve_autoplan_column_gen(&universe.factory_inputs(), |_, _| {}).unwrap();
     assert_eq!(cost, 7.);
     assert!(stats.added_columns > 0 && counter.cost.load(Ordering::SeqCst) > before);
     assert_eq!(rows.as_slice(), std::slice::from_ref(ordinary));
@@ -340,8 +345,10 @@ fn rejected_before_master(rt: &Runtime, reason: &str) {
     let f = rt.factory_snapshot(P, F).unwrap();
     let u = rt.factory_snapshot(P, U).unwrap();
     for error in [
-        solve_autoplan_column_gen(&f, |_, _| panic!("unexpected master")).unwrap_err(),
-        solve_autoplan_column_gen(&u, |_, _| panic!("unexpected master")).unwrap_err(),
+        solve_autoplan_column_gen(&f.factory_inputs(), |_, _| panic!("unexpected master"))
+            .unwrap_err(),
+        solve_autoplan_column_gen(&u.factory_inputs(), |_, _| panic!("unexpected master"))
+            .unwrap_err(),
     ] {
         let refusal = metatorio_factorio_model::Diagnostic::from(error);
         assert!(refusal.reason.is_none(), "provider checks precede the LP");
@@ -438,11 +445,11 @@ fn soft_machine_caps_and_hard_cost_floors_use_the_selected_pricer() {
     install(&mut rt, vec![soft.clone()]);
     let f = rt.factory_snapshot(P, F).unwrap();
     let u = rt.factory_snapshot(P, U).unwrap();
-    let (_, cost, stats) = solve_autoplan_column_gen(&f, |_, _| {}).unwrap();
+    let (_, cost, stats) = solve_autoplan_column_gen(&f.factory_inputs(), |_, _| {}).unwrap();
     assert_eq!(cost, 6.);
     assert!(stats.added_columns > 0 && provider.cost.load(Ordering::SeqCst) > 0);
     let before = provider.cost.load(Ordering::SeqCst);
-    let (_, cost, stats) = solve_autoplan_column_gen(&u, |_, _| {}).unwrap();
+    let (_, cost, stats) = solve_autoplan_column_gen(&u.factory_inputs(), |_, _| {}).unwrap();
     assert_eq!(cost, 6.);
     assert!(stats.added_columns > 0 && provider.cost.load(Ordering::SeqCst) > before);
 
@@ -455,10 +462,7 @@ fn soft_machine_caps_and_hard_cost_floors_use_the_selected_pricer() {
                 // or the hard lower bound on the unpenalized cost.
                 assert_eq!(report.plan.objective, 6.);
                 assert_eq!(
-                    matches!(
-                        report.plan.method,
-                        solve::PlanMethod::ColumnGeneration { .. }
-                    ),
+                    matches!(report.plan.method, PlanMethod::ColumnGeneration { .. }),
                     mode == PlanMode::Optimized,
                     "{report:?}"
                 );
@@ -502,7 +506,17 @@ fn soft_machine_caps_and_hard_cost_floors_use_the_selected_pricer() {
     );
     let f = rt.factory_snapshot(P, F).unwrap();
     let u = rt.factory_snapshot(P, U).unwrap();
-    assert_eq!(solve_autoplan_column_gen(&f, |_, _| {}).unwrap().1, 6.);
-    assert_eq!(solve_autoplan_column_gen(&u, |_, _| {}).unwrap().1, 6.);
+    assert_eq!(
+        solve_autoplan_column_gen(&f.factory_inputs(), |_, _| {})
+            .unwrap()
+            .1,
+        6.
+    );
+    assert_eq!(
+        solve_autoplan_column_gen(&u.factory_inputs(), |_, _| {})
+            .unwrap()
+            .1,
+        6.
+    );
     check(&mut rt);
 }

@@ -2,10 +2,11 @@ use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{GeneratorMechanic, ItemFuelMechanic, LocalActivity};
+use metatorio_factorio_engine::SolveStatus;
+use metatorio_factorio_engine::column_gen::solve_autoplan_column_gen;
 use metatorio_factorio_model::FlowTarget;
 use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_model::budget::{Budget, Indicator};
-use metatorio_runtime::column_gen::solve_autoplan_column_gen;
 
 fn air() -> DualVar {
     DualVar::pollution("pollution".into())
@@ -191,7 +192,8 @@ fn generated_and_physical_plans_pay_the_same_actual_generator_emissions() {
     let manual = fixed(&mut rt);
     check(&rt, &manual, "wheel", fuel, 1.);
     let snapshot = rt.factory_snapshot(P, U).unwrap();
-    let (_, cg_cost, stats) = solve_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
+    let (_, cg_cost, stats) =
+        solve_autoplan_column_gen(&snapshot.factory_inputs(), |_, _| {}).unwrap();
     check_cost(cg_cost, 31.);
     PlanMode::Physical.install(&mut rt);
     let full = plan(&mut rt);
@@ -201,11 +203,11 @@ fn generated_and_physical_plans_pay_the_same_actual_generator_emissions() {
     check(&rt, &generated, "wheel", fuel, 1.);
     assert!(matches!(
         generated.0.report.plan.as_ref().unwrap().method,
-        metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+        metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
     ));
     assert_eq!(
         full.0.report.plan.as_ref().unwrap().method,
-        metatorio_runtime::solve::PlanMethod::Enumerated
+        metatorio_factorio_engine::PlanMethod::Enumerated
     );
     assert_eq!(
         generated
@@ -242,7 +244,7 @@ fn the_cap_selects_an_expensive_clean_generator_only_for_the_actual_dirty_item()
             assert!(
                 matches!(
                     report.plan.as_ref().unwrap().method,
-                    metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                    metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
                 ),
                 "{report:?}"
             );

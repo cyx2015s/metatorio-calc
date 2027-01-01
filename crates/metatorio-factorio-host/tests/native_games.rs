@@ -216,11 +216,10 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
         const ID: &'static str = "audit";
         type Provider = bool;
     }
-    impl Operation for Audit {
-        type Document = factorio::Project;
+    impl Operation<factorio::Project> for Audit {
         type Input = metatorio_games::Empty;
         fn invoke<'a>(
-            doc: &'a Self::Document,
+            doc: &'a factorio::Project,
             check: metatorio_games::Selected<'a, Self>,
             _: Self::Input,
         ) -> Result<impl metatorio_games::Response + 'a, String> {
@@ -248,12 +247,14 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     let rating = 17;
     let mut app = App::new().add(factorio::install_game);
     app.provide::<Service>(
-        Service::command::<Audit>("Audit", "Factory checks").prepare(move |slots| {
-            slots.provide::<dyn metatorio_factorio_catalog::CatalogPass>(Node::new(
-                "receipt",
-                Box::new(Audit(rating)),
-            ))
-        }),
+        Service::command::<factorio::Project, Audit>("Audit", "Factory checks").prepare(
+            move |slots| {
+                slots.provide::<dyn metatorio_factorio_catalog::CatalogPass>(Node::new(
+                    "receipt",
+                    Box::new(Audit(rating)),
+                ))
+            },
+        ),
     );
     let games = app.try_finish(Games::assemble).unwrap();
     let absent = |games: &Games| {

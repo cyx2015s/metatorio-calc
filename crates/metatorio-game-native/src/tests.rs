@@ -429,8 +429,7 @@ fn a_public_command_keeps_the_installation_index_of_each_active_contributor() {
         const COMPOSE: bool = true;
         type Provider = &'static str;
     }
-    impl Operation for Pigments {
-        type Document = Note;
+    impl Operation<Note> for Pigments {
         type Input = Empty;
         fn supports(note: &Note, selected: Selected<'_, Self>) -> Result<(), String> {
             if note.1 == 7 && selected.id() == "red" {
@@ -448,7 +447,10 @@ fn a_public_command_keeps_the_installation_index_of_each_active_contributor() {
     }
     let mut app = App::new();
     app.provide::<Game>(Game::document::<Note>("Note", "plain text"));
-    app.provide::<Service>(Service::command::<Pigments>("Ink", "Inspect one pigment"));
+    app.provide::<Service>(Service::command::<Note, Pigments>(
+        "Ink",
+        "Inspect one pigment",
+    ));
     for (id, name) in [("red", "carmine"), ("green", "jade"), ("blue", "indigo")] {
         app.provide::<Provider>(Provider::new::<Pigments>(id, name, "ink", Arc::new(name)));
     }
@@ -556,8 +558,7 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
             Ok((next != self.0).then(|| Card(next, self.1.clone())))
         }
     }
-    impl Editor for Rename {
-        type Document = Card;
+    impl Editor<Card> for Rename {
         type Change = String;
         fn edit(
             _: &Card,
@@ -576,8 +577,7 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
         const ID: &'static str = "number";
         type Provider = ();
     }
-    impl Operation for Number {
-        type Document = Card;
+    impl Operation<Card> for Number {
         type Input = u64;
         fn invoke<'a>(
             _: &'a Card,
@@ -587,11 +587,11 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
             Ok(number)
         }
     }
-    impl Proposal for Number {
+    impl Proposal<Card> for Number {
         const LABEL: &'static str = "采用编号";
         fn prepare<'a>(
             card: &'a Card,
-            draft: &mut <Self::Document as Editable>::Draft<'_>,
+            draft: &mut <Card as Editable>::Draft<'_>,
             selected: Selected<'a, Self>,
             number: u64,
         ) -> Result<impl Response + 'a, String> {
@@ -601,8 +601,8 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
     }
     let mut app = App::new();
     app.provide::<Game>(Game::writable::<Card>("Card", "test"));
-    app.provide::<Service>(Service::editor::<Rename>("Rename", "test"));
-    app.provide::<Service>(Service::proposal::<Number>("Number", "test"));
+    app.provide::<Service>(Service::editor::<Card, Rename>("Rename", "test"));
+    app.provide::<Service>(Service::proposal::<Card, Number>("Number", "test"));
     app.provide::<Provider>(
         Provider::new::<Number>("serial", "Serial", "test", Arc::new(())).preferred(),
     );

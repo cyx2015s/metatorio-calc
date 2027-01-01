@@ -5,8 +5,8 @@
 mod tests;
 
 use super::{McpError, Page, PageReport};
+use metatorio_factorio_engine::{SolveDiagnostics, SolveResult, SolveStatus};
 use metatorio_factorio_model::Diagnostic;
-use metatorio_runtime::{SolveResult, SolveStatus, solve::SolveDiagnostics};
 use serde_json::{Value, json};
 
 /// Both factory and mechanic views can include a recomputation. Record it

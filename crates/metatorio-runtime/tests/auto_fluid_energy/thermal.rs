@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::FlowTarget;
 
 #[test]

@@ -3,63 +3,56 @@
 //! supports and return one. The host keeps ownership of the physical rows,
 //! objective, budgets, verification and publication guard.
 use super::*;
-use crate::FactorySnapshot;
 use metatorio_core::PlanColumn;
 use metatorio_factorio_model::{
-    FactoryId,
     budget::Budget,
     plan::{Candidate, PlanEntry},
 };
-use metatorio_games::{Capability, Games, Provider, Service};
+use metatorio_games::{Capability, Games, Provider};
 
 use std::marker::PhantomData;
 
-impl FactorySnapshot {
-    /// The explicit CG entry and the registered planner validate the same
-    /// immutable frame. An empty order cannot hide duplicate purchase prices.
-    pub(crate) fn check_automatic(&self) -> Result<(), RuntimeError> {
-        let frame = self.frame();
-        if frame.targets.is_empty()
-            && frame.target_expressions.is_empty()
-            && frame.budgets.is_empty()
-        {
-            metatorio_factorio_model::supply::explicit_prices(&frame.external_inputs)?;
-            return Err(RuntimeError::InvalidOperation(
-                "自动规划需要生产目标、目标表达式或预算",
-            ));
-        }
-        metatorio_factorio_model::validate::validate_budgets(&self.store, &frame.budgets)?;
-        metatorio_factorio_model::validate::profile::frame_profile(&self.store, frame, false)?;
-        self.check_replacement()
+/// The explicit CG entry and the registered planner validate the same
+/// immutable frame. An empty order cannot hide duplicate purchase prices.
+pub(crate) fn check_automatic(inputs: &FactoryInputs<'_>) -> Result<(), RuntimeError> {
+    let frame = inputs.frame();
+    if frame.targets.is_empty() && frame.target_expressions.is_empty() && frame.budgets.is_empty() {
+        metatorio_factorio_model::supply::explicit_prices(&frame.external_inputs)?;
+        return Err(RuntimeError::InvalidOperation(
+            "自动规划需要生产目标、目标表达式或预算",
+        ));
     }
+    metatorio_factorio_model::validate::validate_budgets(inputs.store, &frame.budgets)?;
+    metatorio_factorio_model::validate::profile::frame_profile(inputs.store, frame, false)?;
+    check_replacement(inputs)
+}
 
-    /// Preserved rows must work even at zero load. A missing process
-    /// revision always requires a repair or an explicit disable.
-    pub(super) fn check_replacement(&self) -> Result<(), RuntimeError> {
-        let preserve = self.selected.planning.preserve_existing_mechanics;
-        let home = self.frame().environment.default_location();
-        self.frame().enabled_rows().try_for_each(|row| {
-            let (location, content) = row.mechanic.parts();
-            if preserve || content.process.is_some() {
-                metatorio_factorio_model::validate::configured_components(
-                    &self.store,
-                    row.id,
-                    content,
-                )?;
-            }
-            if content.process.is_some() {
-                // A valid provider key alone does not guarantee that the
-                // saved payload and endpoints still exist in this catalog.
-                metatorio_core::expand::validate_instance(
-                    &self.store,
-                    content,
-                    location.or(home.as_ref()),
-                )
-                .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", row.id.0)))?;
-            }
-            Ok(())
-        })
-    }
+/// Preserved rows must work even at zero load. A missing process
+/// revision always requires a repair or an explicit disable.
+pub fn check_replacement(inputs: &FactoryInputs<'_>) -> Result<(), RuntimeError> {
+    let preserve = inputs.rules.planning.preserve_existing_mechanics;
+    let home = inputs.frame().environment.default_location();
+    inputs.frame().enabled_rows().try_for_each(|row| {
+        let (location, content) = row.mechanic.parts();
+        if preserve || content.process.is_some() {
+            metatorio_factorio_model::validate::configured_components(
+                inputs.store,
+                row.id,
+                content,
+            )?;
+        }
+        if content.process.is_some() {
+            // A valid provider key alone does not guarantee that the
+            // saved payload and endpoints still exist in this catalog.
+            metatorio_core::expand::validate_instance(
+                inputs.store,
+                content,
+                location.or(home.as_ref()),
+            )
+            .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", row.id.0)))?;
+        }
+        Ok(())
+    })
 }
 
 /// Which candidate model actually produced the plan. An optimized request
@@ -277,13 +270,6 @@ pub trait Planner: Send + Sync {
     fn plan<'a>(&self, job: Job<'a>) -> Result<Verified<'a>, RuntimeError>;
 }
 
-pub fn install_service(app: &mut ecs_app::App) {
-    app.provide::<Service>(
-        Service::proposal::<Planning>("自动规划", "在独立快照上选择可行生产方式，核对后一次写入")
-            .requires::<metatorio_factorio_candidates::equipment::Candidates>(),
-    );
-}
-
 pub fn install_providers(app: &mut ecs_app::App) {
     app.provide::<Provider>(
         Provider::new::<Planning>(
@@ -319,7 +305,7 @@ impl Planner for Physical {
 /// One provider call per planning request. Results cannot outlive the
 /// originating request or be manufactured from serialized rows.
 pub struct Job<'a> {
-    source: &'a FactorySnapshot,
+    source: &'a FactoryInputs<'a>,
     progress: &'a mut dyn FnMut(AutoPlanProgress),
 }
 
@@ -346,12 +332,8 @@ impl Verified<'_> {
 pub type Candidates<'a> = dyn ExactSizeIterator<Item = Candidate<'a>> + 'a;
 
 impl<'a> Job<'a> {
-    pub fn inputs(&self) -> (&'a ProjectSnapshot, FactoryId) {
-        self.source.inputs()
-    }
-
-    pub fn accessibility(&self) -> &Accessibility {
-        self.inputs().0.resolve_accessibility()
+    pub fn inputs(&self) -> &'a FactoryInputs<'a> {
+        self.source
     }
 
     /// The normal optimized path. Pricing and family generation are
@@ -380,7 +362,7 @@ impl<'a> Job<'a> {
         let source = self.source;
         let (rows, report) =
             with_planning_notices(plan_factory(source, &mut *self.progress, search), |rows| {
-                source.planning_notices(rows)
+                planning_notices(source, rows)
             })?;
         Ok(Verified {
             request: PhantomData,
@@ -476,26 +458,25 @@ pub fn check_available(games: &Games) -> Result<(), String> {
     games.select::<Planning>(None).map(|_| ())
 }
 
-pub(super) fn run(
-    source: &FactorySnapshot,
+pub fn run(
+    source: &FactoryInputs<'_>,
     progress: impl FnMut(AutoPlanProgress),
 ) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
-    let (inputs, _) = source.inputs();
-    let planner = inputs
-        .games
+    let planner = source
+        .games()
         .select::<Planning>(None)
         .map_err(RuntimeError::InvalidValue)?;
     run_with(source, planner.provider, progress)
 }
 
-pub(super) fn run_with(
-    source: &FactorySnapshot,
+pub fn run_with(
+    source: &FactoryInputs<'_>,
     planner: &dyn Planner,
     mut progress: impl FnMut(AutoPlanProgress),
 ) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
-    source.check_automatic()?;
+    check_automatic(source)?;
     // Planner::plan must work for every lifetime of this local borrow,
     // independent of both the provider and the longer-lived snapshot.
     let verified = planner.plan(Job {
@@ -504,4 +485,284 @@ pub(super) fn run_with(
     })?;
     check_solve_cancelled()?;
     Ok((verified.rows, verified.report))
+}
+
+// Explain the same exclusions for full search and quotes of additional rows.
+pub(crate) fn module_notices(inputs: &FactoryInputs<'_>) -> Vec<String> {
+    let access = inputs.access;
+    let mut notes = Vec::new();
+    for (index, module) in inputs.rules.planning.enumerate_modules.iter().enumerate() {
+        if access.module_locked(&module.id) {
+            notes.push(format!(
+                "枚举插件 {} 未参与规划，里程碑已锁定插件 {}",
+                index + 1,
+                module.id
+            ));
+        }
+    }
+    for (index, plan) in inputs.rules.planning.enumerate_beacons.iter().enumerate() {
+        if let Err(error) =
+            metatorio_factorio_candidates::check_beacon_plan(inputs.store, plan, Some(access))
+        {
+            notes.push(format!("插件塔方案 {} 未参与规划，{error}", index + 1));
+        }
+    }
+    notes
+}
+fn with_planning_notices<T>(
+    mut result: Result<(Vec<T>, AutoPlanReport), RuntimeError>,
+    notices: impl FnOnce(&[T]) -> Vec<String>,
+) -> Result<(Vec<T>, AutoPlanReport), RuntimeError> {
+    check_solve_cancelled()?;
+    match &mut result {
+        Ok((selected, report)) => report.planning_notices.extend(notices(selected)),
+        Err(err) => {
+            let message = match err {
+                RuntimeError::Diagnostic(diagnostic) => &mut diagnostic.message,
+                RuntimeError::InvalidValue(message) => message,
+                _ => return result,
+            };
+            for notice in notices(&[]) {
+                message.push('\n');
+                message.push_str(&notice);
+            }
+        }
+    }
+    check_solve_cancelled()?;
+    result
+}
+
+pub(crate) fn planning_notices(inputs: &FactoryInputs<'_>, selected: &[PlanColumn]) -> Vec<String> {
+    let access = inputs.access;
+    let mut notes = metatorio_factorio_candidates::fluids::planning_notices(
+        inputs.store,
+        access,
+        inputs.rules.planning.ignore_surface_conditions,
+        None,
+        inputs
+            .frame()
+            .balance_keys()
+            .map(|e| (e.location.as_ref(), &e.flow)),
+        selected.iter().map(|m| &m.activity),
+    );
+    notes.extend(module_notices(inputs));
+    if !inputs.rules.planning.ignore_surface_conditions {
+        let detail = existing_recipe_surface_note(inputs.store, inputs.frame());
+        if !detail.is_empty() {
+            notes.push(detail.trim_start_matches('；').to_owned());
+        }
+    }
+    notes
+}
+
+/// A saved scope can request a backend missing from this host. Reject that
+/// before visiting the physical catalogue, even for a pure supply problem.
+fn planning_backend(
+    inputs: &FactoryInputs<'_>,
+    search: &planning::Search<'_>,
+) -> Result<Vec<String>, RuntimeError> {
+    let solver = inputs.rules.solver;
+    if !solver.is_available() {
+        return Err(RuntimeError::Diagnostic(Box::new(
+            metatorio_factorio_model::Diagnostic::failed_plan(
+                FailureReason::Backend,
+                solver.unavailable_reason(),
+            ),
+        )));
+    }
+    // Cargo may link HiGHS through another crate without enabling this
+    // runtime's own Factorio pricing adapter.
+    if !cfg!(feature = "highs")
+        && solver == metatorio_solver::LpSolver::Highs
+        && matches!(search, planning::Search::Optimized)
+    {
+        return Ok(vec!["当前构建未启用列生成，改用完整候选模型。".to_owned()]);
+    }
+    Ok(Vec::new())
+}
+
+pub(crate) fn planning_failure(
+    reason: FailureReason,
+    description: String,
+    no_provider: Vec<metatorio_core::Resource>,
+    no_consumer: Vec<metatorio_core::Resource>,
+) -> metatorio_factorio_model::Diagnostic {
+    let mut diagnostic = metatorio_factorio_model::Diagnostic::failed_plan(
+        reason,
+        format!("自动规划未求解：{description}"),
+    );
+    diagnostic.no_provider = no_provider.into_iter().map(Into::into).collect();
+    diagnostic.no_consumer = no_consumer.into_iter().map(Into::into).collect();
+    diagnostic
+}
+
+fn plan_factory(
+    inputs: &FactoryInputs<'_>,
+    mut progress: impl FnMut(AutoPlanProgress),
+    search: planning::Search<'_>,
+) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
+    check_solve_cancelled()?;
+    progress(AutoPlanProgress {
+        stage: AutoPlanStage::Enumerating,
+        ..AutoPlanProgress::preparing()
+    });
+    let mut planning_notices = planning_backend(inputs, &search)?;
+
+    let frame = inputs.frame();
+    let failure = planning_failure;
+    #[cfg(feature = "highs")]
+    if matches!(search, planning::Search::Optimized)
+        && let Some(pricing) = crate::column_gen::selected_pricing(inputs, &mut planning_notices)?
+    {
+        progress(AutoPlanProgress {
+            stage: AutoPlanStage::Building,
+            ..AutoPlanProgress::preparing()
+        });
+        let result =
+            crate::column_gen::plan_selected(inputs, pricing.provider, |variables, constraints| {
+                progress(AutoPlanProgress::sized(
+                    AutoPlanStage::Solving,
+                    metatorio_production::ProblemSize {
+                        variables,
+                        constraints,
+                    },
+                ));
+            });
+        if let Some((used, cost, stats)) =
+            crate::column_gen::automatic(result, &frame.budgets, &mut planning_notices, &failure)?
+        {
+            if std::env::var_os("METATORIO_CG_TRACE").is_some() {
+                eprintln!("[CG] cost={cost} {stats:?}");
+            }
+            let report = AutoPlanReport::generated(stats, pricing.id(), used.len(), cost);
+            return Ok((used, report));
+        }
+    }
+    let selected_support = matches!(search, planning::Search::Select(_));
+    let mut enumeration = search.enumeration();
+    let (mut temp, notes) =
+        inputs.enumerate_frame(MeasuredGrades::saved(&frame.budgets), &mut enumeration)?;
+    planning_notices.extend(notes);
+    search.filter(&mut temp.mechanics, inputs, &mut planning_notices)?;
+    progress(AutoPlanProgress {
+        stage: AutoPlanStage::Building,
+        ..AutoPlanProgress::preparing()
+    });
+    check_solve_cancelled()?;
+    let (problem, routing) = crate::compile::build_problem(
+        inputs,
+        &temp,
+        temp.budgets.iter().map(|budget| &budget.metric),
+        &enumeration,
+        None,
+        None,
+    )?;
+    planning::CandidateModel {
+        problem,
+        routing,
+        budgets: &temp.budgets,
+        method: PlanMethod::enumerated(selected_support, enumeration.compact()),
+        planning_notices,
+    }
+    .solve(
+        progress,
+        |id| support::located_candidate(&temp.mechanics, id),
+        |id, row| enumeration.restore_located(id, row),
+        failure,
+        |used, witnesses, expected| support::verify(inputs, used, witnesses.iter(), expected),
+    )
+}
+/// 手动工厂允许地表条件例外，自动枚举严格遵守条件。仅在手动求解失败时说明差异。
+fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) -> String {
+    let mut rejected = Vec::new();
+    for entry in factory.mechanics.iter().filter(|entry| entry.enabled) {
+        let Some(work) = entry.mechanic.components().recipe else {
+            continue;
+        };
+        let (planet, surface) = entry
+            .mechanic
+            .location()
+            .map(metatorio_core::Location::environment)
+            .unwrap_or((
+                factory.environment.planet.as_deref(),
+                factory.environment.surface.as_deref(),
+            ));
+        let Some(properties) =
+            metatorio_core::planet::surface_properties_of(store, planet, surface)
+        else {
+            continue;
+        };
+        let Some(recipe) = store
+            .get(PrototypeGroup::Recipe, &work.id)
+            .and_then(|record| record.component::<metatorio_data::RecipeComponent>())
+        else {
+            continue;
+        };
+        if !metatorio_core::planet::surface_condition_satisfied(
+            store,
+            &recipe.surface_conditions,
+            &properties,
+        ) {
+            let message = format!(
+                "{}：{}",
+                work.id,
+                recipe
+                    .surface_conditions
+                    .iter()
+                    .map(metatorio_factorio_catalog::prototype::surface_condition_text)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            );
+            if !rejected.contains(&message) {
+                rejected.push(message);
+            }
+        }
+    }
+    if rejected.is_empty() {
+        return String::new();
+    }
+    format!(
+        "；现有工厂配方不满足当前星球/地表条件，自动规划未枚举这些配方（手动重算不执行此过滤）：{}",
+        rejected.join("；")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metatorio_core::{IdWithQuality, LocalActivity};
+    use serde_json::json;
+
+    #[test]
+    fn failed_planning_explains_existing_recipe_surface_mismatch() {
+        let store=PrototypeStore::load(&json!({
+            "recipe":{"space-only":{"type":"recipe","name":"space-only","ingredients":[],"results":[],"surface_conditions":[{"property":"gravity","min":0,"max":0}]}},
+            "planet":{"nauvis":{"type":"planet","name":"nauvis","surface_properties":{"gravity":10}}},
+            "surface":{"space-platform":{"type":"surface","name":"space-platform","surface_properties":{"gravity":0}}}
+        })).unwrap();
+        let mut factory = FactoryFrame::default();
+        factory.environment.planet = Some("nauvis".into());
+        factory
+            .mechanics
+            .push(metatorio_factorio_model::ProductionEntry {
+                id: MechanicId(1),
+                enabled: true,
+                mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
+                    recipe: IdWithQuality::new("space-only", "normal"),
+                    machine: IdWithQuality::new("machine", "normal"),
+                    module_config: Default::default(),
+                    fuel: None,
+                })
+                .into(),
+            });
+        let note = existing_recipe_surface_note(&store, &factory);
+        assert!(note.contains("space-only") && note.contains("gravity"));
+        factory.environment.planet = None;
+        factory.environment.surface = Some("space-platform".into());
+        assert!(existing_recipe_surface_note(&store, &factory).is_empty());
+        factory.environment.surface = None;
+        factory.environment.planet = Some("nauvis".into());
+        factory.mechanics[0].enabled = false;
+        assert!(existing_recipe_surface_note(&store, &factory).is_empty());
+    }
 }

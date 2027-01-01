@@ -8,7 +8,7 @@ use std::time::Duration;
 #[cfg(feature = "highs")]
 use std::time::Instant;
 #[cfg(feature = "highs")]
-use {metatorio_factorio_project::settings::fields, metatorio_runtime::SolveStatus};
+use {metatorio_factorio_engine::SolveStatus, metatorio_factorio_project::settings::fields};
 
 // Keep protocol and standalone validation tests on every backend.
 // Calls through auto_plan, including rejected requests, require HiGHS in tests.
@@ -204,7 +204,7 @@ fn export_for_comparison(state: &FactorioEditor) -> metatorio_factorio_project::
 #[cfg(feature = "highs")]
 fn assert_solved(mcp: &FactoryTools, ids: &Value, state: &Value) -> f64 {
     assert_eq!(state["auto_plan"]["status"], "done", "{state}");
-    let result: metatorio_runtime::SolveResult =
+    let result: metatorio_factorio_engine::SolveResult =
         serde_json::from_value(state["auto_plan"]["result"].clone()).unwrap();
     assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
     let SolveStatus::Solved {

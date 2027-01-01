@@ -159,7 +159,7 @@ pub(super) fn offers(
                 } else {
                     blocked = true;
                 }
-            } else if !s.prices.contains_key(key) && !crate::solve::unconstrained_flow(key.flow()) {
+            } else if !s.prices.contains_key(key) && !crate::unconstrained_flow(key.flow()) {
                 unknown = true;
             }
         }

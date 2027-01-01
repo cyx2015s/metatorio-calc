@@ -10,6 +10,7 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_model::{MechanicId, ProjectId};
 use metatorio_factorio_project::{
@@ -17,7 +18,7 @@ use metatorio_factorio_project::{
     document::AppDocument,
     state::{DisplayAnnotation, RowAnnotation, SessionComponent},
 };
-use metatorio_runtime::{Runtime, SolveStatus};
+use metatorio_runtime::Runtime;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

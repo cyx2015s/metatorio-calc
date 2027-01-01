@@ -4,13 +4,14 @@ use metatorio_core::{
     Temperature, dual_var::role as port,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::{SolveResult, SolveStatus};
 use metatorio_factorio_model::{FactoryId, MechanicId, ProductionEntry, ProjectId};
 use metatorio_factorio_network::{FactoryGraph, extract_factory_graph, partition};
 use metatorio_factorio_output::Settlement;
 use metatorio_factorio_project::{AppDocument, FactoryDocument, ProjectDocument};
 use metatorio_network::{FlowEdge, Graph, Node, Role, SplitCostConfig, fafp_ns_partition};
 use metatorio_runtime::{
-    FactorySnapshot, Runtime, ScopedSolution, SolveResult, SolveStatus,
+    FactorySnapshot, Runtime, ScopedSolution,
     factorio::network::{FactoryClusterAnchor, FactoryClusterMember, Network},
 };
 use serde_json::{Value, json};
@@ -678,8 +679,8 @@ fn surplus_is_not_a_disposal_receipt() {
 
 #[test]
 fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
+    use metatorio_factorio_engine::analysis::SupplyUsage;
     use metatorio_production::{BalanceModel, ProductionSolution, Trade, analysis::Model};
-    use metatorio_runtime::analysis::SupplyUsage;
 
     // The editor has no sale command. Use the production adapter to settle
     // the same order under a contract to buy at least 5 and sell any excess.

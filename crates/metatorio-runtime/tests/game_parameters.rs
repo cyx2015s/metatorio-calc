@@ -349,8 +349,7 @@ mod shifts {
         name: String,
         batches: f64,
     }
-    impl Editor for Shift {
-        type Document = Project;
+    impl Editor<Project> for Shift {
         type Change = Change;
         fn edit(
             source: &Project,
@@ -388,7 +387,7 @@ mod shifts {
 
     fn installation() -> Games {
         let mut app = App::new().add(factorio::install_game);
-        app.provide::<Service>(Service::editor::<Shift>(
+        app.provide::<Service>(Service::editor::<Project, Shift>(
             "班次",
             "把一个班次的首个订单折算为每秒的目标",
         ));

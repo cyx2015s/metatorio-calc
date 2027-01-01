@@ -7,6 +7,10 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::{
+    SolveResult, SolveStatus,
+    analysis::{AnalysisQuery, AnalysisResult, PlanPoint, RecipeStatus},
+};
 use metatorio_factorio_model::{
     ExternalInput, ExternalInputId, FactoryId, FlowTarget, ProjectId, TargetId, budget::Indicator,
 };
@@ -14,10 +18,7 @@ use metatorio_factorio_project::{
     AppDocument, AppMessage, FactoryDocument, FactorySettings, HistoryAction, ProjectDocument,
     ProjectSettings, SettingAction, settings::fields, write_document_file,
 };
-use metatorio_runtime::{
-    Runtime, SolveResult, SolveStatus,
-    analysis::{AnalysisQuery, AnalysisResult, PlanPoint, RecipeStatus},
-};
+use metatorio_runtime::Runtime;
 use serde_json::Value;
 use std::{env, fs, path::PathBuf};
 

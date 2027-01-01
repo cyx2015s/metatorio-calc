@@ -9,13 +9,14 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
+use metatorio_factorio_engine::{SolveStatus, expand_located_mechanic};
 use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_model::{MechanicId, ProjectId};
 #[cfg(feature = "highs")]
 use metatorio_factorio_project::settings::fields;
 use metatorio_factorio_project::{AppMessage, document::AppDocument, state::read::ReadScope};
-use metatorio_runtime::{Runtime, SolveStatus, universe::expand_located_mechanic};
+use metatorio_runtime::Runtime;
 use serde_json::json;
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
@@ -497,7 +498,7 @@ fn project_price_overrides_roundtrip_and_reach_joint_planning() {
             },
         ] {
             assert!(
-                metatorio_runtime::universe::expand_located_mechanic_with_costs(
+                metatorio_factorio_engine::expand_located_mechanic_with_costs(
                     &store(),
                     &Default::default(),
                     &shipment(orbital_export()),
@@ -535,8 +536,8 @@ fn positive_export_price_avoids_surplus_without_strict_space_balance() {
 #[test]
 fn inventory_and_drop_share_effective_lifetime_but_exports_are_unaffected() {
     use metatorio_core::{Context, GameState, LocalActivity, SpoilMechanic, expand::expand};
+    use metatorio_factorio_engine::expand_located_mechanic_with_costs;
     use metatorio_factorio_model::OrbitalTransportCosts;
-    use metatorio_runtime::universe::expand_located_mechanic_with_costs;
     let store = PrototypeStore::load(&json!({
         "planet":{"a":{}},
         "item":{"food":{"stack_size":50,"weight":50000,"spoil_ticks":3600,"spoil_result":"waste"},

@@ -10,12 +10,13 @@ use planner::PlanMode;
 
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::{SolveResult, SolveStatus};
 use metatorio_factorio_model::{FactoryId, ProjectId, TargetId};
 use metatorio_factorio_project::ScopeAction;
 use metatorio_factorio_project::{
     AppMessage, ProjectImport, RecipeProductivity, SettingAction, TargetAction, settings::fields,
 };
-use metatorio_runtime::{Runtime, SolveResult, SolveStatus};
+use metatorio_runtime::Runtime;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -288,7 +289,7 @@ fn snapshot_quality_uses_its_own_rows_and_only_shared_siblings() {
 #[test]
 fn public_column_generation_uses_the_captured_scopes_reachability() {
     use metatorio_core::Accessible;
-    use metatorio_runtime::column_gen::solve_autoplan_column_gen;
+    use metatorio_factorio_engine::column_gen::solve_autoplan_column_gen;
     // No external Accessibility can bypass the bound graph. Use an enabled
     // recipe blocked by a milestone. An orphan with enabled=false cannot
     // become usable even with all_accessible, as it has no live grant.
@@ -296,7 +297,7 @@ fn public_column_generation_uses_the_captured_scopes_reachability() {
     let check = |snapshot: &FactorySnapshot, all: bool, cost: f64| {
         assert_eq!(snapshot.selected.settings.all_accessible, all);
         assert_eq!(snapshot.resolve_accessibility().is_accessible(&recipe), all);
-        let plan = solve_autoplan_column_gen(snapshot, |_, _| {});
+        let plan = solve_autoplan_column_gen(&snapshot.factory_inputs(), |_, _| {});
         if all {
             assert_eq!(plan.unwrap().1, cost);
         } else {
@@ -331,8 +332,8 @@ fn public_column_generation_uses_the_captured_scopes_reachability() {
 #[cfg(feature = "highs")]
 #[test]
 fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
+    use metatorio_factorio_engine::column_gen::solve_autoplan_column_gen;
     use metatorio_factorio_model::plan::PlanEntry;
-    use metatorio_runtime::column_gen::solve_autoplan_column_gen;
 
     let mut runtime = setup_with(|dump, raw| {
         raw["projects"][0]["settings"] = json!({"all_accessible": true});
@@ -394,7 +395,8 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
 
     // A new capture sees a cheaper recipe: four units per second at 0.25 each.
     let current = runtime.factory_snapshot(P, U).unwrap();
-    let (planned, cost, _) = solve_autoplan_column_gen(&current, |_, _| {}).unwrap();
+    let (planned, cost, _) =
+        solve_autoplan_column_gen(&current.factory_inputs(), |_, _| {}).unwrap();
     assert_eq!(recipe(&planned), "part");
     assert_eq!(cost, 0.25);
     assert_eq!(output(&current, "normal"), 4.);

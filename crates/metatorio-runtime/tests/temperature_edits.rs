@@ -12,6 +12,7 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::TemperatureEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic, SelectionEdit};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, TargetId,
 };

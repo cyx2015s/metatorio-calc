@@ -1,9 +1,10 @@
 use super::*;
 use metatorio_core::dual_var::role as port;
+use metatorio_factorio_engine::SolveStatus;
 
 #[test]
 fn a_preferred_drill_without_the_required_port_cannot_crowd_out_a_working_one() {
-    use metatorio_runtime::solve::PlanMethod;
+    use metatorio_factorio_engine::PlanMethod;
     let mut d = json!({
         "quality":{"normal":{"level":0}},"planet":{"nauvis":{}},
         "item":{"product":{"stack_size":10}},

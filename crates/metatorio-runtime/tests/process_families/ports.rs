@@ -2,6 +2,7 @@
 //! before it crosses belongs to the inlet circuit, including recovered heat.
 use super::*;
 use metatorio_core::Accessible;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::budget::{Budget, Indicator};
 use processes::{Declaration, DimensionValue, Dimensions, Inventory, Manifest, ResourceId};
 

@@ -2,9 +2,10 @@
 //! Svelte frontend sends (see metatorio-app/src/lib/runtime/types.ts) so a
 //! serde mismatch between frontend and backend fails here, not in the GUI.
 
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_project::message::{AppMessage, RuntimeCommand};
 use metatorio_factorio_project::settings::fields;
-use metatorio_runtime::solve::{Runtime, SolveStatus};
+use metatorio_runtime::solve::Runtime;
 use serde_json::json;
 
 const DEMO_DUMP: &str = include_str!("../../../assets/demo_dump.json");

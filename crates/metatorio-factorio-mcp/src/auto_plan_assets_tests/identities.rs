@@ -109,7 +109,7 @@ async fn auto_plan_writes_literal_and_unambiguous_target_identities() {
     let ids = start(&mcp, request).await;
     let state = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &state);
-    let result: metatorio_runtime::SolveResult =
+    let result: metatorio_factorio_engine::SolveResult =
         serde_json::from_value(state["auto_plan"]["result"].clone()).unwrap();
     assert_eq!(
         state["scope"]["targets"].as_array().unwrap().len(),

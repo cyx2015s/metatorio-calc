@@ -41,7 +41,7 @@ pub trait OrderEditor: Send + Sync {
     ) -> Result<(), String>;
 }
 
-impl WorksheetEditor for Orders {
+impl WorksheetEditor<Document> for Orders {
     fn worksheet(document: &Document, selected: Selected<'_, Self>) -> Result<Worksheet, String> {
         selected
             .provider
@@ -49,8 +49,7 @@ impl WorksheetEditor for Orders {
     }
 }
 
-impl Editor for Orders {
-    type Document = Document;
+impl Editor<Document> for Orders {
     type Change = Vec<RowEdit>;
 
     fn supports(_: &Document, selected: Selected<'_, Self>) -> Result<(), String> {

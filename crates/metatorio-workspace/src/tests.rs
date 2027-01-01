@@ -91,7 +91,7 @@ fn host() -> DocumentHost {
 fn registry() -> Games {
     let mut app = App::new();
     app.provide::<Game>(Game::writable::<Note>("Notes", "Test reader"));
-    app.provide::<Service>(Service::editor::<Rename>("Edit", "Change text"));
+    app.provide::<Service>(Service::editor::<Note, Rename>("Edit", "Change text"));
     app.provide::<Provider>(
         Provider::new::<Rename>("rename", "Rename", "Edit note text", Arc::new(())).preferred(),
     );
@@ -101,7 +101,10 @@ fn registry() -> Games {
         "Alternative name",
         Arc::new(()),
     ));
-    app.provide::<Service>(Service::proposal::<Repeat>("Repeat", "Repeat this note"));
+    app.provide::<Service>(Service::proposal::<Note, Repeat>(
+        "Repeat",
+        "Repeat this note",
+    ));
     app.provide::<Provider>(
         Provider::new::<Repeat>("repeat", "Repeat", "Copy", Arc::default()).preferred(),
     );
@@ -293,8 +296,7 @@ impl metatorio_games::Editable for Note {
         }))
     }
 }
-impl Editor for Rename {
-    type Document = Note;
+impl Editor<Note> for Rename {
     type Change = String;
 
     fn supports(note: &Note, selected: metatorio_games::Selected<'_, Self>) -> Result<(), String> {
@@ -580,8 +582,7 @@ impl Capability for Repeat {
     type Provider = std::sync::atomic::AtomicUsize;
 }
 
-impl metatorio_games::Operation for Repeat {
-    type Document = Note;
+impl metatorio_games::Operation<Note> for Repeat {
     type Input = usize;
     fn invoke<'a>(
         d: &'a Note,
@@ -592,11 +593,11 @@ impl metatorio_games::Operation for Repeat {
     }
 }
 
-impl metatorio_games::Proposal for Repeat {
+impl metatorio_games::Proposal<Note> for Repeat {
     const LABEL: &'static str = "Use";
     fn prepare<'a>(
         d: &'a Note,
-        text: &mut <Self::Document as metatorio_games::Editable>::Draft<'_>,
+        text: &mut <Note as metatorio_games::Editable>::Draft<'_>,
         selected: metatorio_games::Selected<'a, Self>,
         n: usize,
     ) -> Result<impl metatorio_games::Response + 'a, String> {

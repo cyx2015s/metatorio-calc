@@ -4,6 +4,7 @@ use metatorio_core::{Fuel, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, NewMechanic};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{ExternalInputId, MechanicId, TargetId};
 use metatorio_factorio_project::{AppDocument, AppMessage, ScopeAction, SettingAction, settings};
 use metatorio_runtime::*;

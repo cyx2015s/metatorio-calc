@@ -1,5 +1,7 @@
 use super::*;
 use metatorio_core::Resource;
+use metatorio_factorio_engine::SolveStatus;
+use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
 
 #[test]
 fn new_analysis_requests_require_named_bounds_without_changing_old_projects() {

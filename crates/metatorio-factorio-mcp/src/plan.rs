@@ -438,7 +438,7 @@ impl FactoryTools {
                 Admission::Start(request) => request,
             };
         // A disabled capability must not leave an empty project or job.
-        metatorio_runtime::solve::planning::check_available(
+        metatorio_factorio_engine::planning::check_available(
             &host
                 .games()
                 .map_err(|e| McpError::invalid_params(e, None))?,

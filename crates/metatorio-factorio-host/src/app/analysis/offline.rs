@@ -3,12 +3,10 @@
 
 use super::{AnalysisReport, AnalysisRequest};
 use metatorio_extensions::Distribution;
+use metatorio_factorio_engine::analysis::AnalysisQuery;
 use metatorio_factorio_model::{Diagnostic, FactoryId};
 use metatorio_factorio_project::ProjectImport;
-use metatorio_runtime::{
-    analysis::AnalysisQuery,
-    factorio::{Project, Selection},
-};
+use metatorio_runtime::factorio::{Project, Selection};
 use serde::Serialize;
 use std::path::Path;
 

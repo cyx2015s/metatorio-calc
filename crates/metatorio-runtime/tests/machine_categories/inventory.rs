@@ -1,6 +1,7 @@
 //! The oracle is a private Factorio factory, not a copy of slot allocation.
 use super::*;
 use metatorio_core::LocalActivity;
+use metatorio_factorio_engine::SolveStatus;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 #[test]

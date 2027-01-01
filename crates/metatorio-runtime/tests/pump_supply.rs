@@ -10,6 +10,7 @@ mod planner;
 mod sparse;
 use metatorio_factorio_catalog::preset::MechanicAction;
 use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{ExternalInputId, FactoryId, FlowTarget, MechanicId, TargetId};
 use metatorio_factorio_project::{
     AppDocument, AppMessage, ExternalInputAction, FactoryContextAction, ProjectDocument,

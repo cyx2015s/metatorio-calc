@@ -152,8 +152,7 @@ impl<C: Catalog> Capability for Browser<C> {
         dyn for<'a> Fn(&'a C::Document, Lookup) -> Result<C::Matches<'a>, String> + Send + Sync;
 }
 
-impl<C: Catalog> Operation for Browser<C> {
-    type Document = C::Document;
+impl<C: Catalog> Operation<C::Document> for Browser<C> {
     type Input = Lookup;
 
     fn input_schema() -> serde_json::Value {
@@ -182,7 +181,7 @@ impl<C: Catalog> Operation for Browser<C> {
 
 impl<C: Catalog> Browser<C> {
     pub fn service(description: &'static str) -> Service {
-        Service::command::<Self>("原型查询", description)
+        Service::command::<C::Document, Self>("原型查询", description)
     }
 
     pub fn install(

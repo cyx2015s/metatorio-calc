@@ -29,8 +29,7 @@ struct Reservation {
     measured: f64,
 }
 
-impl Editor for Reserve {
-    type Document = Document;
+impl Editor<Document> for Reserve {
     type Change = Reservation;
 
     fn edit(

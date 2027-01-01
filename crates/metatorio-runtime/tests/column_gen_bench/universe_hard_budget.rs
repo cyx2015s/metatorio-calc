@@ -9,11 +9,11 @@ use metatorio_core::{
     LocalActivity, Location, RecipeMechanic,
     process::{orbital_drop, orbital_export},
 };
+use metatorio_factorio_engine::{SolveStatus, column_gen::solve_autoplan_column_gen};
 use metatorio_factorio_model::ExternalInput;
 use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_model::FlowTarget;
 use metatorio_factorio_project::FactoryDocument;
-use metatorio_runtime::{SolveStatus, column_gen::solve_autoplan_column_gen};
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);
@@ -194,7 +194,8 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         // Without cargo B can buy at most 1 ore/s. Even with cargo, the
         // empty-slot seeds need >=6 capacity points. Phase I needs delayed
         // production and transport columns before any feasible solution exists.
-        let (used, cost, stats) = solve_autoplan_column_gen(&basis, |_, _| {}).unwrap();
+        let (used, cost, stats) =
+            solve_autoplan_column_gen(&basis.factory_inputs(), |_, _| {}).unwrap();
         assert!(
             stats.phase1_rounds > 0 && stats.added_columns >= 6,
             "{stats:?}"
@@ -292,7 +293,7 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool, price: Option<f64>
         assert_eq!(
             matches!(
                 plan.report.plan.as_ref().unwrap().method,
-                metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
             ),
             mode == PlanMode::Optimized
         );
@@ -314,7 +315,7 @@ fn check_side(weight: f64, cap: Option<f64>, needs_ore: bool, price: Option<f64>
         .unwrap()
         .resolve()
         .unwrap();
-    let (_, cost, stats) = solve_autoplan_column_gen(&basis, |_, _| {}).unwrap();
+    let (_, cost, stats) = solve_autoplan_column_gen(&basis.factory_inputs(), |_, _| {}).unwrap();
     near(cost, expected);
     assert!(stats.added_columns > 0, "{stats:?}");
     assert_eq!(stats.phase1_rounds > 0, cap.is_some(), "{stats:?}");
@@ -368,7 +369,7 @@ fn a_soft_import_cap_changes_the_route_without_relaxing_press_capacity() {
             assert_eq!(
                 matches!(
                     stats.method,
-                    metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                    metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
                 ),
                 mode == PlanMode::Optimized,
                 "{stats:?}"
@@ -423,7 +424,8 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             .unwrap()
             .resolve()
             .unwrap();
-        let (used, cost, stats) = solve_autoplan_column_gen(&basis, |_, _| {}).unwrap();
+        let (used, cost, stats) =
+            solve_autoplan_column_gen(&basis.factory_inputs(), |_, _| {}).unwrap();
         near(cost, 0.);
         assert_eq!(used, vec![drop.clone()]);
         let run = |mode: PlanMode| {
@@ -462,14 +464,16 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
                 .resolve()
                 .unwrap();
             let priced = if soft {
-                let (_, cost, stats) = solve_autoplan_column_gen(&basis, |_, _| {}).unwrap();
+                let (_, cost, stats) =
+                    solve_autoplan_column_gen(&basis.factory_inputs(), |_, _| {}).unwrap();
                 near(cost, 4.);
                 assert!(stats.added_columns > 0, "{stats:?}");
                 Some(stats.candidate_cols)
             } else {
-                let rejected =
-                    solve_autoplan_column_gen(&basis, |_, _| panic!("must reject before solving"))
-                        .unwrap_err();
+                let rejected = solve_autoplan_column_gen(&basis.factory_inputs(), |_, _| {
+                    panic!("must reject before solving")
+                })
+                .unwrap_err();
                 let diagnostic = metatorio_factorio_model::Diagnostic::from(rejected);
                 assert_eq!(
                     diagnostic.reason,
@@ -492,7 +496,7 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
                 assert_eq!(
                     matches!(
                         plan.report.plan.as_ref().unwrap().method,
-                        metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                        metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
                     ),
                     soft && mode == PlanMode::Optimized
                 );
@@ -534,7 +538,7 @@ fn expression_only_pricing_resolves_relative_budget_terms_and_rejects_unknown_si
         .unwrap();
     assert!(input.frame().targets.is_empty());
     assert_eq!(input.frame().target_expressions.len(), 1);
-    let (_, cost, stats) = solve_autoplan_column_gen(&input, |_, _| {}).unwrap();
+    let (_, cost, stats) = solve_autoplan_column_gen(&input.factory_inputs(), |_, _| {}).unwrap();
     near(cost, 3.);
     assert!(stats.added_columns > 0);
     // The project can be opened offline. An unknown planet still prevents
@@ -546,7 +550,7 @@ fn expression_only_pricing_resolves_relative_budget_terms_and_rejects_unknown_si
     };
     metric.terms[0].location = Some(Location::planet("missing"));
     let malformed = installed(&store, &doc).factory_snapshot(P, U).unwrap();
-    let error = solve_autoplan_column_gen(&malformed, |_, _| {
+    let error = solve_autoplan_column_gen(&malformed.factory_inputs(), |_, _| {
         panic!("an invalid origin cannot enter pricing")
     })
     .unwrap_err();
@@ -567,6 +571,7 @@ fn expression_only_pricing_resolves_relative_budget_terms_and_rejects_unknown_si
     };
     metric.terms[0].location = None;
     let relative = installed(&store, &doc).factory_snapshot(P, U).unwrap();
-    let (_, relative_cost, _) = solve_autoplan_column_gen(&relative, |_, _| {}).unwrap();
+    let (_, relative_cost, _) =
+        solve_autoplan_column_gen(&relative.factory_inputs(), |_, _| {}).unwrap();
     near(relative_cost, cost);
 }

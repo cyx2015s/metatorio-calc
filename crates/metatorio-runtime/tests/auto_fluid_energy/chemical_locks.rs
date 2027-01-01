@@ -4,10 +4,10 @@ use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::{GeneratorMechanic, RecipeMechanic};
+use metatorio_factorio_engine::{PlanMethod, analysis::AnalysisResult};
 use metatorio_factorio_model::FlowTarget;
 use metatorio_factorio_model::ProductionEntry;
 use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
-use metatorio_runtime::{analysis::AnalysisResult, solve::PlanMethod};
 
 const LOCK: f64 = 35.75;
 
@@ -320,7 +320,7 @@ fn the_candidate_price_book_replays_the_metered_point() {
             .unwrap();
         assert_eq!(
             selected.status,
-            metatorio_runtime::analysis::RecipeStatus::Used
+            metatorio_factorio_engine::analysis::RecipeStatus::Used
         );
         close(selected.amount, 1.);
         let open = rows

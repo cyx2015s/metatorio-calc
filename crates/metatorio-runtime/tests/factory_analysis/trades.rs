@@ -2,11 +2,9 @@
 //! shipment, or target expression should be necessary to reconstruct it.
 use super::*;
 use metatorio_core::Resource;
+use metatorio_factorio_engine::analysis::AnalysisQuery;
+use metatorio_factorio_engine::{BoundaryRole, SolveDiagnostics, SolveStatus};
 use metatorio_factorio_project::ScopeAction;
-use metatorio_runtime::{
-    SolveStatus,
-    solve::{BoundaryRole, SolveDiagnostics},
-};
 
 fn empty() -> Runtime {
     let mut rt = Runtime::from_document(
@@ -70,7 +68,7 @@ fn add_order<F: Into<metatorio_core::Resource>>(
 }
 
 fn check(
-    result: &metatorio_runtime::SolveResult,
+    result: &metatorio_factorio_engine::SolveResult,
     flow: DualVar,
     location: Option<Location>,
     amount: f64,

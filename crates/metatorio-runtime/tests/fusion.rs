@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 #[cfg(feature = "highs")]
 use {
     metatorio_factorio_candidates::{EnumerateOptions, enumerate_all},
-    metatorio_runtime::solve::SolveStatus,
+    metatorio_factorio_engine::SolveStatus,
 };
 
 #[path = "../../../tests/support/fusion.rs"]
@@ -343,7 +343,10 @@ fn universe_auto_plan_uses_fusion_and_inherits_project_estimates() {
     fusion_order(&mut rt, p, u, Some(Location::space()));
     let solved = rt.auto_plan(p, u).unwrap();
     assert!(
-        matches!(solved.status, metatorio_runtime::SolveStatus::Solved { .. }),
+        matches!(
+            solved.status,
+            metatorio_factorio_engine::SolveStatus::Solved { .. }
+        ),
         "{solved:?}"
     );
     let frame = rt.state().read_snapshot();

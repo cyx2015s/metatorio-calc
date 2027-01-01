@@ -5,10 +5,11 @@ use metatorio_activity_io::loaders;
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
 use metatorio_extensions::{Extensions, select_providers};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_games::{Games, Provider};
-use metatorio_runtime::{Runtime, SolveStatus, factorio, suggestion::Recommendations};
+use metatorio_runtime::{Runtime, factorio, suggestion::Recommendations};
 use serde_json::json;
 use std::{
     path::PathBuf,

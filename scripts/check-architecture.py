@@ -33,7 +33,7 @@ LIBRARY = HOST | HTTP | packages("bundle")
 PROVIDERS = packages("factorio-browser factorio-insights factorio-network factorio-recommend")
 ALGORITHMS = packages("browser insights network recommend")
 FACTORIO = EDITORS | PROVIDERS | packages(
-    "factorio factorio-mcp factorio-candidates factorio-catalog factorio-model factorio-project data data-codegen core runtime icons factorio-output factorio-lua extensions"
+    "factorio factorio-mcp factorio-engine factorio-candidates factorio-catalog factorio-model factorio-project data data-codegen core runtime icons factorio-output factorio-lua extensions"
 )
 # A facade with no selected solver must not pull in a default backend.
 # In particular the portable profile works without either native toolchain.
@@ -104,6 +104,9 @@ CHECKS = [
         "runtime factorio-candidates factorio-project production network icons extensions"), packages("factorio-catalog")),
     ("factorio-candidates", "*", LIBRARY | BACKENDS | ADAPTERS | PROVIDERS | packages(
         "runtime factorio-project production network icons extensions"), packages("factorio-model factorio-catalog")),
+    ("factorio-engine", "*", LIBRARY | ADAPTERS | PROVIDERS | packages(
+        "runtime factorio-project network icons extensions"), packages("factorio-candidates factorio-model production")),
+    ("factorio-engine", "", LIBRARY | BACKENDS),
     ("factorio-project", "*", LIBRARY | BACKENDS | ADAPTERS | PROVIDERS | packages(
         "runtime factorio-candidates production network icons extensions"), packages("factorio-model factorio-catalog ecs")),
     ("factorio-catalog", "*", LIBRARY | MATH | ADAPTERS | PROVIDERS | packages("runtime network icons extensions")),

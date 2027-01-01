@@ -2,13 +2,11 @@
 //! lookups and no candidate enumeration. A transfer is an activity too.
 use metatorio_core::Resource;
 use metatorio_core::{AIndexMap, dual_var::role as port};
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::MechanicId;
 use metatorio_factorio_output::{FlowChannel, Port, Settlement, SolvedActivity, flow::FlowView};
 use metatorio_games::{Capability, Empty, Operation, Provider, ReportView, Selected, Service};
-use metatorio_runtime::{
-    SolveStatus,
-    factorio::{Project, labels},
-};
+use metatorio_runtime::factorio::{Project, labels};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -20,8 +18,7 @@ impl Capability for Startup {
     type Provider = dyn Fn(&Project) -> Result<Report, String> + Send + Sync;
 }
 
-impl Operation for Startup {
-    type Document = Project;
+impl Operation<Project> for Startup {
     type Input = Empty;
 
     fn invoke<'a>(
@@ -37,7 +34,7 @@ impl Operation for Startup {
 }
 
 pub fn install(app: &mut ecs_app::App) {
-    app.provide::<Service>(Service::command::<Startup>(
+    app.provide::<Service>(Service::command::<Project, Startup>(
         "检查首批进料",
         "按当前工厂实际用量和外部供给，查找空库存时等待进料的工序",
     ));

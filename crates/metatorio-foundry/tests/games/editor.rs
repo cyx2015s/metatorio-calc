@@ -300,17 +300,16 @@ fn a_community_picker_binds_the_same_candidates_for_read_and_edit() {
         Ok(rows)
     }
 
-    impl Editor for Picker {
-        type Document = game::Document;
+    impl Editor<game::Document> for Picker {
         type Change = String;
 
-        fn schema(order: &Self::Document, selected: Selected<'_, Self>) -> Result<Value, String> {
+        fn schema(order: &game::Document, selected: Selected<'_, Self>) -> Result<Value, String> {
             let available = choices(order, selected)?;
             Ok(json!({"type": "string", "enum": available}))
         }
 
         fn edit(
-            order: &Self::Document,
+            order: &game::Document,
             project: &mut metatorio_foundry::Project,
             selected: Selected<'_, Self>,
             id: String,
@@ -325,7 +324,8 @@ fn a_community_picker_binds_the_same_candidates_for_read_and_edit() {
 
     let mut app = App::new();
     app.provide::<Service>(
-        Service::editor::<Picker>("Pick", "Pick a representative").requires::<Candidates>(),
+        Service::editor::<game::Document, Picker>("Pick", "Pick a representative")
+            .requires::<Candidates>(),
     );
     app.provide::<Provider>(
         Provider::new::<Picker>("local", "Local", "IDs starting with l", Arc::from("l"))

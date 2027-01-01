@@ -51,8 +51,7 @@ impl Document {
     }
 }
 
-impl metatorio_games::Operation for Pricer {
-    type Document = Document;
+impl metatorio_games::Operation<Document> for Pricer {
     type Input = OnDemand;
     fn invoke<'a>(
         document: &'a Document,

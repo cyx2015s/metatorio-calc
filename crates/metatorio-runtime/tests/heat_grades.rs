@@ -3,8 +3,11 @@
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
 mod planner;
+use metatorio_core::Resource;
 use metatorio_core::mechanic::MechanicKind;
 use metatorio_factorio_catalog::preset::{MechanicAction, SelectionEdit};
+use metatorio_factorio_engine::SolveStatus;
+use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult, PriceReport};
 use metatorio_factorio_model::budget::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
 use metatorio_factorio_model::plan::PlanColumn;
 use metatorio_factorio_model::{
@@ -24,7 +27,7 @@ use metatorio_core::{
     DualVar, IdWithQuality, LocalActivity, Location, ReactorMechanic, RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{analysis::*, *};
+use metatorio_runtime::*;
 use serde_json::json;
 
 const P: ProjectId = ProjectId(1);

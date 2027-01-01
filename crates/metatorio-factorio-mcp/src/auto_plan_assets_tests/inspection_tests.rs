@@ -216,7 +216,9 @@ async fn broken_external_loader_cannot_disable_factorio_inspectors() {
             .await
             .unwrap()
             .report;
-        let metatorio_runtime::analysis::AnalysisResult::Frontier(frontier) = &report.result else {
+        let metatorio_factorio_engine::analysis::AnalysisResult::Frontier(frontier) =
+            &report.result
+        else {
             panic!("expected frontier")
         };
         assert_eq!(
@@ -301,8 +303,8 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
 #[tokio::test]
 #[ignore = "requires a Space Exploration dump and the matching example output"]
 async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
+    use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
     use metatorio_factorio_model::budget::Indicator;
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
     use std::{env, fs, path::PathBuf};
     let ctx = PathBuf::from(env::var_os("METATORIO_SE_CONTEXT").unwrap());
     let out = PathBuf::from(env::var_os("METATORIO_SE_RESULTS").unwrap());
@@ -484,8 +486,8 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     // a much larger non-matching quality. Never infer that a shared item
     // implies a shared purchase or that cost is a unit price.
     use metatorio_core::{DualVar, Location};
+    use metatorio_factorio_engine::analysis::AnalysisResult;
     use metatorio_factorio_model::FactoryId;
-    use metatorio_runtime::analysis::AnalysisResult;
     let AnalysisResult::Frontier(frontier) = &mut report.result else {
         unreachable!()
     };
@@ -520,7 +522,7 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
 
 #[tokio::test]
 async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_production_plugins() {
-    use metatorio_runtime::analysis::AnalysisResult;
+    use metatorio_factorio_engine::analysis::AnalysisResult;
     let dir = tempfile::tempdir().unwrap();
     let broken = dir.path().join("test.json");
     std::fs::write(

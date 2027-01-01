@@ -6,6 +6,7 @@ use metatorio_core::{LocalActivity, Temperature};
 use metatorio_factorio_catalog::preset::{
     MechanicAction, ModuleAction, NewMechanic, TemperatureEdit,
 };
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_host::app;
 use metatorio_factorio_model::{Diagnostic, FactoryId, MechanicId, ProductionEntry, ProjectId};
 use metatorio_factorio_native::{

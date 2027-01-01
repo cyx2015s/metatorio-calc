@@ -23,8 +23,7 @@ pub struct Additions {
     /// 自动规划结果中尚未配置的活动产线，包含原方案的物理回放数据。
     pub lines: Vec<RecordedLine>,
 }
-impl Editor for Adopt {
-    type Document = Document;
+impl Editor<Document> for Adopt {
     type Change = Additions;
     fn edit(
         doc: &Document,

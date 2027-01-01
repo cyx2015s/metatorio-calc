@@ -27,23 +27,22 @@ pub trait Editable: Writable {
 /// The ordinary read command returns the current change schema. Reading a
 /// form never applies a change. Dynamic editors may refine it per document.
 /// The provider must validate its own invariants even for direct API clients.
-pub trait Editor: Capability + Sized {
-    type Document: Editable;
+pub trait Editor<D: Editable>: Capability + Sized {
     type Change: DeserializeOwned + JsonSchema;
     /// Same contract as [Operation::supports]. This must not construct
     /// the editor form or ask a script to parse its document again.
-    fn supports(_: &Self::Document, _: Selected<'_, Self>) -> Result<(), String> {
+    fn supports(_: &D, _: Selected<'_, Self>) -> Result<(), String> {
         Ok(())
     }
 
-    fn schema(_: &Self::Document, _: Selected<'_, Self>) -> Result<Value, String> {
+    fn schema(_: &D, _: Selected<'_, Self>) -> Result<Value, String> {
         Ok(schema::<Self::Change>())
     }
     /// Edit the draft lent by the game. The editor cannot return a cached
     /// document from another version, installation or session.
     fn edit(
-        document: &Self::Document,
-        draft: &mut <Self::Document as Editable>::Draft<'_>,
+        document: &D,
+        draft: &mut D::Draft<'_>,
         selected: Selected<'_, Self>,
         change: Self::Change,
     ) -> Result<(), String>;
@@ -53,11 +52,11 @@ pub trait Editor: Capability + Sized {
 /// Read-only callers still use `Operation::invoke`. In an interactive host
 /// compute once on the lent draft, using the explicitly selected provider.
 /// The result must describe that version. Never reconstruct it from the view.
-pub trait Proposal: Operation<Document: Editable> {
+pub trait Proposal<D: Editable>: Operation<D> {
     const LABEL: &'static str;
     fn prepare<'a>(
-        document: &'a Self::Document,
-        draft: &mut <Self::Document as Editable>::Draft<'_>,
+        document: &'a D,
+        draft: &mut D::Draft<'_>,
         selected: Selected<'a, Self>,
         input: Self::Input,
     ) -> Result<impl Response + 'a, String>;
@@ -127,25 +126,25 @@ impl Handler {
 impl Service {
     /// Expose a provider through the same availability and selection rules
     /// as read-only operations. A writable game can have many editors.
-    pub fn editor<C: Editor>(label: impl Into<String>, description: impl Into<String>) -> Self {
+    pub fn editor<D: Editable, C: Editor<D>>(
+        label: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
         let mut service = Self::new::<C>(label, description);
         service.operation = Some(Handler {
-            document: TypeId::of::<C::Document>(),
+            document: TypeId::of::<D>(),
             schema: schema::<Empty>,
             worksheet: None,
             supports: |document, selected| C::supports(typed(document)?, selected.typed::<C>()),
             invoke: |document, provider, input, _| {
                 arguments::<Empty>(input)?;
                 Ok((
-                    C::schema(
-                        document.for_command::<C::Document>(provider)?,
-                        provider.typed::<C>(),
-                    )?,
+                    C::schema(document.for_command::<D>(provider)?, provider.typed::<C>())?,
                     None,
                 ))
             },
             write: Some(Write::Edit(|document, provider, input| {
-                let document = document.for_command::<C::Document>(provider)?;
+                let document = document.for_command::<D>(provider)?;
                 let change = arguments(input)?;
                 let edited = document
                     .propose(|draft| C::edit(document, draft, provider.typed::<C>(), change))?;
@@ -156,12 +155,15 @@ impl Service {
     }
 
     /// Keep raw evaluation available to ordinary stateless commands.
-    pub fn proposal<C: Proposal>(label: impl Into<String>, description: impl Into<String>) -> Self {
-        let mut service = Self::command::<C>(label, description);
+    pub fn proposal<D: Editable, C: Proposal<D>>(
+        label: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        let mut service = Self::command::<D, C>(label, description);
         service.operation.as_mut().expect("installed command").write = Some(Write::Propose {
             label: C::LABEL.trim(),
             prepare: |document, provider, input, view| {
-                let document = document.for_command::<C::Document>(provider)?;
+                let document = document.for_command::<D>(provider)?;
                 let input = arguments(input)?;
                 let mut answer = None;
                 let next = document.propose(|draft| {

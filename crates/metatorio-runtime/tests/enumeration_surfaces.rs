@@ -6,6 +6,7 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_catalog::preset::MechanicAction;
 #[cfg(feature = "highs")]
 use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     AutoBeaconPlan, ExternalInputId, FactoryId, MechanicId, ProjectId, TargetId,
 };

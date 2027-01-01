@@ -9,11 +9,14 @@ use std::sync::Mutex;
 const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
 
-async fn after_write(edit: AppMessage) -> (Value, metatorio_runtime::SolveResult) {
+async fn after_write(edit: AppMessage) -> (Value, metatorio_factorio_engine::SolveResult) {
     run_with_edit(edit, false).await
 }
 
-async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runtime::SolveResult) {
+async fn run_with_edit(
+    edit: AppMessage,
+    direct: bool,
+) -> (Value, metatorio_factorio_engine::SolveResult) {
     let host = Arc::new(crate::editor());
     let solved = Arc::new(Mutex::new(None));
     let published = solved.clone();
@@ -120,7 +123,10 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
     (state, solve)
 }
 
-async fn change_demand(amount: f64, direct: bool) -> (Value, metatorio_runtime::SolveResult) {
+async fn change_demand(
+    amount: f64,
+    direct: bool,
+) -> (Value, metatorio_factorio_engine::SolveResult) {
     let target = TargetAction::SetAmount {
         target: TargetId(3),
         amount,

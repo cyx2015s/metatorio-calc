@@ -5,6 +5,7 @@
 use metatorio_core::PlanColumn;
 use metatorio_core::Resource;
 use metatorio_core::mechanic::MechanicKind;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     ExternalInput, ExternalInputId, FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
     RuntimeError, TargetId,
@@ -16,14 +17,12 @@ mod planner;
 use ecs_app::App;
 use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, TileDisposeMechanic};
 use metatorio_data::store::PrototypeStore;
-use metatorio_games::{Games, Preference, Provider};
-use metatorio_runtime::{
-    solve::{
-        PlanMethod,
-        planning::{Job, Planner, Planning, Verified},
-    },
-    *,
+use metatorio_factorio_engine::{
+    PlanMethod,
+    planning::{Job, Planner, Planning, Verified},
 };
+use metatorio_games::{Games, Preference, Provider};
+use metatorio_runtime::*;
 use planner::PlanMode;
 use serde_json::json;
 use std::sync::Arc;
@@ -212,7 +211,11 @@ fn physical_catalog_and_column_counts_include_all_eligible_sinks() {
         let rt = runtime(&blocked);
         let snapshot = rt.factory_snapshot(P, F).unwrap();
         let physical = solve::factory_candidates(&snapshot).unwrap();
-        let (_, _, stats) = column_gen::solve_autoplan_column_gen(&snapshot, |_, _| {}).unwrap();
+        let (_, _, stats) = metatorio_factorio_engine::column_gen::solve_autoplan_column_gen(
+            &snapshot.factory_inputs(),
+            |_, _| {},
+        )
+        .unwrap();
         assert_eq!(stats.raw_full_candidates, physical.len());
         // Three items x two qualities, except the disabled legendary slag.
         assert_eq!(

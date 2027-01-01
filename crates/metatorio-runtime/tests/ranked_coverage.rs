@@ -21,6 +21,7 @@ use metatorio_core::{
     RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     Diagnostic, ExternalInputId, FactoryId, MechanicId, ProductionEntry, TargetId,
 };
@@ -154,7 +155,7 @@ fn manual_rows_are_not_restricted_by_the_planning_shortlist() {
 #[cfg(feature = "highs")]
 #[test]
 fn unbounded_defaults_find_the_fourth_lift_grade_in_both_searches() {
-    use metatorio_runtime::solve::PlanMethod;
+    use metatorio_factorio_engine::PlanMethod;
     use planner::PlanMode;
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         for planning in [

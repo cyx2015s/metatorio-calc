@@ -21,8 +21,7 @@ impl Capability for Batch {
     type Provider = ();
 }
 
-impl Editor for Batch {
-    type Document = Project;
+impl Editor<Project> for Batch {
     type Change = Vec<ScopeAction>;
 
     fn edit(
@@ -62,7 +61,7 @@ async fn saved(host: &DocumentHost, ticket: &str) -> Value {
 async fn check(position: usize, id: u64) {
     let mut app = App::new();
     factorio::install_game(&mut app);
-    app.provide::<Service>(Service::editor::<Batch>(
+    app.provide::<Service>(Service::editor::<Project, Batch>(
         "Batch",
         "Apply a sequence of edits",
     ));

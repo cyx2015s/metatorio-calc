@@ -1,0 +1,33 @@
+[package]
+name = "metatorio-factorio-engine"
+version = "0.1.0"
+edition = "2024"
+description = "Factorio physical balances, optimization, pricing and solution replay on frozen inputs"
+license = "MIT"
+
+[features]
+default = []
+specta = ["dep:specta", "metatorio-factorio-model/specta", "metatorio-factorio-catalog/specta", "metatorio-core/specta", "metatorio-factorio-output/specta", "metatorio-production/specta", "metatorio-solver/specta"]
+clarabel = ["metatorio-production/clarabel"]
+highs = ["metatorio-production/highs", "metatorio-factorio-candidates/highs", "dep:rayon"]
+microlp = ["metatorio-production/microlp"]
+soplex = ["metatorio-production/soplex"]
+
+[dependencies]
+metatorio-factorio-model.workspace = true
+metatorio-factorio-candidates.workspace = true
+metatorio-factorio-catalog.workspace = true
+metatorio-tasks.workspace = true
+metatorio-production.workspace = true
+metatorio-games.workspace = true
+ecs-app.workspace = true
+metatorio-json.workspace = true
+rayon = { version = "1", optional = true }
+specta = { workspace = true, optional = true }
+metatorio-data = { path = "../metatorio-data" }
+metatorio-core = { path = "../metatorio-core" }
+metatorio-factorio-output = { path = "../metatorio-factorio-output" }
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json.workspace = true
+schemars = { version = "1", features = ["chrono04"] }

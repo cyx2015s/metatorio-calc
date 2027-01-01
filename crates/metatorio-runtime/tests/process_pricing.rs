@@ -22,6 +22,10 @@ use metatorio_core::{
     DualVar, IdWithQuality, Location, ProcessKey, Processes, mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::{
+    MechanicSolution, PlanMethod, SolveStatus,
+    column_gen::{Algorithm, Decision, Expanded, Pricing, Round, Scan},
+};
 use metatorio_factorio_model::{
     Diagnostic, ExternalInputId, MechanicId, RuntimeError, TargetId,
     budget::{Budget, Indicator},
@@ -30,12 +34,7 @@ use metatorio_factorio_project::{
     AppDocument, AppMessage, BudgetEdit, MechanicListAction, ScopeAction,
 };
 use metatorio_games::{Games, Preference, Provider};
-use metatorio_runtime::{
-    MechanicSolution, Runtime, ScopedSolution, SolveStatus,
-    column_gen::{Algorithm, Decision, Expanded, Pricing, Round, Scan},
-    factorio,
-    solve::PlanMethod,
-};
+use metatorio_runtime::{Runtime, ScopedSolution, factorio};
 use metatorio_solver::FailureReason;
 use metatorio_solver::LpSolver;
 use order::{F, P, U};
@@ -386,9 +385,9 @@ fn check_edited_mix(rt: &Runtime, replay: &ScopedSolution, ids: [MechanicId; 2])
 
 #[test]
 fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode() {
+    use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
     use metatorio_factorio_model::budget::LinearIndicator;
     use metatorio_factorio_project::ProjectImport;
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
     // Both racks have the same host, power and material balance. At 1/s
     // assign 1/4 to rack 0, 3/4 to rack 512. Increasing the quota by one
     // moves cost from four to three per unit. No derived recipe is needed.

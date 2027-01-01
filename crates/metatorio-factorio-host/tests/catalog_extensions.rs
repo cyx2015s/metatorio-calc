@@ -9,8 +9,9 @@ use metatorio_data::{
 };
 use metatorio_extensions::Extensions;
 use metatorio_factorio_catalog::CatalogPass;
+use metatorio_factorio_engine::analysis::InspectionFact;
 use metatorio_factorio_host::app::{self, FactorioEditor};
-use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
+use metatorio_runtime::analysis::inspection::{Findings, Inspector, PointViewV1};
 use metatorio_runtime::factorio;
 use metatorio_runtime::solve::Runtime;
 use serde_json::{Value, json};

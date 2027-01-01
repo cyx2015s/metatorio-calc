@@ -5,10 +5,10 @@ use super::{EditGuard, Scope, View};
 use crate::solution::label;
 use egui::{Button, Context, Ui};
 use metatorio_activity_native::{ExchangeSource, ProcessPanel};
+use metatorio_factorio_engine::analysis::exchange::{Direction, Port};
 use metatorio_factorio_host::FactorioEditor;
 use metatorio_factorio_host::app::exchange::{self, Input, Output};
 use metatorio_factorio_model::FactoryId;
-use metatorio_runtime::analysis::exchange::{Direction, Port};
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},

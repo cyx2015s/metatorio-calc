@@ -95,8 +95,7 @@ impl Capability for Network {
         dyn Fn(&Answer, &MaterialGraph) -> Result<Vec<Option<usize>>, String> + Send + Sync;
 }
 
-impl Operation for Network {
-    type Document = Document;
+impl Operation<Document> for Network {
     type Input = Solve;
     fn invoke<'a>(
         doc: &'a Document,
@@ -204,7 +203,10 @@ fn attribution(plan: &Answer, graph: &MaterialGraph) -> Result<Vec<Option<usize>
 }
 
 pub fn service() -> Service {
-    Service::command::<Network>("产线网络", "按实际生产和外购估算跨产线物流，查看分区与回流")
+    Service::command::<Document, Network>(
+        "产线网络",
+        "按实际生产和外购估算跨产线物流，查看分区与回流",
+    )
 }
 
 pub fn install(app: &mut App) {

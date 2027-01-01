@@ -42,8 +42,7 @@ impl Capability for Boundary {
     type Provider = dyn Fn(&Document, &mut Draft, Trade) -> Result<(), String> + Send + Sync;
 }
 
-impl Editor for Boundary {
-    type Document = Document;
+impl Editor<Document> for Boundary {
     type Change = Trade;
     fn schema(doc: &Document, _: Selected<'_, Self>) -> Result<Value, String> {
         let mut schema = schemars::schema_for!(Trade).to_value();
@@ -142,7 +141,10 @@ fn edit(doc: &Document, draft: &mut Draft, trade: Trade) -> Result<(), String> {
 }
 
 pub fn service() -> Service {
-    Service::editor::<Boundary>("交付与外供", "按物品设置需求、购买或余量，其他物品保持原样")
+    Service::editor::<Document, Boundary>(
+        "交付与外供",
+        "按物品设置需求、购买或余量，其他物品保持原样",
+    )
 }
 
 pub fn install(app: &mut App) {

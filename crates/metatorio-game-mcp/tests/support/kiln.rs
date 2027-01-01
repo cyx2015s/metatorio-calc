@@ -77,8 +77,7 @@ impl Capability for Resize {
     const ID: &'static str = "resize";
     type Provider = dyn Fn(u64) -> u64 + Send + Sync;
 }
-impl Editor for Resize {
-    type Document = Order;
+impl Editor<Order> for Resize {
     type Change = u64;
     fn edit(
         _: &Order,
@@ -100,8 +99,7 @@ impl Capability for Fill {
     type Provider = dyn Fn(&Order) -> Result<u64, String> + Send + Sync;
 }
 
-impl Operation for Fill {
-    type Document = Order;
+impl Operation<Order> for Fill {
     type Input = Empty;
     fn invoke<'a>(
         order: &'a Order,
@@ -112,11 +110,11 @@ impl Operation for Fill {
     }
 }
 
-impl Proposal for Fill {
+impl Proposal<Order> for Fill {
     const LABEL: &'static str = "Fill last tray";
     fn prepare<'a>(
         order: &'a Order,
-        draft: &mut <Self::Document as Editable>::Draft<'_>,
+        draft: &mut <Order as Editable>::Draft<'_>,
         selected: Selected<'a, Self>,
         _: Empty,
     ) -> Result<impl Response + 'a, String> {
@@ -128,11 +126,14 @@ impl Proposal for Fill {
 pub fn app(resize: impl Fn(u64) -> u64 + Send + Sync + 'static) -> App {
     let mut app = App::new();
     app.provide::<Game>(Game::writable::<Order>("Kiln", "Fire whole trays"));
-    app.provide::<Service>(Service::editor::<Resize>("Resize", "Change the order"));
+    app.provide::<Service>(Service::editor::<Order, Resize>(
+        "Resize",
+        "Change the order",
+    ));
     app.provide::<Provider>(
         Provider::new::<Resize>("exact", "Exact", "Set pieces", Arc::new(resize)).preferred(),
     );
-    app.provide::<Service>(Service::proposal::<Fill>(
+    app.provide::<Service>(Service::proposal::<Order, Fill>(
         "Full trays",
         "Preview a full last tray",
     ));

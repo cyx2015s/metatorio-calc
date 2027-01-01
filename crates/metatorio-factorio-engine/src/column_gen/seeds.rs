@@ -2,7 +2,7 @@
 //! heuristic, never a rule for physically deleting an operation. Both
 //! scopes use the same balance keys. Only a cargo pool adds transfer edges.
 use super::{LocationPricing, RouteIndex};
-use crate::solve::ExpandedVarId;
+use crate::ExpandedVarId;
 #[cfg(test)]
 use metatorio_core::DualVar;
 use metatorio_core::resource::FlowView;
@@ -173,7 +173,7 @@ pub(super) fn universe(
         links,
         |id| {
             matches!(
-                crate::solve::support::located_candidate(rows, id),
+                crate::support::located_candidate(rows, id),
                 Ok(row) if is_crop(&row.activity)
             )
         },

@@ -1,24 +1,23 @@
 #[cfg(test)]
 use metatorio_core::LocalActivity;
-use metatorio_core::resource::{FlowView, Resource};
+#[cfg(test)]
+use metatorio_core::{Context, DualVar};
+#[cfg(test)]
+use metatorio_data::store::PrototypeGroup;
+#[cfg(test)]
+use metatorio_factorio_engine::{AutoPlanStage, SolveDiagnostics};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::{collections::HashMap, sync::Arc};
 
 mod access;
 mod answer;
-pub(crate) type Prepared = metatorio_production::PreparedTargets<Resource, ExpandedVarId>;
 pub use answer::ScopedSolution;
 mod calculation;
-use metatorio_factorio_model::{FactoryEnvironment, FactoryFrame};
-pub(crate) mod combustion;
-pub(crate) mod conversion;
-pub(crate) mod rockets;
-pub(crate) mod routing;
-use conversion::Origins;
-pub use conversion::ResourceTransfer;
 use metatorio_core::PlanColumn;
+use metatorio_factorio_model::{FactoryEnvironment, FactoryFrame};
 use metatorio_factorio_project::ResolvedSettings;
+#[cfg(test)]
 use metatorio_solver::FailureReason;
 mod cleanup;
 mod modules;
@@ -28,27 +27,22 @@ mod task;
 pub use task::{FactorySnapshot, FactoryTask, SettingsTask};
 mod files;
 mod review;
+use metatorio_factorio_engine::{
+    AutoPlanProgress, AutoPlanReport, SolveResult, SolveStatus, planning,
+};
 pub use review::{MachineReview, MachineReviewSnapshot};
-pub mod planning;
-pub use planning::{AutoPlanReport, PlanMethod, PlanSummary};
 mod prepare;
 mod publication;
 mod workspace;
+pub use edit::EditGuard;
 pub use prepare::{NewProjectTask, PreparedProject};
 pub use publication::{CommittedAutoPlan, PreparedAutoPlan};
-pub(crate) mod inputs;
-pub use edit::EditGuard;
-pub(crate) mod support;
 
 pub use cleanup::PreparedCleanup;
 
-use metatorio_core::dual_var::role as port;
-use metatorio_core::{
-    Accessibility, AccessibilityOptions, Accessible, Context, DualVar, GameState, IdWithQuality,
-};
-use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_core::{Accessibility, AccessibilityOptions, Accessible, GameState, IdWithQuality};
+use metatorio_data::store::PrototypeStore;
 use metatorio_data::{LabComponent, PrototypeBaseComponent};
-use metatorio_production::{BalanceModel, ProductionSolution};
 use serde::{Deserialize, Serialize};
 
 use crate::factorio::ProjectLoader;
@@ -62,23 +56,6 @@ use metatorio_factorio_project::message::{
     AppMessage, PlanningAction, ProjectAction, RuntimeCommand,
 };
 use metatorio_factorio_project::state::{DispatchResult, RuntimeState};
-
-/// 真实生产单元各占一个变量；虚拟转换流按独立索引编号。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ExpandedVarId {
-    Mechanic(MechanicId),
-    Conversion(usize),
-}
-
-impl ExpandedVarId {
-    pub fn mechanic(self) -> Option<MechanicId> {
-        match self {
-            Self::Mechanic(id) => Some(id),
-            Self::Conversion(_) => None,
-        }
-    }
-}
 
 /// Opaque identity of one runtime and its installed document World.
 /// Only for comparing in-process snapshots, never for project files or IPC.
@@ -102,97 +79,6 @@ impl InputVersion {
         self.session
     }
 }
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SolveResult {
-    /// 用于检验过期前端事件的文档版本。
-    #[serde(default)]
-    pub revision: u64,
-    pub project: ProjectId,
-    pub scope: FactoryId,
-    pub status: SolveStatus,
-    /// 复算解与产生它的规划分别记录，二者可能使用不同规模的模型。
-    pub report: SolveDiagnostics,
-}
-
-/// 见 [`SolveResult::report`]。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct SolveDiagnostics {
-    /// Effective game data at capture, for clients that can receive
-    /// solve events after the active or installed store has changed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_generation: Option<u64>,
-    /// 自动规划可用范围说明（例如抽象能源外供无法替代某台设备的实际流体）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub planning_notices: Vec<String>,
-    /// 按工厂保存的预算顺序返回实际用量，避免用净流量估算外购或总用电。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub budgets: Vec<metatorio_factorio_model::budget::BudgetUsage>,
-    /// 实际复算的后端和解向量。无可行解时不编造列数。
-    pub solver: metatorio_solver::LpSolver,
-    pub columns: Option<metatorio_solver::ColumnCounts>,
-    /// 仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。
-    pub plan: Option<PlanSummary>,
-    /// Actual movements between resources and between channels of a
-    /// resource. FuelDraw apportions these same watts to individual rows
-    /// for emissions accounting. Do not count those rates a second time.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transfers: Vec<ResourceTransfer>,
-    /// Actual purchases in this solution. Includes free environment inputs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub supplies: Vec<crate::analysis::SupplyUsage>,
-    /// Explicit disposal or sale columns only. Free slack is not a trade.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disposals: Vec<crate::analysis::SupplyUsage>,
-    /// Signed deliveries after trade, including negative orders and the
-    /// actual draw of each open input. These are not extra transactions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub boundary: Vec<BoundaryFlow>,
-    /// 重算时仍需使用的资源转换所依赖的零负荷配置数。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversion_witnesses: Option<usize>,
-}
-
-impl SolveDiagnostics {
-    /// 从求解器报告构造（自动规划的回写字段随后补齐）。
-    pub(crate) fn from_solver(report: metatorio_solver::SolveReport) -> Self {
-        Self {
-            columns: Some(report.columns),
-            solver: report.solver,
-            ..Self::default()
-        }
-    }
-
-    /// Attaching the search never replaces the published point's diagnostics.
-    pub fn attach_plan(&mut self, report: AutoPlanReport) {
-        self.plan = Some(report.plan);
-        self.planning_notices = report.planning_notices;
-        self.conversion_witnesses =
-            (report.conversion_witnesses > 0).then_some(report.conversion_witnesses);
-    }
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "kebab-case")]
-pub enum SolveStatus {
-    Solved {
-        cost: f64,
-        mechanics: Vec<MechanicSolution>,
-        flows: Vec<ResourceBalance>,
-    },
-    NotSolved {
-        reason: FailureReason,
-        description: String,
-        no_provider: Vec<metatorio_core::resource::Resource>,
-        no_consumer: Vec<metatorio_core::resource::Resource>,
-    },
-}
-
-pub use crate::boundary::{BoundaryFlow, BoundaryRole};
-pub use metatorio_factorio_output::{FuelDraw, MechanicSolution, ResourceBalance};
 
 /// 纯运行时命令的执行结果。
 #[derive(Debug, Clone, PartialEq)]
@@ -912,203 +798,6 @@ impl Runtime {
     }
 }
 
-impl ProjectSnapshot {
-    // Explain the same exclusions for full search and quotes of additional rows.
-    pub(crate) fn module_notices(&self) -> Vec<String> {
-        let access = self.resolve_accessibility();
-        let mut notes = Vec::new();
-        for (index, module) in self.selected.planning.enumerate_modules.iter().enumerate() {
-            if access.module_locked(&module.id) {
-                notes.push(format!(
-                    "枚举插件 {} 未参与规划，里程碑已锁定插件 {}",
-                    index + 1,
-                    module.id
-                ));
-            }
-        }
-        for (index, plan) in self.selected.planning.enumerate_beacons.iter().enumerate() {
-            if let Err(error) =
-                metatorio_factorio_candidates::check_beacon_plan(&self.store, plan, Some(access))
-            {
-                notes.push(format!("插件塔方案 {} 未参与规划，{error}", index + 1));
-            }
-        }
-        notes
-    }
-}
-
-fn with_planning_notices<T>(
-    mut result: Result<(Vec<T>, AutoPlanReport), RuntimeError>,
-    notices: impl FnOnce(&[T]) -> Vec<String>,
-) -> Result<(Vec<T>, AutoPlanReport), RuntimeError> {
-    check_solve_cancelled()?;
-    match &mut result {
-        Ok((selected, report)) => report.planning_notices.extend(notices(selected)),
-        Err(err) => {
-            let message = match err {
-                RuntimeError::Diagnostic(diagnostic) => &mut diagnostic.message,
-                RuntimeError::InvalidValue(message) => message,
-                _ => return result,
-            };
-            for notice in notices(&[]) {
-                message.push('\n');
-                message.push_str(&notice);
-            }
-        }
-    }
-    check_solve_cancelled()?;
-    result
-}
-
-impl FactorySnapshot {
-    pub(crate) fn planning_notices(&self, selected: &[PlanColumn]) -> Vec<String> {
-        let access = self.resolve_accessibility();
-        let mut notes = metatorio_factorio_candidates::fluids::planning_notices(
-            &self.store,
-            access,
-            self.selected.planning.ignore_surface_conditions,
-            None,
-            self.frame()
-                .balance_keys()
-                .map(|e| (e.location.as_ref(), &e.flow)),
-            selected.iter().map(|m| &m.activity),
-        );
-        notes.extend(self.module_notices());
-        if !self.selected.planning.ignore_surface_conditions {
-            let detail = existing_recipe_surface_note(&self.store, self.frame());
-            if !detail.is_empty() {
-                notes.push(detail.trim_start_matches('；').to_owned());
-            }
-        }
-        notes
-    }
-}
-
-/// A saved scope can request a backend missing from this host. Reject that
-/// before visiting the physical catalogue, even for a pure supply problem.
-fn planning_backend(
-    snapshot: &ProjectSnapshot,
-    search: &planning::Search<'_>,
-) -> Result<Vec<String>, RuntimeError> {
-    let solver = snapshot.selected.settings.solver;
-    if !solver.is_available() {
-        return Err(RuntimeError::Diagnostic(Box::new(
-            metatorio_factorio_model::Diagnostic::failed_plan(
-                FailureReason::Backend,
-                solver.unavailable_reason(),
-            ),
-        )));
-    }
-    // Cargo may link HiGHS through another crate without enabling this
-    // runtime's own Factorio pricing adapter.
-    if !cfg!(feature = "highs")
-        && solver == metatorio_solver::LpSolver::Highs
-        && matches!(search, planning::Search::Optimized)
-    {
-        return Ok(vec!["当前构建未启用列生成，改用完整候选模型。".to_owned()]);
-    }
-    Ok(Vec::new())
-}
-
-pub(crate) fn universe_failure(
-    reason: FailureReason,
-    description: String,
-    no_provider: Vec<metatorio_core::Resource>,
-    no_consumer: Vec<metatorio_core::Resource>,
-) -> metatorio_factorio_model::Diagnostic {
-    let mut diagnostic = metatorio_factorio_model::Diagnostic::failed_plan(
-        reason,
-        format!("自动规划未求解：{description}"),
-    );
-    diagnostic.no_provider = no_provider.into_iter().map(Into::into).collect();
-    diagnostic.no_consumer = no_consumer.into_iter().map(Into::into).collect();
-    diagnostic
-}
-
-fn plan_factory(
-    snapshot: &FactorySnapshot,
-    mut progress: impl FnMut(AutoPlanProgress),
-    search: planning::Search<'_>,
-) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
-    check_solve_cancelled()?;
-    progress(AutoPlanProgress {
-        stage: AutoPlanStage::Enumerating,
-        ..AutoPlanProgress::preparing()
-    });
-    let mut planning_notices = planning_backend(snapshot, &search)?;
-    let inputs = snapshot.factory_inputs();
-    let universe_doc = inputs.frame();
-    let failure = universe_failure;
-    #[cfg(feature = "highs")]
-    if matches!(search, planning::Search::Optimized)
-        && let Some(pricing) = snapshot.selected_pricing(&mut planning_notices)?
-    {
-        progress(AutoPlanProgress {
-            stage: AutoPlanStage::Building,
-            ..AutoPlanProgress::preparing()
-        });
-        let result = crate::column_gen::plan_universe_selected(
-            &inputs,
-            pricing.provider,
-            |variables, constraints| {
-                progress(AutoPlanProgress::sized(
-                    AutoPlanStage::Solving,
-                    metatorio_production::ProblemSize {
-                        variables,
-                        constraints,
-                    },
-                ));
-            },
-        );
-        if let Some((used, cost, stats)) = crate::column_gen::automatic(
-            result,
-            &universe_doc.budgets,
-            &mut planning_notices,
-            &failure,
-        )? {
-            if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-                eprintln!("[UNIV-CG] cost={cost} {stats:?}");
-            }
-            let report = AutoPlanReport::generated(stats, pricing.id(), used.len(), cost);
-            return Ok((used, report));
-        }
-    }
-    let selected_support = matches!(search, planning::Search::Select(_));
-    let mut enumeration = search.enumeration();
-    let (mut temp, notes) = inputs.enumerate_frame(
-        MeasuredGrades::saved(&universe_doc.budgets),
-        &mut enumeration,
-    )?;
-    planning_notices.extend(notes);
-    search.filter(&mut temp.mechanics, &inputs, &mut planning_notices)?;
-    progress(AutoPlanProgress {
-        stage: AutoPlanStage::Building,
-        ..AutoPlanProgress::preparing()
-    });
-    check_solve_cancelled()?;
-    let (problem, routing) = crate::universe::build_universe_problem(
-        &inputs,
-        &temp,
-        temp.budgets.iter().map(|budget| &budget.metric),
-        &enumeration,
-        None,
-        None,
-    )?;
-    planning::CandidateModel {
-        problem,
-        routing,
-        budgets: &temp.budgets,
-        method: PlanMethod::enumerated(selected_support, enumeration.compact()),
-        planning_notices,
-    }
-    .solve(
-        progress,
-        |id| support::located_candidate(&temp.mechanics, id),
-        |id, row| enumeration.restore_located(id, row),
-        failure,
-        |used, witnesses, expected| support::universe(&inputs, used, witnesses.iter(), expected),
-    )
-}
 /// 项目级读取快照：与 [`FactorySnapshot`] 同构，但不需要工厂。
 ///
 /// 供可达性 / 产能 / 里程碑排序等**只读重计算**在锁外执行——这些计算在
@@ -1329,42 +1018,6 @@ impl FactorySnapshot {
     }
 }
 
-/// 自动规划所处阶段；矩阵维度在 LP 构建完成后可知。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum AutoPlanStage {
-    Preparing,
-    Enumerating,
-    Building,
-    Solving,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AutoPlanProgress {
-    pub stage: AutoPlanStage,
-    pub variables: Option<usize>,
-    pub constraints: Option<usize>,
-}
-
-impl AutoPlanProgress {
-    pub fn preparing() -> Self {
-        Self {
-            stage: AutoPlanStage::Preparing,
-            variables: None,
-            constraints: None,
-        }
-    }
-    fn sized(stage: AutoPlanStage, size: metatorio_production::ProblemSize) -> Self {
-        Self {
-            stage,
-            variables: Some(size.variables),
-            constraints: Some(size.constraints),
-        }
-    }
-}
-
 /// Full physical choices, before compact grouping or pricing. Addressed
 /// operations remain distinct, including operations with identical recipes.
 pub fn factory_candidates(snapshot: &FactorySnapshot) -> Result<Vec<PlanColumn>, RuntimeError> {
@@ -1375,141 +1028,6 @@ pub fn factory_candidates(snapshot: &FactorySnapshot) -> Result<Vec<PlanColumn>,
     )?;
     Ok(entries.into_iter().map(|r| r.mechanic).collect())
 }
-/// A missing shadow price is expected for unregulated indicators. The
-/// balance builder and the quote reader must use the same classification.
-pub(crate) fn unconstrained_flow(flow: &DualVar) -> bool {
-    flow.is::<port::Pollution>()
-}
-/// Classify fully addressed ports before building the pricing cone.
-fn classify_balances(
-    problem: &mut BalanceModel<Resource, ExpandedVarId>,
-    mut record: Option<&mut conversion::Connections>,
-) -> metatorio_solver::AIndexSet<Resource> {
-    let mut rocket_ports = metatorio_solver::AIndexSet::default();
-    use metatorio_factorio_output::FlowChannel;
-    let per_activity = record.is_some();
-    let mut classify = |id: Option<ExpandedVarId>, item: &Resource| {
-        let flow = item.flow();
-        if flow.internal() {
-            let lift = if let Some((weight, size)) =
-                metatorio_core::expand::launch::batch_capacity(flow)
-            {
-                Some((
-                    if weight {
-                        DualVar::rocket_weight()
-                    } else {
-                        DualVar::rocket_slots()
-                    },
-                    FlowChannel::Batch(size),
-                ))
-            } else {
-                metatorio_factorio_candidates::lifts::freight_capacity(flow)
-                    .map(|size| (DualVar::rocket_weight(), FlowChannel::Freight(size)))
-            };
-            if let Some((capacity, channel)) = lift {
-                let capacity = item.at_site(capacity);
-                if let (Some(book), Some(ExpandedVarId::Mechanic(row))) = (&mut record, id) {
-                    book.channels
-                        .entry(row)
-                        .or_default()
-                        .push((capacity.clone(), channel));
-                }
-                rocket_ports.insert(capacity);
-            }
-            problem.exact_balance.insert(item.clone());
-        } else if unconstrained_flow(flow) {
-            problem.unconstrained.insert(item.clone());
-        } else if flow.requires_energy_use() {
-            problem.exact_balance.insert(item.clone());
-        }
-    };
-    if per_activity {
-        // Delivery needs the owner of each physical channel.
-        for a in problem.activities.iter() {
-            for (key, _) in a.terms() {
-                classify(Some(*a.key), key);
-            }
-        }
-    } else {
-        for (key, _) in problem.activities.ports() {
-            classify(None, key);
-        }
-    }
-    for key in problem
-        .sources
-        .keys()
-        .chain(problem.target.iter().flat_map(|t| t.coefficients.keys()))
-    {
-        classify(None, key);
-    }
-    rocket_ports
-}
-
-/// 手动工厂允许地表条件例外，自动枚举严格遵守条件。仅在手动求解失败时说明差异。
-fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) -> String {
-    let mut rejected = Vec::new();
-    for entry in factory.mechanics.iter().filter(|entry| entry.enabled) {
-        let Some(work) = entry.mechanic.components().recipe else {
-            continue;
-        };
-        let (planet, surface) = entry
-            .mechanic
-            .location()
-            .map(metatorio_core::Location::environment)
-            .unwrap_or((
-                factory.environment.planet.as_deref(),
-                factory.environment.surface.as_deref(),
-            ));
-        let Some(properties) =
-            metatorio_core::planet::surface_properties_of(store, planet, surface)
-        else {
-            continue;
-        };
-        let Some(recipe) = store
-            .get(PrototypeGroup::Recipe, &work.id)
-            .and_then(|record| record.component::<metatorio_data::RecipeComponent>())
-        else {
-            continue;
-        };
-        if !metatorio_core::planet::surface_condition_satisfied(
-            store,
-            &recipe.surface_conditions,
-            &properties,
-        ) {
-            let message = format!(
-                "{}：{}",
-                work.id,
-                recipe
-                    .surface_conditions
-                    .iter()
-                    .map(metatorio_factorio_catalog::prototype::surface_condition_text)
-                    .collect::<Vec<_>>()
-                    .join("、")
-            );
-            if !rejected.contains(&message) {
-                rejected.push(message);
-            }
-        }
-    }
-    if rejected.is_empty() {
-        return String::new();
-    }
-    format!(
-        "；现有工厂配方不满足当前星球/地表条件，自动规划未枚举这些配方（手动重算不执行此过滤）：{}",
-        rejected.join("；")
-    )
-}
-
-/// Price the same physical column for manual solve, enumeration, replay
-/// and exact pricing. Do not reconstruct item handling from net LP rows.
-#[inline]
-pub(crate) fn local_cost<C, K: Eq + std::hash::Hash>(
-    column: &metatorio_core::ExpandedVariable<C, K>,
-    costs: &metatorio_factorio_model::OrbitalTransportCosts,
-) -> f64 {
-    metatorio_factorio_candidates::routes::device_cost(column.cost, column.items_per_second, costs)
-}
-
 /// 一次求解结果里每机制的用量。
 ///
 /// `SolveStatus::Solved.mechanics` 只含真实机制（含取值为 0 的），所以每个
@@ -1529,11 +1047,6 @@ pub fn mechanic_usage(result: &SolveResult) -> Option<HashMap<MechanicId, f64>> 
     }
     Some(used)
 }
-
-/// Every Factorio operating point, including a shipment, expands to at
-/// most one physical column. Conversions are a distinct namespace appended
-/// after the physical prefix, in both scopes.
-pub(crate) type PhysicalProblem = (BalanceModel<Resource, ExpandedVarId>, routing::Routing);
 
 fn max_quality_index(order: &[String], all_accessible: bool, limit: Option<&str>) -> usize {
     if all_accessible {
@@ -1667,12 +1180,9 @@ mod tests {
                     snapshot.solve().unwrap().into_result()
                 } else {
                     let inputs = snapshot.factory_inputs();
-                    crate::universe::solve_universe_inner(
+                    metatorio_factorio_engine::solve(
                         &inputs,
-                        inputs.frame(),
                         (mode == 1).then_some(&snapshot.edit_sessions().factory),
-                        None,
-                        None,
                     )
                     .unwrap()
                 };
@@ -1692,46 +1202,6 @@ mod tests {
             times.sort();
             eprintln!("{name} median={:?} p95={:?}", times[49], times[94]);
         }
-    }
-
-    #[cfg(feature = "highs")]
-    #[test]
-    fn published_point_and_candidate_solve_have_independent_diagnostics() {
-        use metatorio_solver::{ColumnCounts, LpSolver, SolveReport};
-
-        let mut diagnostics = SolveDiagnostics::from_solver(SolveReport {
-            columns: ColumnCounts {
-                total: 7,
-                nonzero: 3,
-            },
-            solver: LpSolver::Highs,
-        });
-        let plan = PlanSummary {
-            objective: 8.,
-            method: PlanMethod::Enumerated,
-            model: SolveReport {
-                columns: ColumnCounts {
-                    total: 100,
-                    nonzero: 3,
-                },
-                solver: LpSolver::Soplex,
-            },
-            candidates: 90,
-            candidates_used: 2,
-        };
-        assert!(diagnostics.plan.is_none());
-        diagnostics.attach_plan(AutoPlanReport {
-            plan: plan.clone(),
-            planning_notices: vec!["notice".into()],
-            conversion_witnesses: 1,
-        });
-        let json = serde_json::to_value(&diagnostics).unwrap();
-        assert_eq!(json["columns"]["total"], 7);
-        assert_eq!(json["plan"]["model"]["columns"]["total"], 100);
-        assert_eq!(json["conversion_witnesses"], 1);
-        assert_eq!(json["planning_notices"][0], "notice");
-        assert_eq!(diagnostics.solver, LpSolver::Highs);
-        assert_eq!(diagnostics.plan.unwrap(), plan);
     }
 
     #[cfg(feature = "highs")]
@@ -1793,40 +1263,6 @@ mod tests {
         );
         assert!(missing(&entries).is_empty());
         assert!(!factory.mechanics[1].enabled);
-    }
-
-    #[cfg(feature = "highs")]
-    #[test]
-    fn failed_planning_explains_existing_recipe_surface_mismatch() {
-        let store=PrototypeStore::load(&json!({
-            "recipe":{"space-only":{"type":"recipe","name":"space-only","ingredients":[],"results":[],"surface_conditions":[{"property":"gravity","min":0,"max":0}]}},
-            "planet":{"nauvis":{"type":"planet","name":"nauvis","surface_properties":{"gravity":10}}},
-            "surface":{"space-platform":{"type":"surface","name":"space-platform","surface_properties":{"gravity":0}}}
-        })).unwrap();
-        let mut factory = FactoryFrame::default();
-        factory.environment.planet = Some("nauvis".into());
-        factory
-            .mechanics
-            .push(metatorio_factorio_model::ProductionEntry {
-                id: MechanicId(1),
-                enabled: true,
-                mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
-                    recipe: IdWithQuality::new("space-only", "normal"),
-                    machine: IdWithQuality::new("machine", "normal"),
-                    module_config: Default::default(),
-                    fuel: None,
-                })
-                .into(),
-            });
-        let note = existing_recipe_surface_note(&store, &factory);
-        assert!(note.contains("space-only") && note.contains("gravity"));
-        factory.environment.planet = None;
-        factory.environment.surface = Some("space-platform".into());
-        assert!(existing_recipe_surface_note(&store, &factory).is_empty());
-        factory.environment.surface = None;
-        factory.environment.planet = Some("nauvis".into());
-        factory.mechanics[0].enabled = false;
-        assert!(existing_recipe_surface_note(&store, &factory).is_empty());
     }
 
     /// 求解不是 `Solved` 时没有任何"这个机制用没用"的信息：`mechanic_usage`

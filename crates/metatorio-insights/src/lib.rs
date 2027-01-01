@@ -197,13 +197,12 @@ impl<D: Document, Q: 'static, R: 'static> Capability for Marginals<D, Q, R> {
     type Provider = dyn Fn(&D, Q) -> Result<R, String> + Send + Sync;
 }
 
-impl<D, Q, R> Operation for Marginals<D, Q, R>
+impl<D, Q, R> Operation<D> for Marginals<D, Q, R>
 where
     D: Document,
     Q: DeserializeOwned + JsonSchema + 'static,
     R: PriceReport,
 {
-    type Document = D;
     type Input = Q;
     fn invoke<'a>(
         doc: &'a D,
@@ -224,7 +223,7 @@ where
     R: PriceReport,
 {
     pub fn service() -> Service {
-        Service::command::<Self>("边际成本", "按当前设置求解，解释影子价格与活动检验数")
+        Service::command::<D, Self>("边际成本", "按当前设置求解，解释影子价格与活动检验数")
     }
     pub fn install(app: &mut App, analyze: fn(&D, Q) -> Result<R, String>) {
         app.provide::<Service>(Self::service());

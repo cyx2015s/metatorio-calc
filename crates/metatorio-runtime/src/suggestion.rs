@@ -33,11 +33,10 @@ impl Recommendations {
     }
 }
 
-impl metatorio_games::Operation for Recommendations {
-    type Document = crate::factorio::Project;
+impl metatorio_games::Operation<crate::factorio::Project> for Recommendations {
     type Input = RecommendationQuery;
     fn invoke<'a>(
-        document: &'a Self::Document,
+        document: &'a crate::factorio::Project,
         recommend: metatorio_games::Selected<'a, Self>,
         mut query: RecommendationQuery,
     ) -> Result<impl metatorio_games::Response + 'a, String> {
@@ -57,8 +56,10 @@ impl metatorio_games::Operation for Recommendations {
 /// chooses its providers separately.
 pub fn install_service(app: &mut ecs_app::App) {
     use metatorio_games::Service;
-    app.provide::<Service>(Service::command::<Recommendations>(
-        "供需推荐",
-        "按资源及关键词查找生产和消耗机制。每页最多 40 条，offset 跳过指定数量的匹配结果。",
-    ));
+    app.provide::<Service>(
+        Service::command::<crate::factorio::Project, Recommendations>(
+            "供需推荐",
+            "按资源及关键词查找生产和消耗机制。每页最多 40 条，offset 跳过指定数量的匹配结果。",
+        ),
+    );
 }

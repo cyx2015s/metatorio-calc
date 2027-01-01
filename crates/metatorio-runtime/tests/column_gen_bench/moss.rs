@@ -162,9 +162,9 @@ fn moss_shortlist_and_full_fills_survive_the_machine_budget() {
 
 #[test]
 fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
+    use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
     use metatorio_factorio_model::RuntimeError;
     use metatorio_factorio_project::{AppMessage, PlanningAction, SettingAction, settings};
-    use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
 
     column_generation_session(|| {
         let store = moss_store();
@@ -251,7 +251,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
 fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
     use metatorio_core::Location;
 
-    use metatorio_runtime::analysis::AnalysisQuery;
+    use metatorio_factorio_engine::analysis::AnalysisQuery;
 
     column_generation_session(|| {
         let machine = |category: &str, speed| {
@@ -442,7 +442,7 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
 
             // The LP may merge identical effects. A physical quote must still
             // distinguish all C(204,4) configurations except the claimed ones.
-            use metatorio_runtime::analysis::AnalysisResult;
+            use metatorio_factorio_engine::analysis::AnalysisResult;
             let now = Instant::now();
             let book = runtime
                 .factory_snapshot(ProjectId(1), FactoryId(2))
@@ -554,7 +554,7 @@ fn kmauts_enumerated_budget_and_frontier() {
         eprintln!("Kmauts frontier: {:?}", now.elapsed());
         let now = Instant::now();
         let located = rt.auto_plan(ProjectId(1), FactoryId(3)).unwrap();
-        let metatorio_runtime::SolveStatus::Solved { cost, .. } = located.status else {
+        let metatorio_factorio_engine::SolveStatus::Solved { cost, .. } = located.status else {
             panic!()
         };
         assert!((cost - 100.).abs() < 1e-7);
@@ -570,7 +570,7 @@ fn kmauts_enumerated_budget_and_frontier() {
 #[ignore = "requires METATORIO_TURD_DUMPS including the current path2.json"]
 fn kmauts_candidate_prices_can_page_seventy_million_fills() {
     use super::enumerated::with_cap_and_universe;
-    use metatorio_runtime::analysis::{AnalysisResult, RecipeStatus};
+    use metatorio_factorio_engine::analysis::{AnalysisResult, RecipeStatus};
     column_generation_session(|| {
         let store = kmauts_store();
         let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);

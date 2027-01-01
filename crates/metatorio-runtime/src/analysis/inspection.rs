@@ -2,12 +2,12 @@
 //! then lends them one solved point and its frozen inputs at a time.
 //! Installing this interface alone adds no observations or catalog passes.
 
-pub use super::InspectionFact;
 use super::{AnalysisReport, AnalysisRun, FactoryId, PlanInspection, PlanUsage, SupplyUsage};
 use crate::{Runtime, factorio::ProjectLoader};
 use ecs_app::{Slot, Slots, order::Node};
 use metatorio_data::store::PrototypeCatalog;
 use metatorio_factorio_catalog::CatalogPasses;
+use metatorio_factorio_engine::analysis::InspectionFact;
 use metatorio_factorio_project::{
     LocalSettings,
     settings::{InspectionRegistry, SettingField},
@@ -150,7 +150,7 @@ impl Inspectors {
         settings: &LocalSettings,
     ) -> Result<(), String> {
         let revision = report.revision;
-        report.annotate_frontier(|point| {
+        super::publication::annotate_frontier(report, |point| {
             self.inspect_point(PointViewV1 {
                 scope,
                 candidates,

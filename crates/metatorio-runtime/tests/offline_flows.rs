@@ -2,6 +2,7 @@
 use metatorio_core::Resource;
 use metatorio_core::{DualVar, IdWithQuality, Location, dual_var::HeatTemperature};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     Diagnostic, ExternalInputId, ExternalPrice, FactoryId, ProjectId, TargetExpressionId, TargetId,
     TargetTermId,

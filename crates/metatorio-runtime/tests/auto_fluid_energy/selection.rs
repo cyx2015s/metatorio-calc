@@ -4,6 +4,8 @@ use super::*;
 use metatorio_core::PlanColumn;
 use metatorio_core::{BeaconConfig, BoilerMechanic, GeneratorMechanic, ModuleConfig};
 use metatorio_factorio_catalog::preset::SelectionEdit;
+use metatorio_factorio_engine::SolveStatus;
+use metatorio_factorio_engine::analysis::RecipePrice;
 use metatorio_factorio_model::ProductionEntry;
 
 fn retained(p: &mut ProjectDocument, row: &LocalActivity, enabled: bool) {
@@ -99,9 +101,15 @@ fn stored_modules_outside_the_receiver_do_not_create_a_second_choice() {
     for scope in [F, U] {
         let snapshot = || rt.factory_snapshot(P, scope).unwrap();
         let prices = snapshot()
-            .analyze(false, &analysis::AnalysisQuery::RecipeLoss, |_, _| {})
+            .analyze(
+                false,
+                &metatorio_factorio_engine::analysis::AnalysisQuery::RecipeLoss,
+                |_, _| {},
+            )
             .unwrap();
-        let analysis::AnalysisResult::RecipeLoss(current) = prices.result else {
+        let metatorio_factorio_engine::analysis::AnalysisResult::RecipeLoss(current) =
+            prices.result
+        else {
             panic!()
         };
         let [actual] = current.recipes.as_slice() else {
@@ -115,7 +123,8 @@ fn stored_modules_outside_the_receiver_do_not_create_a_second_choice() {
             .unwrap()
             .page(0, 10, None)
             .unwrap();
-        let analysis::AnalysisResult::RecipeLoss(offers) = extra.result else {
+        let metatorio_factorio_engine::analysis::AnalysisResult::RecipeLoss(offers) = extra.result
+        else {
             panic!()
         };
         let site = offers
@@ -175,13 +184,15 @@ fn a_tower_slot_being_edited_cannot_bypass_an_exclusion_or_duplicate_a_quote() {
                 .unwrap()
                 .page(0, 128, None)
                 .unwrap();
-            let analysis::AnalysisResult::RecipeLoss(offers) = prices.result else {
+            let metatorio_factorio_engine::analysis::AnalysisResult::RecipeLoss(offers) =
+                prices.result
+            else {
                 panic!()
             };
             // Three products per second and two tiles at full load. A different
             // machine and the bare machine remain legitimate alternatives.
             close(offers.cost, 2. / 3.);
-            let here = |r: &&analysis::RecipePrice| {
+            let here = |r: &&RecipePrice| {
                 r.machine.id == "plant"
                     && r.location
                         .as_ref()
@@ -583,7 +594,7 @@ fn electric_lines() -> (Value, ProjectDocument, LocalActivity) {
 
 #[test]
 fn disabled_electric_machine_with_an_obsolete_fuel_is_absent_from_quotes_and_both_planners() {
-    use metatorio_runtime::analysis::AnalysisResult;
+    use metatorio_factorio_engine::analysis::AnalysisResult;
     let (data, mut project, row) = electric();
     retained(&mut project, &row, false);
     for mode in [PlanMode::Physical, PlanMode::Optimized] {

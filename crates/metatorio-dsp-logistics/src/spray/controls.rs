@@ -58,8 +58,7 @@ fn menu(
     schema
 }
 
-impl Editor for SpraySettings {
-    type Document = Document;
+impl Editor<Document> for SpraySettings {
     type Change = Adjustment;
 
     fn schema(doc: &Document, _: Selected<'_, Self>) -> Result<Value, String> {
@@ -265,7 +264,7 @@ fn change(doc: &Document, draft: &mut Draft, a: Adjustment) -> Result<(), String
 }
 
 pub fn install(app: &mut App) {
-    app.provide::<Service>(Service::editor::<SpraySettings>(
+    app.provide::<Service>(Service::editor::<Document,SpraySettings>(
         "自动喷涂","选择可用增产剂、设备和运行模式。自动规划仍可使用普通产线，耗材需自产或外供。关闭不会删除已采纳的产线。")
         .requires_provider::<Mechanisms>(ID)
         .requires_provider::<Mechanisms>(Make::KIND));

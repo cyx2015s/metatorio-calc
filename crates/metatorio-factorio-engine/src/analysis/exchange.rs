@@ -4,7 +4,7 @@
 //! Program and factory keys have distinct namespaces, even for identical names.
 
 use super::{BudgetUsage, SupplyUsage, analysis_error, metrics::Columns};
-use crate::{ExpandedVarId, FactorySnapshot};
+use crate::{ExpandedVarId, FactoryInputs};
 use metatorio_core::dual_var::role as port;
 use metatorio_core::resource::FlowView as Key;
 use metatorio_core::{DualVar, IdWithQuality, Location, Resource, dimensions::Dimensions};
@@ -222,7 +222,7 @@ fn factory(
     metatorio_factorio_model::validate::indicators(store, doc.budgets.iter().map(|b| &b.metric))?;
     // Material and electricity exchanges introduce no new grades in the
     // implicitly compiled conversion graph.
-    let (base, routing) = crate::universe::build_universe_problem(
+    let (base, routing) = crate::compile::build_problem(
         inputs,
         doc,
         doc.budgets.iter().map(|b| &b.metric),
@@ -243,10 +243,10 @@ fn factory(
 }
 
 fn links<'a>(
-    snapshot: &FactorySnapshot,
+    inputs: &FactoryInputs<'_>,
     ports: &'a [Port],
 ) -> Result<Vec<(&'a String, Link<Resource>)>, RuntimeError> {
-    let home = snapshot.frame().environment.default_location();
+    let home = inputs.frame().environment.default_location();
     ports
         .iter()
         .map(|port| {
@@ -256,12 +256,9 @@ fn links<'a>(
                 location: port.location.clone().or_else(|| home.clone()),
                 dimensions: port.dimensions.clone(),
             };
-            metatorio_factorio_model::validate::validate_resource(
-                Some(&snapshot.store),
-                &resource,
-            )?;
+            metatorio_factorio_model::validate::validate_resource(Some(inputs.store), &resource)?;
             if let Some(item) = port.flow.item_id()
-                && snapshot.store.quality_order().is_empty()
+                && inputs.store.quality_order().is_empty()
                 && item.quality != "normal"
             {
                 return Err(RuntimeError::InvalidValue(format!(
@@ -292,15 +289,15 @@ fn links<'a>(
 /// row. The model is solved in full with no candidate generation or writeback.
 /// Do not publish this report as the factory's own solution.
 pub fn solve(
-    snapshot: &FactorySnapshot,
+    inputs: &FactoryInputs<'_>,
+    revision: u64,
     program: &Program<String, String>,
     ports: &[Port],
 ) -> Result<Report, RuntimeError> {
     check_solve_cancelled()?;
-    let inputs = snapshot.factory_inputs();
-    let (problem, pairs) = factory(&inputs)?;
+    let (problem, pairs) = factory(inputs)?;
     let (mut model, metrics) =
-        Model::connect(problem, program, Column::Activity, links(snapshot, ports)?)
+        Model::connect(problem, program, Column::Activity, links(inputs, ports)?)
             .map_err(analysis_error)?;
     let doc = inputs.frame();
     let limits = if doc.budgets.is_empty() {
@@ -400,9 +397,9 @@ pub fn solve(
     }
     let size = model.size();
     Ok(Report {
-        revision: snapshot.revision,
-        project: snapshot.project,
-        factory: snapshot.frame().id,
+        revision,
+        project: inputs.project,
+        factory: inputs.frame().id,
         solver: model.data().solver,
         strict_sink: model.data().strict_sink,
         variables: size.variables,

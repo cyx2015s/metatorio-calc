@@ -722,8 +722,8 @@ fn a_workspace_replacement_never_authorizes_an_old_ticket_at_the_same_revision()
 #[cfg(any(feature = "microlp", feature = "highs"))]
 #[test]
 fn a_new_annotation_invalidates_pending_cleanup_and_frontier_apply_but_not_the_solve() {
+    use metatorio_factorio_engine::analysis::AnalysisQuery;
     use metatorio_factorio_model::budget::Indicator;
-    use metatorio_runtime::analysis::AnalysisQuery;
     let power = json!({"location":{"kind":"space"},"flow":"Electricity"});
     let doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,
         "factories":[{"id":2,"strict_source":true,

@@ -91,7 +91,7 @@ impl FactoryTools {
         )
         .await
         .map_err(|e| McpError::invalid_params(e, None))?;
-        use metatorio_runtime::analysis::AnalysisResult;
+        use metatorio_factorio_engine::analysis::AnalysisResult;
         let mut pages = PageReport::default();
         match &mut report.result {
             AnalysisResult::RecipeLoss(prices) => {
@@ -187,7 +187,7 @@ impl FactoryTools {
 
 fn trim_point(
     report: &mut PageReport,
-    point: &mut metatorio_runtime::analysis::PlanPoint,
+    point: &mut metatorio_factorio_engine::analysis::PlanPoint,
     page: Page,
 ) {
     report.trim(&mut point.mechanics, "mechanics", page);
@@ -228,7 +228,7 @@ mod tests {
     use super::*;
     #[test]
     fn factory_analysis_tools_publish_the_same_typed_queries_and_paginate_independently() {
-        use metatorio_runtime::analysis::AnalysisQuery;
+        use metatorio_factorio_engine::analysis::AnalysisQuery;
         let tools = FactoryTools::analysis_tools().list_all();
         for name in ["analyze_factory", "inspect_frontier", "apply_frontier"] {
             assert!(tools.iter().any(|tool| tool.name == name));

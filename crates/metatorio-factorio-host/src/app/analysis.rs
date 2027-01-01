@@ -1,11 +1,12 @@
 //! Cancelable snapshot queries. A completed frontier is a bounded, single-use
 //! server-side preview. Clients can choose a point, never supply its contents.
 use super::{FactorioEditor, ensure_context_for_project_offlock, finish_dispatch, with_runtime};
+use metatorio_factorio_engine::analysis::{AnalysisReport, AnalysisResult};
 use metatorio_factorio_model::budget::Budget;
 use metatorio_factorio_project::DispatchResult;
 use metatorio_runtime::{
     FactorySnapshot,
-    analysis::{AnalysisReport, AnalysisRequest, AnalysisResult, AnalysisRun},
+    analysis::{AnalysisRequest, AnalysisRun},
 };
 use std::sync::{
     Arc,
@@ -207,7 +208,7 @@ pub fn inspect_frontier(
     run_id: &str,
     ticket: &str,
     index: usize,
-) -> Result<metatorio_runtime::analysis::PlanPoint, String> {
+) -> Result<metatorio_factorio_engine::analysis::PlanPoint, String> {
     let preview = frontier_preview(state.tasks().get(run_id)?, ticket)?;
     let current = with_runtime(state, |r| Ok(preview.run.report_check(r)))?;
     if !current() {

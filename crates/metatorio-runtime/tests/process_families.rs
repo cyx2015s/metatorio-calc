@@ -31,6 +31,11 @@ use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, NewMechanic};
 use metatorio_factorio_catalog::processes::{self, Mechanism};
+use metatorio_factorio_engine::{MechanicSolution, PlanSummary, SolveStatus};
+use metatorio_factorio_engine::{
+    PlanMethod,
+    analysis::{AnalysisQuery, AnalysisResult},
+};
 use metatorio_factorio_model::FactoryId;
 use metatorio_factorio_model::{
     Diagnostic, ExternalInput, ExternalInputId, FlowTarget, MechanicId, ProductionEntry, ProjectId,
@@ -42,12 +47,7 @@ use metatorio_factorio_project::{
     SettingAction, TargetAction, validate, write_document_file,
 };
 use metatorio_games::{Games, Preference, Provider, Source};
-use metatorio_runtime::{
-    analysis::{AnalysisQuery, AnalysisResult},
-    factorio,
-    solve::PlanMethod,
-    *,
-};
+use metatorio_runtime::{factorio, *};
 use planner::PlanMode;
 use serde_json::{Value, json};
 use std::sync::{
@@ -196,7 +196,7 @@ fn close(cost: f64, expected: f64) {
     assert!((cost - expected).abs() < 1e-8, "{cost} != {expected}");
 }
 
-fn plan(rt: &mut Runtime, scope: FactoryId) -> solve::PlanSummary {
+fn plan(rt: &mut Runtime, scope: FactoryId) -> PlanSummary {
     let result = rt.auto_plan(P, scope).unwrap();
     assert_eq!(result.scope_key(), (P, scope));
     result.into_result().report.plan.unwrap()

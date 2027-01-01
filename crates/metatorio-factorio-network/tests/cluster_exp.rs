@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use metatorio_core::{Accessible, DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::PlanningPreferences;
 use metatorio_factorio_model::id::ProjectId;
 use metatorio_factorio_network::extract_factory_graph;
@@ -24,7 +25,7 @@ use metatorio_factorio_project::document::{
 use metatorio_network::{
     NodePlacement, Role, SplitCostConfig, fafp_ns_partition, louvain_baseline,
 };
-use metatorio_runtime::solve::{Runtime, SolveStatus};
+use metatorio_runtime::solve::Runtime;
 use metatorio_solver::LpSolver;
 
 fn cluster_doc(project: &str, factory: FactoryDocument) -> AppDocument {

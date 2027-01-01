@@ -3,11 +3,8 @@
 //! signed physical units per second, independent of internal LP scaling.
 
 use crate::{
-    SolveResult, SolveStatus,
-    solve::{
-        ResourceBalance, SolveDiagnostics, conversion, inputs::append_expressions,
-        unconstrained_flow,
-    },
+    ResourceBalance, SolveDiagnostics, SolveResult, SolveStatus, conversion,
+    inputs::append_expressions, unconstrained_flow,
 };
 use metatorio_core::Accessibility;
 use metatorio_core::resource::{FlowView, Resource};
@@ -201,7 +198,7 @@ fn settle_flows(
     let mut ports = AIndexMap::<Resource, BoundaryPort>::default();
     // Direct orders own a port even at zero RHS. Expression support
     // comes from the actual compiled coefficients in document order.
-    for (key, amount) in crate::solve::inputs::targets(&frame.targets) {
+    for (key, amount) in crate::inputs::targets(&frame.targets) {
         ports.entry(key).or_default().goal = Some(amount);
     }
     for key in expressions.iter().flat_map(|e| e.coefficients.keys()) {
@@ -365,119 +362,4 @@ pub(crate) fn check_balance(key: &Resource, port: &BoundaryPort, gross: f64) -> 
         "工厂 {key:?} 目标 {expected}，净产出 {physical} 加外购 {} 减处置 {} 实得 {actual}，未配平 {residual}（吞吐 {gross}）。",
         e.purchase, e.disposal
     ))
-}
-
-#[cfg(all(test, feature = "highs"))]
-#[test]
-fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
-    use crate::Runtime;
-    use metatorio_core::{DualVar, IdWithQuality};
-    use metatorio_factorio_model::{FactoryId, ProjectId};
-    use serde_json::json;
-
-    let item = |name: &str| DualVar::item(name.into());
-    let recipe = |input: &str, output: &str| {
-        json!({
-            "category":"crafting", "enabled":true, "energy_required":1,
-            "ingredients":[{"type":"item","name":input,"amount":1}],
-            "results":[{"type":"item","name":output,"amount":1}]
-        })
-    };
-    let store = PrototypeStore::load(&json!({
-        "quality":{"normal":{"level":0}},
-        "item":{"ore":{"stack_size":10},"plate":{"stack_size":10},"wire":{"stack_size":10}},
-        "assembling-machine":{"mill":{"crafting_categories":["crafting"], "crafting_speed":1,
-            "energy_source":{"type":"void"},"collision_box":[[-0.5,-0.5],[0.5,0.5]]}},
-        "recipe":{"press":recipe("ore","plate"),"draw":recipe("plate","wire")}
-    }))
-    .unwrap();
-    let row = |id, name: &str| {
-        json!({"id":id,"enabled":true,"mechanic":{
-            "type":"recipe","recipe":IdWithQuality::from(name),"machine":IdWithQuality::from("mill")
-        }})
-    };
-    let mut runtime = Runtime::from_document(
-        serde_json::from_value(json!({"projects":[{
-            "id":1, "context_id":"game", "factories":[{"id":2,"strict_source":false,
-                "mechanics":[row(3,"press"),row(4,"draw")],
-                "targets":[{"id":5,"flow":item("wire"),"amount":1}]}]
-        }]}))
-        .unwrap(),
-    )
-    .unwrap();
-    runtime.install_context("game".into(), store).unwrap();
-    let snapshot = runtime
-        .factory_snapshot(ProjectId(1), FactoryId(2))
-        .unwrap();
-    let point = snapshot.solve().unwrap();
-    assert!(snapshot.delivery(&point).is_ok());
-    let point: crate::ScopedSolution =
-        serde_json::from_value(serde_json::to_value(point).unwrap()).unwrap();
-    assert!(snapshot.delivery(&point).is_err());
-    let mut point = point.into_result();
-    let settle = |result: &SolveResult| snapshot.settlement(result);
-    let external = |key: DualVar| {
-        point
-            .report
-            .boundary
-            .iter()
-            .find(|row| row.resource.flow == key)
-            .map(|row| (row.role, row.amount))
-    };
-    assert_eq!(external(item("ore")), Some((BoundaryRole::OpenInput, -1.)));
-    assert_eq!(external(item("plate")), None);
-    assert_eq!(external(item("wire")), Some((BoundaryRole::Order, 1.)));
-    let boundary = settle(&point).unwrap();
-    assert_eq!(
-        boundary
-            .get(&item("ore").into())
-            .unwrap()
-            .exchange
-            .open_input,
-        1.
-    );
-    assert_eq!(
-        boundary
-            .get(&item("plate").into())
-            .unwrap()
-            .exchange
-            .open_input,
-        0.
-    );
-    // Neither a missing declaration nor an extraneous one can be
-    // repaired by interpreting all unpriced deficits as open.
-    let mut missing = point.clone();
-    missing
-        .report
-        .boundary
-        .retain(|row| row.role != BoundaryRole::OpenInput);
-    assert!(settle(&missing).is_err());
-    let mut stale = point.clone();
-    stale
-        .report
-        .boundary
-        .iter_mut()
-        .find(|b| b.role == BoundaryRole::Order)
-        .unwrap()
-        .direct_target = Some(0.);
-    assert!(settle(&stale).is_err());
-    let mut extra = point.clone();
-    extra.report.boundary.push(BoundaryFlow {
-        resource: item("unrelated").into(),
-        role: BoundaryRole::OpenInput,
-        amount: -1.,
-        direct_target: None,
-    });
-    assert!(settle(&extra).is_err());
-    // Both lack a price. A corrupted plate deficit must not silently
-    // acquire the same free inlet as the ore.
-    let SolveStatus::Solved { flows, .. } = &mut point.status else {
-        unreachable!()
-    };
-    flows
-        .iter_mut()
-        .find(|f| f.resource.flow == item("plate"))
-        .unwrap()
-        .amount = -1.;
-    assert!(settle(&point).is_err());
 }

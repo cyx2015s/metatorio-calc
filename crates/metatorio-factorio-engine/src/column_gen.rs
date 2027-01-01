@@ -28,7 +28,7 @@ use metatorio_solver::{
     matrix::Phase,
 };
 
-use crate::solve::ExpandedVarId;
+use crate::ExpandedVarId;
 use metatorio_factorio_model::budget::Budget;
 use metatorio_factorio_model::id::MechanicId;
 use metatorio_factorio_model::plan::PlanEntry;
@@ -43,7 +43,7 @@ pub use pricing::{
 };
 mod seeds;
 mod transport;
-use cone::prune_universe_backward_cone;
+use cone::prune_backward_cone;
 use metatorio_factorio_candidates::routes::RouteIndex;
 use pricing::{PricingGroup, reserve_pricing_slots};
 
@@ -153,58 +153,56 @@ pub type ColumnPlan<M> =
 
 const DIRECTIONAL_MODEL: &str = "燃料或火箭运力的净出口方向取决于混合目标，需使用完整定向模型";
 
-impl crate::FactorySnapshot {
-    /// The backend, saved budgets and providers must belong to the same
-    /// captured scope, even when a caller bypasses the automatic planner.
-    fn pricing_host(
-        &self,
-    ) -> Result<&metatorio_games::Games, metatorio_factorio_model::RuntimeError> {
-        if self.selected.settings.solver != LpSolver::Highs {
-            return Err(metatorio_factorio_model::RuntimeError::InvalidOperation(
-                "列生成要求当前作用域使用 HiGHS",
-            ));
-        }
-        Ok(&self.games)
+/// The backend, saved budgets and providers must belong to the same
+/// captured scope, even when a caller bypasses the automatic planner.
+fn pricing_host<'a>(
+    inputs: &FactoryInputs<'a>,
+) -> Result<&'a metatorio_games::Games, metatorio_factorio_model::RuntimeError> {
+    if inputs.rules.solver != LpSolver::Highs {
+        return Err(metatorio_factorio_model::RuntimeError::InvalidOperation(
+            "列生成要求当前作用域使用 HiGHS",
+        ));
     }
+    Ok(inputs.games())
+}
 
-    /// A build or project without a pricing provider uses physical enumeration.
-    pub(crate) fn selected_pricing(
-        &self,
-        notices: &mut Vec<String>,
-    ) -> Result<
-        Option<metatorio_games::Selected<'_, Pricing>>,
-        metatorio_factorio_model::RuntimeError,
-    > {
-        let games = match self.pricing_host() {
-            Ok(games) => games,
-            Err(metatorio_factorio_model::RuntimeError::InvalidOperation(reason)) => {
-                notices.push(format!("此方案未使用列生成，{reason}。"));
-                return Ok(None);
-            }
-            Err(e) => return Err(e),
-        };
-        let choice = games
-            .optional::<Pricing>()
-            .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?;
-        if choice.is_none() {
-            notices.push("未启用列定价，改用完整候选模型。".to_owned());
+/// A build or project without a pricing provider uses physical enumeration.
+pub(crate) fn selected_pricing<'a>(
+    inputs: &FactoryInputs<'a>,
+    notices: &mut Vec<String>,
+) -> Result<Option<metatorio_games::Selected<'a, Pricing>>, metatorio_factorio_model::RuntimeError>
+{
+    let games = match pricing_host(inputs) {
+        Ok(games) => games,
+        Err(metatorio_factorio_model::RuntimeError::InvalidOperation(reason)) => {
+            notices.push(format!("此方案未使用列生成，{reason}。"));
+            return Ok(None);
         }
-        Ok(choice)
+        Err(e) => return Err(e),
+    };
+    let choice = games
+        .optional::<Pricing>()
+        .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?;
+    if choice.is_none() {
+        notices.push("未启用列定价，改用完整候选模型。".to_owned());
     }
+    Ok(choice)
+}
 
-    /// An explicit request is all-or-error. It never substitutes a backend,
-    /// revives disabled services, picks a built-in provider or switches models.
-    fn required_pricing(&self) -> Result<&dyn Algorithm, metatorio_factorio_model::RuntimeError> {
-        metatorio_factorio_model::check_solve_cancelled()?;
-        self.check_automatic()?;
-        let games = self.pricing_host()?;
-        crate::solve::planning::check_available(games)
-            .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?;
-        games
-            .select::<Pricing>(None)
-            .map(|selected| selected.provider)
-            .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)
-    }
+/// An explicit request is all-or-error. It never substitutes a backend,
+/// revives disabled services, picks a built-in provider or switches models.
+fn required_pricing<'a>(
+    inputs: &FactoryInputs<'a>,
+) -> Result<&'a dyn Algorithm, metatorio_factorio_model::RuntimeError> {
+    metatorio_factorio_model::check_solve_cancelled()?;
+    crate::planning::check_automatic(inputs)?;
+    let games = pricing_host(inputs)?;
+    crate::planning::check_available(games)
+        .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)?;
+    games
+        .select::<Pricing>(None)
+        .map(|selected| selected.provider)
+        .map_err(metatorio_factorio_model::RuntimeError::InvalidValue)
 }
 
 /// None requests the exact directional model. An unresolved export direction
@@ -370,7 +368,7 @@ fn select_local_columns<'a>(
 // Rebuilding the sparse support with presolve can expose a flow that the
 // larger master balanced only within its feasibility tolerance. Re-optimize
 // over nearly zero reduced-cost alternatives, then verify the compact result.
-fn verify_universe_support(
+fn verify_support(
     inputs: &metatorio_factorio_candidates::FactoryInputs<'_>,
     active: &[metatorio_factorio_model::ProductionEntry],
     mut selected: HashSet<MechanicId>,
@@ -385,7 +383,7 @@ fn verify_universe_support(
             .filter(|e| ids.contains(&e.id))
             .cloned()
             .collect();
-        let result = crate::universe::solve_universe_probe(inputs, &probe)?;
+        let result = crate::compile::solve_probe(inputs, &probe)?;
         match result.status {
             SolveStatus::Solved {
                 cost, mechanics, ..
@@ -443,19 +441,18 @@ fn verify_universe_support(
 /// Reports an unavailable provider or unsupported budget without silently
 /// changing the requested algorithm. The normal planner can choose a full LP.
 pub fn solve_autoplan_column_gen(
-    snapshot: &crate::FactorySnapshot,
+    inputs: &FactoryInputs<'_>,
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<PlanColumn> {
-    let pricing = snapshot.required_pricing()?;
-    let inputs = snapshot.factory_inputs();
+    let pricing = required_pricing(inputs)?;
     columns_only(
-        plan_universe_selected(&inputs, pricing, on_solving),
-        crate::solve::universe_failure,
-        |rows| snapshot.planning_notices(rows),
+        plan_selected(inputs, pricing, on_solving),
+        crate::planning::planning_failure,
+        |rows| crate::planning::planning_notices(inputs, rows),
     )
 }
 
-pub(crate) fn plan_universe_selected(
+pub(crate) fn plan_selected(
     inputs: &metatorio_factorio_candidates::FactoryInputs<'_>,
     pricing: &dyn Algorithm,
     mut on_solving: impl FnMut(usize, usize),
@@ -468,7 +465,7 @@ pub(crate) fn plan_universe_selected(
     let budgets = &universe_doc.budgets;
     metatorio_factorio_model::check_solve_cancelled()?;
     let t_enum = Instant::now();
-    let emission_sites = crate::solve::combustion::emission_sites(
+    let emission_sites = crate::combustion::emission_sites(
         budgets,
         &universe_doc.targets,
         &universe_doc.target_expressions,
@@ -604,12 +601,12 @@ pub(crate) fn plan_universe_selected(
     };
     let pending_lifts = transport_pool.lift_ports();
     let columns = |document: &metatorio_factorio_model::FactoryFrame| {
-        crate::universe::build_universe_problem(
+        crate::compile::build_problem(
             inputs,
             document,
             budgets.iter().map(|b| &b.metric),
             &metatorio_factorio_candidates::Enumeration::Physical,
-            Some(crate::universe::RestrictedSites {
+            Some(crate::compile::RestrictedSites {
                 connections: &cargo_sites,
                 lifts: &pending_lifts,
                 price_emissions: &price_emissions,
@@ -622,9 +619,8 @@ pub(crate) fn plan_universe_selected(
     if routing.ambiguous() {
         return Ok(None);
     }
-    let conversions =
-        crate::solve::support::ConversionSupport::collect(&seed_problem, &routing.vent)
-            .map_err(Failure::invalid)?;
+    let conversions = crate::support::ConversionSupport::collect(&seed_problem, &routing.vent)
+        .map_err(Failure::invalid)?;
     let mut bindings = routing.bindings;
     let mut active_entries = temp.mechanics;
 
@@ -642,7 +638,7 @@ pub(crate) fn plan_universe_selected(
     let seed_candidates = seed_problem.activities.len();
     let before_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
     let useful_rows = if budgets.is_empty() {
-        prune_universe_backward_cone(
+        prune_backward_cone(
             &mut seed_problem,
             &mut loc_pricings,
             &mut transport_pool,
@@ -678,7 +674,7 @@ pub(crate) fn plan_universe_selected(
         |var| {
             var.mechanic()
                 .map(|id| {
-                    crate::solve::support::located_candidate(&active_entries, id)
+                    crate::support::located_candidate(&active_entries, id)
                         .map(PlanEntry::candidate)
                         .map_err(|e| e.to_string())
                 })
@@ -735,8 +731,7 @@ pub(crate) fn plan_universe_selected(
                 prev_cost = Some(cost);
             }
             let t_price = Instant::now();
-            let quote =
-                group_rows.quote(round, pricing, &effective.costs)?;
+            let quote = group_rows.quote(round, pricing, &effective.costs)?;
             let mut by_loc = pricing::Markets::new(&round.material);
             quote
                 .fold_rates(&mut by_loc)
@@ -798,7 +793,7 @@ pub(crate) fn plan_universe_selected(
                              fixed: &[f64]|
              -> Result<(), Failure> {
                 metatorio_factorio_model::check_solve_cancelled()?;
-                let (flow, cost) = crate::universe::column(
+                let (flow, cost) = crate::compile::column(
                     &lifts.context(store, game),
                     mechanic.location(),
                     mechanic.components(),
@@ -861,7 +856,7 @@ pub(crate) fn plan_universe_selected(
                         a2
                     ),
                     PricingState::Cost { cost, .. } => eprintln!(
-                        "[UNIV-CG] round={} cost={:.4} cols={} rows={} added_local={} added_trans={} solve_ms={:.1} price_ms={:.1}",
+                        "[CG] round={} cost={:.4} cols={} rows={} added_local={} added_trans={} solve_ms={:.1} price_ms={:.1}",
                         stats.phase2_rounds,
                         cost,
                         stats.final_cols,
@@ -898,7 +893,7 @@ pub(crate) fn plan_universe_selected(
             .count();
         let (selected, witnesses) = conversions
             .select(&primal_flows, |id| {
-                crate::solve::support::located_candidate(&active_entries, id).map(|row| (id, row))
+                crate::support::located_candidate(&active_entries, id).map(|row| (id, row))
             })
             .map_err(Failure::backend)?;
         let selected: HashSet<_> = selected.into_iter().map(|(id, _)| id).collect();
@@ -914,11 +909,11 @@ pub(crate) fn plan_universe_selected(
                 .filter(|e| selected.contains(&e.id))
                 .map(|e| e.mechanic.clone())
                 .collect::<Vec<_>>();
-            let verified = crate::solve::support::universe(
+            let verified = crate::support::verify(
                 inputs,
                 &mut used,
                 witnesses.iter().map(|(_, row)| *row),
-                crate::solve::support::Expected {
+                crate::support::Expected {
                     cost,
                     verify_support: true,
                 },
@@ -943,13 +938,9 @@ pub(crate) fn plan_universe_selected(
             .zero_reduced_cost_flows()
             .iter()
             .filter_map(|id| id.mechanic());
-        let used = match verify_universe_support(
-            inputs,
-            &active_entries,
-            selected,
-            alternatives,
-            |probe| crate::solve::support::check_cost(probe, cost).is_ok(),
-        ) {
+        let used = match verify_support(inputs, &active_entries, selected, alternatives, |probe| {
+            crate::support::check_cost(probe, cost).is_ok()
+        }) {
             Ok(used) => used,
             Err(_) if master.refine_bound_scale() => {
                 prev_cost = None;
@@ -1034,8 +1025,8 @@ mod tests {
 
     #[test]
     fn strict_writeback_rechecks_missing_orbital_drop() {
+        use metatorio_factorio_model::{FactoryFrame, frame::Requirements};
         use metatorio_factorio_model::{FlowTarget, ProductionEntry};
-        use metatorio_factorio_project::document::{FactoryDocument, ProjectDocument};
 
         let store = PrototypeStore::load(&serde_json::json!({
             "planet":{"nauvis":{}},
@@ -1043,21 +1034,24 @@ mod tests {
             "asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"iron-chunk"}}}
         }))
         .unwrap();
-        let universe = FactoryDocument {
+        let universe = FactoryFrame {
             discover_sites: true,
-            targets: vec![FlowTarget {
-                flow: Resource::new(
-                    Location::planet("nauvis"),
-                    DualVar::item(IdWithQuality::new("iron-chunk", "normal")),
-                ),
-                amount: 1.0,
+            requirements: std::sync::Arc::new(Requirements {
+                targets: vec![FlowTarget {
+                    flow: Resource::new(
+                        Location::planet("nauvis"),
+                        DualVar::item(IdWithQuality::new("iron-chunk", "normal")),
+                    ),
+                    amount: 1.0,
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
+            }),
             strict_source: true,
             strict_sink: true,
             ..Default::default()
         };
-        let drop = crate::universe::shipment(
+        let drop = crate::fixtures::shipment(
             metatorio_core::process::orbital_drop(),
             &Location::planet("nauvis"),
             IdWithQuality::new("iron-chunk", "normal"),
@@ -1068,24 +1062,25 @@ mod tests {
             mechanic: drop.clone(),
         }];
 
-        let project = ProjectDocument {
-            id: metatorio_factorio_model::ProjectId(1),
-            ..Default::default()
-        };
-        let runtime = crate::universe::tests::mount(&store, &project, &universe);
-        let snapshot = runtime.factory_snapshot(project.id, universe.id).unwrap();
-        let inputs = snapshot.factory_inputs();
-        let check = |alternative: Option<MechanicId>| {
-            verify_universe_support(
-                &inputs,
-                &active,
-                HashSet::new(),
-                alternative.into_iter(),
-                |cost| cost <= 100.0,
-            )
-        };
-        assert!(check(None).is_err());
-        assert_eq!(check(Some(MechanicId(1))).unwrap(), vec![drop]);
+        crate::fixtures::with_inputs(
+            &store,
+            &universe,
+            &Default::default(),
+            Default::default(),
+            |inputs| {
+                let check = |alternative: Option<MechanicId>| {
+                    verify_support(
+                        inputs,
+                        &active,
+                        HashSet::new(),
+                        alternative.into_iter(),
+                        |cost| cost <= 100.0,
+                    )
+                };
+                assert!(check(None).is_err());
+                assert_eq!(check(Some(MechanicId(1))).unwrap(), vec![drop]);
+            },
+        );
     }
 
     #[test]
@@ -1098,14 +1093,14 @@ mod tests {
     }
 }
 
-pub(crate) fn install_pricing_service(app: &mut ecs_app::App) {
+pub fn install_pricing_service(app: &mut ecs_app::App) {
     use metatorio_games::Service;
     app.provide::<Service>(Service::new::<Pricing>(
         "生产列定价",
         "按物理展开和当前对偶价格生成补充列",
     ));
 }
-pub(crate) fn install_pricing_providers(app: &mut ecs_app::App) {
+pub fn install_pricing_providers(app: &mut ecs_app::App) {
     use metatorio_games::Provider;
     use std::sync::Arc;
     app.provide::<Provider>(
@@ -1124,3 +1119,5 @@ pub(crate) fn install_pricing_providers(app: &mut ecs_app::App) {
         Arc::new(Expanded),
     ));
 }
+
+use metatorio_factorio_candidates::FactoryInputs;

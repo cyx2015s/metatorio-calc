@@ -126,7 +126,7 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
                         plan.model.columns.total,
                         matches!(
                             plan.method,
-                            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                            metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
                         ),
                     )
                 };
@@ -146,8 +146,8 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
 #[test]
 fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     use metatorio_core::mechanic::MechanicKind;
+    use metatorio_factorio_engine::AutoPlanStage;
     use metatorio_factorio_model::{MechanicId, ProductionEntry};
-    use metatorio_runtime::solve::AutoPlanStage;
 
     let (store, mut doc) = side_project(1., Some(1.5));
     doc.projects[0].settings.solver = ProjectSettings::default().solver;
@@ -182,7 +182,7 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     assert_eq!(reference.1, 4);
     assert_eq!(
         reference.2,
-        metatorio_runtime::solve::PlanMethod::Enumerated
+        metatorio_factorio_engine::PlanMethod::Enumerated
     );
     // Even on another thread, the previously frozen task keeps its own
     // optimized planner while this host and its new snapshots use physical.
@@ -192,7 +192,7 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     assert_eq!(columns, 4);
     assert!(matches!(
         method,
-        metatorio_runtime::solve::PlanMethod::ColumnGeneration {
+        metatorio_factorio_engine::PlanMethod::ColumnGeneration {
             added_columns: 1,
             ..
         }
@@ -230,7 +230,7 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
         assert_eq!(
             matches!(
                 plan.method,
-                metatorio_runtime::solve::PlanMethod::ColumnGeneration {
+                metatorio_factorio_engine::PlanMethod::ColumnGeneration {
                     added_columns: 1,
                     ..
                 }
@@ -269,7 +269,7 @@ fn two_sided_soft_requirement_prices_delayed_work_in_physical_units() {
                     assert_eq!(
                         matches!(
                             stats.method,
-                            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                            metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
                         ),
                         mode == PlanMode::Optimized,
                         "{stats:?}"
@@ -404,7 +404,10 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
             .install_context("bench".into(), store.clone())
             .unwrap();
         let snapshot = runtime.factory_snapshot(ProjectId(1), id).unwrap();
-        metatorio_runtime::column_gen::solve_autoplan_column_gen(&snapshot, |_, _| {})
+        metatorio_factorio_engine::column_gen::solve_autoplan_column_gen(
+            &snapshot.factory_inputs(),
+            |_, _| {},
+        )
     };
     let (idle, cost, _) = solve(None, Some(0.), false).unwrap();
     assert!(idle.is_empty());
@@ -622,7 +625,7 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
 #[test]
 fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget() {
     use metatorio_core::Location;
-    use metatorio_runtime::SolveStatus;
+    use metatorio_factorio_engine::SolveStatus;
     column_generation_session(|| {
         let (store, _) = side_project(1., None);
         let key = DualVar::custom("water-credit".into());
@@ -701,7 +704,7 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
                         assert_eq!(
                             matches!(
                                 plan.method,
-                                metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+                                metatorio_factorio_engine::PlanMethod::ColumnGeneration { .. }
                             ),
                             mode == PlanMode::Optimized && !needs_scaling
                         );

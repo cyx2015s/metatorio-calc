@@ -5,11 +5,11 @@
 use super::*;
 use crate::Runtime;
 use metatorio_core::{LocalActivity, RecipeMechanic};
+use metatorio_factorio_engine as engine;
 use metatorio_factorio_model::{
     ExternalInput, ExternalInputId, FlowTarget, ProductionEntry, TargetId,
 };
 use metatorio_factorio_project::{AppDocument, AppMessage, ProjectSettings, TargetAction};
-use metatorio_production::BalanceModel;
 use metatorio_solver::{EditSession, LpSolver};
 use std::time::{Duration, Instant};
 
@@ -115,21 +115,6 @@ fn smelter(disabled: u64) -> AppDocument {
     doc
 }
 
-fn model(snapshot: &crate::solve::FactorySnapshot) -> BalanceModel<Resource, ExpandedVarId> {
-    let doc = snapshot.frame();
-    assert!(doc.budgets.is_empty());
-    build_universe_problem(
-        &snapshot.factory_inputs(),
-        doc,
-        std::iter::empty(),
-        &metatorio_factorio_candidates::Enumeration::Physical,
-        Default::default(),
-        None,
-    )
-    .unwrap()
-    .0
-}
-
 fn timed<T>(body: impl FnOnce() -> T) -> (T, Duration) {
     let start = Instant::now();
     let value = body();
@@ -185,12 +170,8 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
     let rhs_session = EditSession::default();
     let template = {
         let snapshot = plain.factory_snapshot(P, U).unwrap();
-        let problem = model(&snapshot);
-        assert_eq!(problem.target.len(), 1);
-        assert_eq!(problem.target[0].coefficients.get(&target), Some(&1.0));
-        let mut prepared = None;
-        let first = problem.solve_and_prepare(Some(&rhs_session), |_| {}, Some(&mut prepared));
-        assert!(first.get_cost().unwrap().is_finite());
+        let (result, prepared) = engine::prepare(&snapshot.factory_inputs(), &rhs_session).unwrap();
+        assert!(matches!(result.status, SolveStatus::Solved { .. }));
         prepared.unwrap()
     };
     // The worker reports dimensions after sparse assembly, before LP parsing.
@@ -211,24 +192,21 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
         let (_, reuse) = timed(|| std::hint::black_box(capture.frame()));
         let snapshot = plain.factory_snapshot(P, U).unwrap();
         snapshot.resolve_accessibility();
-        let (problem, expansion) = timed(|| model(&snapshot));
-        assert_eq!(problem.target[0].constant, amount);
-        let start = Instant::now();
-        let mut built = None;
-        let result = problem.solve_for_edit(Some(&rebuilt_session), |size| {
-            built = Some((start.elapsed(), size));
-        });
-        let solved = start.elapsed();
-        let (assembly, size) = built.unwrap();
-        let (replayed, rhs) = timed(|| template.resolve(&[amount], &rhs_session).unwrap());
-        for solution in [&result, &replayed] {
-            assert!(solution.get_sum_of(&target).unwrap() + 1e-7 >= amount);
-        }
-        for other in [
-            kept_cost,
-            result.get_cost().unwrap(),
-            replayed.get_cost().unwrap(),
-        ] {
+        let (result, solved) =
+            timed(|| engine::solve(&snapshot.factory_inputs(), Some(&rebuilt_session)).unwrap());
+        let (replayed, rhs) = timed(|| template.resolve(&[amount], &rhs_session).unwrap().unwrap());
+        let verified = |solution: SolveResult| {
+            let SolveStatus::Solved { cost, flows, .. } = solution.status else {
+                panic!("edit failed")
+            };
+            assert!(
+                flows
+                    .iter()
+                    .any(|f| f.resource.is_balance(&target) && f.amount + 1e-7 >= amount)
+            );
+            cost
+        };
+        for other in [kept_cost, verified(result), verified(replayed)] {
             assert!(
                 (other - cost).abs() <= 1e-8 * cost.abs().max(1.0),
                 "{label}, {amount}: {cost} vs {other}"
@@ -237,11 +215,9 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
         costs.push(cost);
         if i == WARMUP {
             eprintln!(
-                "[{label}] rows={} enabled={} vars={} constraints={} n={SAMPLES} warmup={WARMUP}",
+                "[{label}] rows={} enabled={} n={SAMPLES} warmup={WARMUP}",
                 pin.len(),
                 pin.iter().filter(|r| r.enabled).count(),
-                size.variables,
-                size.constraints
             );
         }
         if i >= WARMUP {
@@ -250,9 +226,7 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
                 ("edit+solve (pinned World)", pinned),
                 ("capture settings & World", projection),
                 ("materialize factory", reuse),
-                ("expand to BalanceModel", expansion),
-                ("assemble to progress", assembly),
-                ("parse + solve + decode", solved - assembly),
+                ("rebuild + solve + decode", solved),
                 ("prepared RHS + decode", rhs),
             ] {
                 times.entry(name).or_default().push(elapsed);
@@ -286,15 +260,14 @@ fn universe_rhs_timings() {
     let control = |n| {
         let rt = mount(store, smelter(n));
         let snapshot = rt.factory_snapshot(P, U).unwrap();
-        let problem = model(&snapshot);
+        let sources = snapshot.preview().sources;
         assert_eq!(
-            problem
-                .sources
-                .keys()
+            sources
+                .iter()
                 .any(|f| f.location == Some(Location::planet("vulcanus"))),
             n > 0
         );
-        (problem.sources, problem.activities.len())
+        (sources, snapshot.solve().unwrap().report.columns)
     };
     let _ = control(0);
     assert_eq!(control(1), control(10_000));

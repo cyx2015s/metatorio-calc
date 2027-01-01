@@ -99,7 +99,7 @@ impl FactorySnapshot {
         &self,
         progress: impl FnMut(AutoPlanProgress),
     ) -> Result<(Vec<PlanColumn>, AutoPlanReport), RuntimeError> {
-        planning::run(self, progress)
+        planning::run(&self.factory_inputs(), progress)
     }
 
     /// Explicit proposals are checked before installation. Registered
@@ -161,7 +161,7 @@ impl FactorySnapshot {
         progress: impl FnMut(AutoPlanProgress),
     ) -> Result<PreparedAutoPlan, RuntimeError> {
         let (rows, report) = match planner {
-            Some(provider) => planning::run_with(&self, provider, progress),
+            Some(provider) => planning::run_with(&self.factory_inputs(), provider, progress),
             None => self.plan(progress),
         }?;
         Ok(PreparedAutoPlan {
@@ -239,7 +239,7 @@ impl FactorySnapshot {
         let (snapshot, scope) = self.inputs();
         let project = snapshot.project;
         if rows.is_some() {
-            self.check_replacement()?;
+            planning::check_replacement(&self.factory_inputs())?;
         }
         Ok(move |runtime: &mut Runtime| {
             if !self.current(runtime) {

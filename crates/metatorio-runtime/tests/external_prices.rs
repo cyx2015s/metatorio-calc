@@ -1,5 +1,6 @@
 //! Price uniqueness is a document invariant, including for non-GUI writers.
 use metatorio_core::Resource;
+use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{
     Diagnostic, ExternalInput, ExternalInputId, ExternalPrice, FactoryId, FlowTarget, TargetId,
 };

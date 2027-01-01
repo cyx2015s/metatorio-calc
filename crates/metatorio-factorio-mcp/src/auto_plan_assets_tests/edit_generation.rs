@@ -595,7 +595,7 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
     let done = finish(&mcp, &ids).await;
     // The optimum buys the target directly. Its net local production is
     // zero, so the generic "produced by mechanics" assertion does not apply.
-    let result: metatorio_runtime::SolveResult =
+    let result: metatorio_factorio_engine::SolveResult =
         serde_json::from_value(done["auto_plan"]["result"].clone()).unwrap();
     let SolveStatus::Solved { cost, .. } = result.status else {
         panic!("{done}")
