@@ -5,7 +5,7 @@ use metatorio_core::{
     PrototypeWorld, Temperature,
     dimensions::{Balances, Dimension},
 };
-use metatorio_production::{BalanceModel, FailureReason, FlowSpec, ProductionSolution};
+use metatorio_production::{BalanceModel, FailureReason, ProductionSolution};
 use metatorio_solver::LpSolver;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -54,15 +54,16 @@ fn a_shared_inventory_cannot_short_two_circuits_or_blend_grades() -> Result<(), 
         (cold, 0.),
         (remote, 0.),
     ]);
-    model.flows.insert(
-        "press",
-        FlowSpec::variable(
+    model
+        .activities
+        .activity(
+            "press",
+            1.,
             [(motor, -1.), (metal, -1.), (hot, -1.), (order, 1.)]
                 .into_iter()
                 .collect(),
-            1.,
-        ),
-    );
+        )
+        .unwrap();
     assert!(matches!(
         model.clone().solve(),
         ProductionSolution::NotSolved {
@@ -75,18 +76,19 @@ fn a_shared_inventory_cannot_short_two_circuits_or_blend_grades() -> Result<(), 
     // sees the press, its ingredients, or any prototype naming convention.
     let outlet = ledger.domain([b, east])?;
     let inlet = ledger.domain([a, east])?;
-    model.flows.insert(
-        "line",
-        FlowSpec::variable(
+    model
+        .activities
+        .activity(
+            "line",
+            0.,
             [
                 (ledger.stock(&electricity, inlet)?, -1.),
                 (ledger.stock(&electricity, outlet)?, 0.9),
             ]
             .into_iter()
             .collect(),
-            0.,
-        ),
-    );
+        )
+        .unwrap();
     let answer = model.solve();
     let ProductionSolution::Solved {
         cost,

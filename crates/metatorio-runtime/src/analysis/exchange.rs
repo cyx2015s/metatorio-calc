@@ -12,7 +12,7 @@ use crate::{
 use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, IdWithQuality, Location, Resource, dimensions::Dimensions};
 use metatorio_json::{json_record, json_string_enum};
-use metatorio_production::{BalanceModel, FlowSpec, analysis::Model};
+use metatorio_production::{BalanceModel, analysis::Model};
 use metatorio_production::{Program, Row};
 use metatorio_solver::Sparse as Flow;
 use schemars::JsonSchema;
@@ -230,11 +230,10 @@ fn factory(
         None,
         None,
     )?;
-    let flows = base
-        .flows
-        .into_iter()
-        .map(|(id, spec)| (Column::Native(id), spec))
-        .collect();
+    let activities = base
+        .activities
+        .map_keys(Column::Native)
+        .map_err(analysis_error)?;
     let pairs = routing
         .exclusive
         .into_iter()
@@ -243,7 +242,7 @@ fn factory(
     Ok((
         BalanceModel {
             target: base.target,
-            flows,
+            activities,
             sources: base.sources,
             sinks: base.sinks,
             strict_source: base.strict_source,
@@ -276,8 +275,9 @@ fn attach(
         }
         let key = Column::Activity(i);
         problem
-            .flows
-            .insert(key, FlowSpec::variable(Flow::default(), activity.cost));
+            .activities
+            .activity(key, activity.cost, Flow::default())
+            .map_err(analysis_error)?;
         for &(row, rate) in activity.indexed_terms() {
             rows[row].push((key, rate));
         }
@@ -329,10 +329,10 @@ fn attach(
         }
         let key = Column::Transfer(i);
         rows[index].push((key, -sign));
-        problem.flows.insert(
-            key,
-            FlowSpec::variable(Flow::from_iter([(resource, sign)]), 0.),
-        );
+        problem
+            .activities
+            .activity(key, 0., Flow::from_iter([(resource, sign)]))
+            .map_err(analysis_error)?;
     }
     Ok(rows)
 }
@@ -391,7 +391,7 @@ pub fn solve(
             Column::Native(ExpandedVarId::Mechanic(id)) => mechanics.push(MachineUsage {
                 id,
                 amount,
-                unit_cost: model.data().flows[&key].cost,
+                unit_cost: model.data().activities.get(&key).unwrap().cost,
             }),
             Column::Native(ExpandedVarId::Conversion(_)) => {}
             Column::Activity(i) => loads[i] = amount,

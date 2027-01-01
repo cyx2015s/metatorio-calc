@@ -12,7 +12,7 @@ pub type Sparse<I> = AIndexMap<I, f64>;
 /// more. If the compensation itself rounds, retain the lost bits in a growing
 /// non-overlapping expansion. In particular, a third scale must survive even
 /// when two much larger scales cancel independently.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CompensatedSum {
     main: f64,
     correction: f64,
@@ -30,7 +30,7 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
     (hi, lo)
 }
 
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 struct Expansion {
     parts: Vec<f64>,
 }

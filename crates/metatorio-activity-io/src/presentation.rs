@@ -7,7 +7,7 @@ use crate::{
     Activity, Balance, Catalog, Constraint, Failure, Fidelity, Mode, Model, Outcome, Report, Term,
     Usage, check_cancelled, identity,
 };
-use metatorio_production::{Builder, Plan, Program};
+use metatorio_production::{ActivityTable, Plan, Program};
 use metatorio_solver::{IndexKey, LpSolver};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -393,7 +393,7 @@ fn compile(
     activities: &mut [Activity],
     digest: Revision<'_>,
 ) -> Result<(Program<String, String>, String), Failure> {
-    let mut builder = Builder::new();
+    let mut builder = ActivityTable::new();
     for row in rows {
         check_cancelled()?;
         identity("约束", &row.id, &row.unit)?;
@@ -433,7 +433,7 @@ fn verify_labels<I: IndexKey, A: IndexKey>(
 // dormant alternative. Check every native label once before building the LP.
 // Keep a fingerprint and a borrowed key per column, no per-term labels.
 // Only a hash collision requires regenerating a label and keeping the extra
-// strings. The catalog path already validates its string keys in Builder.
+// strings. The catalog path already validates its string keys in ActivityTable.
 fn check_activity_ids<I: IndexKey, A: IndexKey>(
     program: &Program<I, A>,
     label: impl Fn(&A) -> (String, String),
@@ -465,7 +465,7 @@ fn check_activity_ids<I: IndexKey, A: IndexKey>(
 #[cfg(test)]
 #[test]
 fn fingerprint_collisions_do_not_create_or_hide_duplicate_ids() {
-    let mut builder = Builder::new();
+    let mut builder = ActivityTable::new();
     builder.row(0, crate::Row::Equal(1.)).unwrap();
     for key in 0..3 {
         builder.activity(key, 1., [(0, 1.)]).unwrap();

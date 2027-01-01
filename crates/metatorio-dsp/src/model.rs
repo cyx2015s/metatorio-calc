@@ -10,7 +10,7 @@ use crate::{
     order::{Project, RecordedLine, Site, Supply, Target},
 };
 use metatorio_production::Delivery;
-use metatorio_production::{Builder, Plan, Program, Row};
+use metatorio_production::{ActivityTable, Plan, Program, Row};
 use metatorio_solver::{CompensatedSum as Sum, Error, LpSolver};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -157,8 +157,11 @@ fn retain_exact(choices: &mut Choices) -> Result<Vec<ExcludedApproximation>, Str
     Ok(excluded)
 }
 
-fn compile(project: &Project, choices: &Choices) -> Result<Builder<Resource, Activity>, String> {
-    let mut input = Builder::new();
+fn compile(
+    project: &Project,
+    choices: &Choices,
+) -> Result<ActivityTable<Resource, Activity>, String> {
+    let mut input = ActivityTable::new();
     let candidates = &choices.candidates;
     for (key, cap) in &choices.capacities {
         input.row(Resource::Capacity(key.clone()), Row::AtMost(cap.maximum))?;

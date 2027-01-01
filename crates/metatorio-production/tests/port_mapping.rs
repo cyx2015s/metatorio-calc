@@ -202,14 +202,13 @@ fn an_invalid_projection_cannot_become_an_empty_late_column() {
         panic!()
     };
     assert_eq!(cost, 1.);
-    data.flows.insert(
-        88,
-        metatorio_production::FlowSpec {
-            coefficients: [("more", -1.), ("late", 0.25)].into_iter().collect(),
-            fixed: None,
-            cost: 0.,
-        },
-    );
+    data.activities
+        .activity(
+            88,
+            0.,
+            [("more", -1.), ("late", 0.25)].into_iter().collect(),
+        )
+        .unwrap();
     assert!(Model::new(data.clone()).is_err());
     assert!(HighsColumnGenMaster::from_seed(&data).is_err());
 }
@@ -246,7 +245,7 @@ fn mixed_ports_and_later_penalties_preserve_sparse_application_ids() {
             .collect(),
     )
     .with_sinks([("waste", 4.)].into_iter().collect());
-    data.flows[&42].fixed = Some(1.);
+    data.activities.fix(&42, Some(1.)).unwrap();
     #[cfg(feature = "highs")]
     {
         let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
@@ -481,7 +480,7 @@ fn support_omits_idle_activities_without_losing_trace_loads_or_declared_sources(
         .collect(),
     )
     .with_solver(SOLVER);
-    data.flows[&1].fixed = Some(1e-18);
+    data.activities.fix(&1, Some(1e-18)).unwrap();
     data.unconstrained.insert("trace");
     let full = data.clone().solve();
     let support = data.clone().solve_support_with_progress(|_| {});

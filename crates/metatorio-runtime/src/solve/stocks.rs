@@ -1,6 +1,6 @@
 //! The physical compiler owns its compact IDs. Both pricing and readout
 //! borrow declarations from that same owner, never a global interner.
-use super::{RuntimeError, check_solve_cancelled};
+use super::RuntimeError;
 use crate::flow::{FlowKey, FlowView};
 pub(crate) use metatorio_core::dimensions::Stock;
 use metatorio_core::{
@@ -8,7 +8,7 @@ use metatorio_core::{
     dimensions::{Balances, Domain},
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution, TargetSpec, Trade};
+use metatorio_production::{BalanceModel, ProductionSolution, TargetSpec, Trade};
 use metatorio_solver::{IndexKey, Sparse};
 
 #[derive(Clone, Copy)]
@@ -130,7 +130,7 @@ impl StockBook {
     ) -> Result<BalanceModel<Stock, C>, RuntimeError> {
         let BalanceModel {
             target,
-            flows,
+            activities,
             sources,
             sinks,
             unconstrained,
@@ -139,20 +139,9 @@ impl StockBook {
             strict_sink,
             solver,
         } = model;
-        let mut columns = AIndexMap::with_capacity_and_hasher(flows.len(), Default::default());
-        for (index, (id, spec)) in flows.into_iter().enumerate() {
-            if index.is_multiple_of(4096) {
-                check_solve_cancelled()?;
-            }
-            columns.insert(
-                id,
-                FlowSpec {
-                    coefficients: self.terms(spec.coefficients)?,
-                    fixed: spec.fixed,
-                    cost: spec.cost,
-                },
-            );
-        }
+        let activities = activities
+            .try_map_resources(|k| self.stock(k).map_err(|e| e.to_string()))
+            .map_err(RuntimeError::InvalidValue)?;
         Ok(BalanceModel {
             target: target
                 .into_iter()
@@ -163,7 +152,7 @@ impl StockBook {
                     })
                 })
                 .collect::<Result<_, RuntimeError>>()?,
-            flows: columns,
+            activities,
             sources: self.terms(sources)?,
             sinks: self.terms(sinks)?,
             unconstrained: unconstrained

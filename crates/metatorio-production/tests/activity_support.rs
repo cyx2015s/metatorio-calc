@@ -1,12 +1,12 @@
 #![cfg(feature = "highs")]
-use metatorio_production::{Builder, Row};
+use metatorio_production::{ActivityTable, Row};
 use metatorio_solver::{Error, LpSolver};
 
 fn factory(trim: bool) -> (f64, usize) {
     // a + b -> goal + waste must include a sink, a return cycle can have
     // positive net output even without a seed. A disconnected negative-cost
     // route must also survive (it consumes no target inputs).
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     for (name, row) in [
         ("goal", Row::Equal(2.)),
         ("a", Row::Equal(0.)),
@@ -72,7 +72,7 @@ fn sign_proof_preserves_downstream_sinks_cycles_and_rewards() {
 
 #[test]
 fn shrinking_a_capacity_to_zero_detects_the_broken_chain() {
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row("target", Row::AtLeast(1.)).unwrap();
     b.row("feed", Row::Equal(0.)).unwrap();
     b.row("cap", Row::AtMost(0.)).unwrap();
@@ -85,7 +85,7 @@ fn shrinking_a_capacity_to_zero_detects_the_broken_chain() {
 
 #[test]
 fn a_nearly_perfect_return_is_not_an_exact_zero() {
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row(0, Row::Equal(1.)).unwrap();
     b.row(1, Row::Equal(0.)).unwrap();
     b.activity(0, 1., [(0, 1.), (1, -1.), (1, 1. - f64::EPSILON)])

@@ -50,7 +50,7 @@ fn missing_sides<'a, K: Key>(
         if amount > 0. {
             continue;
         }
-        for (key, &rate) in &problem.flows[id].coefficients {
+        for (key, rate) in problem.activities.get(id).unwrap().terms() {
             if key.flow().is::<port::Item>()
                 && ((rate < 0. && problem.strict_source && !problem.sources.contains_key(key))
                     || (rate > 0. && problem.strict_sink && !problem.sinks.contains_key(key)))
@@ -59,14 +59,14 @@ fn missing_sides<'a, K: Key>(
             }
         }
     }
-    for (i, spec) in problem.flows.values().enumerate() {
+    for (i, spec) in problem.activities.iter().enumerate() {
         if needed.is_empty() {
             break;
         }
         if i.is_multiple_of(4096) {
             check_solve_cancelled()?;
         }
-        for (key, &rate) in &spec.coefficients {
+        for (key, rate) in spec.terms() {
             if rate != 0. && key.flow().is::<port::Item>() {
                 needed.remove(&(key, rate > 0.));
             }
@@ -132,11 +132,10 @@ pub(super) fn offers<K: Key>(
         }
     }
     for &(id, _) in converters {
-        let spec = &problem.flows[id];
-        let Some((supply, &watts)) = spec
-            .coefficients
-            .iter()
-            .find(|(k, v)| **v > 0. && k.flow().is::<port::ItemFuelSupply>())
+        let spec = problem.activities.get(id).unwrap();
+        let Some((supply, watts)) = spec
+            .terms()
+            .find(|(k, v)| *v > 0. && k.flow().is::<port::ItemFuelSupply>())
         else {
             continue;
         };
@@ -146,7 +145,7 @@ pub(super) fn offers<K: Key>(
         let mut value = s.reduced[id];
         let mut unknown = false;
         let mut blocked = false;
-        for (key, &rate) in &spec.coefficients {
+        for (key, rate) in spec.terms() {
             if key == supply || key.flow().internal() {
                 if let Some(price) = s.prices.get(key) {
                     value += rate * price;

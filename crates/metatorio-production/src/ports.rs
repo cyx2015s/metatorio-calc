@@ -1,10 +1,10 @@
 //! Production boundary policy shared by the closed catalogue and the
 //! incremental master. Only the latter has to outlive the seed document.
-use crate::{BalanceModel, Delivery, FlowSpec};
+use crate::{Activity, BalanceModel, Delivery};
 use metatorio_solver::{AIndexMap, AIndexSet, Error, IndexKey, matrix::Bounds};
 use std::borrow::Cow;
 
-impl<I: IndexKey> FlowSpec<I> {
+impl<I: IndexKey, A> Activity<'_, I, A, ()> {
     pub(crate) fn bounds(&self) -> Result<Bounds, Error> {
         match self.fixed {
             None => Ok(Bounds::NONNEGATIVE),

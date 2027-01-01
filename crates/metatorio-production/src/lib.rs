@@ -1,6 +1,6 @@
 //! Native-unit production models for games and planning tools.
 //!
-//! [Builder] accepts explicit activity rows. [BalanceModel] adds settlement
+//! [ActivityTable] accepts explicit activity rows. [BalanceModel] adds settlement
 //! policies for resource ports, targets, trades and diagnostics. Neither
 //! requires a specific game's keys or interpreter.
 

@@ -22,7 +22,11 @@ pub use generation::{GenerationLimits, PriceRound};
 #[cfg(feature = "highs")]
 pub use witness::Replay;
 mod model;
+mod table;
 pub use model::StudyKeys;
+pub(crate) use model::transpose;
+use table::Columns;
+pub use table::{Activity, ActivityTable};
 mod reduction;
 mod support;
 mod units;
@@ -30,105 +34,6 @@ mod units;
 pub use metatorio_solver::matrix::Row;
 
 pub use metatorio_solver::matrix::Phase;
-
-/// Only the builder can mutate a program. A failed insertion leaves no
-/// activity ID or partially compiled terms in the published columns.
-pub struct Builder<I, A> {
-    rows: AIndexMap<I, Row>,
-    keys: AIndexSet<A>,
-    costs: Vec<f64>,
-    columns: Columns,
-    scratch: AIndexMap<usize, Sum>,
-}
-
-impl<I: IndexKey, A: IndexKey> Default for Builder<I, A> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<I: IndexKey, A: IndexKey> Builder<I, A> {
-    pub fn new() -> Self {
-        Self {
-            rows: AIndexMap::default(),
-            keys: AIndexSet::default(),
-            columns: Columns::empty(),
-            costs: Vec::new(),
-            scratch: AIndexMap::default(),
-        }
-    }
-
-    pub fn row(&mut self, key: I, bound: Row) -> Result<(), String> {
-        if !bound.rhs().is_finite() {
-            return Err(format!("non-finite bound for row {key:?}"));
-        }
-        if self.rows.contains_key(&key) {
-            return Err(format!("duplicate row {key:?}"));
-        }
-        self.rows.insert(key, bound);
-        Ok(())
-    }
-
-    /// Repeated contributions to one row are added in input order. Only
-    /// exact zeros are removed. No per-column hash table survives compilation.
-    pub fn activity(
-        &mut self,
-        key: A,
-        cost: f64,
-        terms: impl IntoIterator<Item = (I, f64)>,
-    ) -> Result<(), String> {
-        if !cost.is_finite() {
-            return Err(format!("non-finite cost for activity {key:?}"));
-        }
-        if self.keys.contains(&key) {
-            return Err(format!("duplicate activity {key:?}"));
-        }
-        self.scratch.clear();
-        for (row, rate) in terms {
-            let Some(index) = self.rows.get_index_of(&row) else {
-                return Err(format!("undeclared row {row:?} in activity {key:?}"));
-            };
-            let total = self.scratch.entry(index).or_default();
-            total.add(rate);
-            if !total.value().is_finite() {
-                return Err(format!("non-finite coefficient for {row:?} in {key:?}"));
-            }
-        }
-        self.keys.insert(key);
-        self.costs.push(cost);
-        let columns = &mut self.columns;
-        columns.terms.extend(
-            self.scratch
-                .iter()
-                .filter_map(|(&i, sum)| (sum.value() != 0.).then_some((i, sum.value()))),
-        );
-        columns.offsets.push(columns.terms.len());
-        Ok(())
-    }
-
-    pub fn finish(self) -> Result<Program<I, A>, String> {
-        metatorio_tasks::check_cancelled()?;
-        if self.rows.is_empty() || self.keys.is_empty() {
-            return Err("an activity program needs rows and activities".into());
-        }
-        let mut program = Program {
-            snapshot: Arc::new(()),
-            rows: self.rows,
-            keys: self.keys,
-            costs: self.costs,
-            columns: Arc::new(self.columns),
-            reduced: None,
-            row_scale: Vec::new(),
-            column_scale: Vec::new(),
-            cost_scale: 1.,
-            float_warning: None,
-            quantity_scale: 1.,
-        };
-        program.reduced = program.reduce_parallel_rows()?;
-        program.choose_units()?;
-        Ok(program)
-    }
-}
 
 /// Immutable compressed columns. Native keys are not copied into each term.
 /// The dense positions are private to this particular snapshot.
@@ -148,24 +53,6 @@ pub struct Program<I, A> {
     cost_scale: f64,
     float_warning: Option<String>,
     quantity_scale: f64,
-}
-
-#[derive(Debug)]
-struct Columns {
-    offsets: Vec<usize>,
-    terms: Vec<(usize, f64)>,
-}
-
-impl Columns {
-    fn empty() -> Self {
-        Self {
-            offsets: vec![0],
-            terms: Vec::new(),
-        }
-    }
-    fn terms(&self, i: usize) -> &[(usize, f64)] {
-        &self.terms[self.offsets[i]..self.offsets[i + 1]]
-    }
 }
 
 /// Solver-checked output for exactly one immutable [Program]. Fields are
@@ -212,30 +99,6 @@ pub struct PlanValues<I, A> {
     pub submitted: usize,
     /// Number of full passes over the remaining activities, zero for a full LP.
     pub pricing_passes: usize,
-}
-
-/// Borrowed preview. Coefficients are signed **net** rates, including capacity
-/// usage. Interpret their signs using the declared kind of the corresponding row.
-pub struct Activity<'a, I, A> {
-    pub key: &'a A,
-    pub cost: f64,
-    rows: &'a AIndexMap<I, Row>,
-    terms: &'a [(usize, f64)],
-}
-
-impl<'a, I: IndexKey, A> Activity<'a, I, A> {
-    /// Sparse net terms in the insertion order of Program::rows. The index
-    /// is local to this immutable program. This avoids hashing native keys a
-    /// second time when streaming a complete preview or checking its version.
-    pub fn indexed_terms(&self) -> &[(usize, f64)] {
-        self.terms
-    }
-
-    pub fn terms(&self) -> impl ExactSizeIterator<Item = (&'a I, f64)> + '_ {
-        self.terms
-            .iter()
-            .map(|&(i, v)| (self.rows.get_index(i).unwrap().0, v))
-    }
 }
 
 impl<I: IndexKey, A: IndexKey> Program<I, A> {
@@ -313,6 +176,7 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         self.keys.iter().enumerate().map(|(i, key)| Activity {
             key,
             cost: self.costs[i],
+            fixed: None,
             rows: &self.rows,
             terms: self.columns.terms(i),
         })

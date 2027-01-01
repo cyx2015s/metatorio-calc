@@ -8,7 +8,7 @@
 //! heap. These measurements do not cover native HiGHS allocations.
 #![cfg(feature = "highs")]
 
-use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution, analysis::Model};
+use metatorio_production::{BalanceModel, ProductionSolution, analysis::Model};
 use metatorio_solver::{
     EditSession, LpSolver, Sparse,
     lp_model::{Expression, ProblemVariables},
@@ -54,14 +54,15 @@ fn candidate_readout() {
             .with_strict_sink(true);
         data.sources.insert(ore, 2.);
         data.sinks.insert(waste, 1.);
-        data.flows.extend((0..n).map(|j| {
+        data.activities.reserve(n);
+        for j in 0..n {
             let product = j / width;
             let flows = [(product, 1.), (ore, -2.), (waste, 1.)]
                 .into_iter()
                 .collect();
             let cost = if j == winner(product) { 1. } else { 2. };
-            (id(j), FlowSpec::variable(flows, cost))
-        }));
+            data.activities.activity(id(j), cost, flows).unwrap();
+        }
         let model = Model::new(data).unwrap();
         println!("candidate columns={n} active={products} alternatives={width}");
         // Each decoder consumes its point, including its dense LP values.
@@ -214,9 +215,13 @@ fn repeated_target_edits() {
     });
     let for_edits = measure("in-place columns", || {
         let mut model = BalanceModel::from_targets(orders()).with_solver(H);
-        model
-            .flows
-            .extend((0..N).map(|j| (j, FlowSpec::variable(coefficients(j), cost(j)))));
+        model.activities.reserve(N);
+        for j in 0..N {
+            model
+                .activities
+                .activity(j, cost(j), coefficients(j))
+                .unwrap();
+        }
         model
     });
     let model = measure("production", || Model::new(data).unwrap());

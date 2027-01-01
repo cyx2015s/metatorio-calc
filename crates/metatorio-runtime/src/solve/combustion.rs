@@ -15,7 +15,7 @@ use metatorio_core::dual_var::role as port;
 use metatorio_core::{DualVar, LocalActivity};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
 use metatorio_factorio_output::{BalanceTransfer, FlowChannel};
-use metatorio_production::{BalanceModel, FlowSpec};
+use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, Sparse as Flow};
 use std::collections::HashMap;
 
@@ -61,14 +61,14 @@ pub(crate) fn adjusted_emissions(nominal: f64, electric: f64, multiplier: f64) -
 
 /// Per MW, keyed by exact f64 bits so distinct physical vectors never
 /// coalesce. The load witness uses the same rates as the LP.
-pub(crate) fn emission_rates<K: Key>(
-    flow: &Flow<K>,
+pub(crate) fn emission_rates<'a, K: Key>(
+    flow: impl IntoIterator<Item = (&'a K, f64)>,
     demand: &K,
     electric: &[(String, f64)],
     mw: f64,
 ) -> Vec<(K, u64, u64)> {
     let mut rates = Vec::new();
-    for (key, &value) in flow {
+    for (key, value) in flow {
         if let Some(port::Pollution { name }) = key.flow().get() {
             let fixed = electric
                 .iter()
@@ -81,7 +81,7 @@ pub(crate) fn emission_rates<K: Key>(
     // sparse expansion. A different fuel breaks that cancellation.
     for (name, value) in electric {
         let key = demand.at_site(DualVar::pollution(name.clone()));
-        if *value != 0. && !flow.contains_key(&key) {
+        if *value != 0. && !rates.iter().any(|(k, _, _)| k == &key) {
             rates.push((key, 0f64.to_bits(), (value / mw).to_bits()));
         }
     }
@@ -156,13 +156,12 @@ impl Inputs {
         // Unavailable candidates have no column. Resolve membership only
         // here, once per metered converter, never per candidate loadout.
         for (id, multiplier) in self.suppliers {
-            let Some(column) = problem.flows.get(&id) else {
+            let Some(column) = problem.activities.get(&id) else {
                 continue;
             };
-            let Some((s, &power)) = column
-                .coefficients
-                .iter()
-                .find(|(k, v)| k.flow().is::<port::ItemFuelSupply>() && **v > 0.)
+            let Some((s, power)) = column
+                .terms()
+                .find(|(k, v)| k.flow().is::<port::ItemFuelSupply>() && *v > 0.)
             else {
                 continue;
             };
@@ -182,14 +181,14 @@ impl Inputs {
         }
 
         let mut loads = AIndexMap::<Load<K>, Vec<(ExpandedVarId, f64)>>::default();
-        for (i, (&id, spec)) in problem.flows.iter().enumerate() {
+        for (i, spec) in problem.activities.iter().enumerate() {
+            let &id = spec.key;
             if i.is_multiple_of(4096) {
                 super::check_solve_cancelled()?;
             }
-            let Some((d, &power)) = spec
-                .coefficients
-                .iter()
-                .find(|(k, v)| k.flow().is::<port::ItemFuel>() && **v < 0.)
+            let Some((d, power)) = spec
+                .terms()
+                .find(|(k, v)| k.flow().is::<port::ItemFuel>() && *v < 0.)
             else {
                 continue;
             };
@@ -198,7 +197,7 @@ impl Inputs {
             }
             let mw = -power / MW;
             let fixed = self.electric.get(&id).map_or(&[][..], Vec::as_slice);
-            let rates = emission_rates(&spec.coefficients, d, fixed, mw);
+            let rates = emission_rates(spec.terms(), d, fixed, mw);
             let key = Load {
                 demand: d.clone(),
                 rates,
@@ -227,6 +226,7 @@ impl Inputs {
         if selected.is_empty() {
             return Ok(result);
         }
+        let mut adjustments = AIndexMap::default();
         let mut grades = Vec::new();
         for ((s, m), lots) in supplies {
             if !selected.contains(&s) {
@@ -235,12 +235,7 @@ impl Inputs {
             let private = internal(&s);
             for &(id, mw) in &lots {
                 qualify(id, &s, FlowChannel::Fuel(grades.len() + 1));
-                problem
-                    .flows
-                    .get_mut(&id)
-                    .unwrap()
-                    .coefficients
-                    .insert(private.clone(), mw);
+                adjustments.insert(id, (private.clone(), mw));
             }
             grades.push((s, f64::from_bits(m), private));
             result.supplies.push(lots);
@@ -254,9 +249,7 @@ impl Inputs {
             let burner = FlowChannel::Fuel(grades.len() + result.loads.len() + 1);
             for &(id, mw) in &rows {
                 qualify(id, &load.demand, burner);
-                let spec = &mut problem.flows.get_mut(&id).unwrap().coefficients;
-                spec.retain(|k, _| !k.flow().is::<port::Pollution>());
-                spec.insert(slot.clone(), -mw);
+                adjustments.insert(id, (slot.clone(), -mw));
             }
             let mut make = |fuel: Option<&(K, f64, K)>| {
                 let mut flow = Flow::default();
@@ -282,8 +275,10 @@ impl Inputs {
                     }
                 }
                 let id = next();
-                let replaced = problem.flows.insert(id, FlowSpec::variable(flow, 0.));
-                assert!(replaced.is_none());
+                problem
+                    .activities
+                    .activity(id, 0., flow)
+                    .expect("unique conversion id");
                 Ok(id)
             };
             let neutral = make(None)?;
@@ -319,7 +314,18 @@ impl Inputs {
             );
             result.loads.push(rows);
         }
-
+        if !adjustments.is_empty() {
+            problem.activities.revise(|column| {
+                let (port, rate) = adjustments.swap_remove(column.key)?;
+                let mut terms: Flow<_> = column
+                    .terms()
+                    .filter(|(k, _)| rate >= 0. || !k.flow().is::<port::Pollution>())
+                    .map(|(k, v)| (k.clone(), v))
+                    .collect();
+                terms.insert(port, rate);
+                Some(terms)
+            });
+        }
         // When S itself is owned by a target, its unburnt surplus may
         // still pass through a legal S -> D bridge and leave on an ordinary
         // non-spent D. Keep one such witness per supply. Adding a positive
@@ -337,9 +343,9 @@ impl Inputs {
                     continue;
                 }
                 if let Some(d) = problem
-                    .flows
-                    .values()
-                    .flat_map(|v| v.coefficients.keys())
+                    .activities
+                    .iter()
+                    .flat_map(|v| v.terms().map(|(k, _)| k))
                     .chain(problem.sources.keys())
                     .find(|d| accepts(s, d) && !d.flow().requires_energy_use() && !owned(d))
                 {
@@ -349,8 +355,10 @@ impl Inputs {
         }
         let mut emit = |flow: Flow<K>| {
             let id = next();
-            let replaced = problem.flows.insert(id, FlowSpec::variable(flow, 0.));
-            assert!(replaced.is_none());
+            problem
+                .activities
+                .activity(id, 0., flow)
+                .expect("unique conversion id");
             id
         };
         for (source, s, private, d) in surplus {
@@ -477,27 +485,33 @@ impl<K> Default for Routing<K> {
 impl<K: Key> Routing<K> {
     /// Reconstruct the unbound physical recipe for pricing. This is the
     /// same row delivered by the independent paged expansion.
-    pub fn nominal(
+    pub fn nominal<'a>(
         &self,
-        spec: &FlowSpec<K>,
-        data: &BalanceModel<K, ExpandedVarId>,
-    ) -> Option<FlowSpec<K>> {
-        if self.grades.is_empty() {
-            return None;
-        }
-        let (slot, &mw) = spec
-            .coefficients
-            .iter()
-            .find(|(k, v)| k.flow().internal() && **v < 0. && self.neutral.contains_key(*k))?;
-        let id = self.neutral.get(slot)?;
-        let mut out = spec.clone();
-        out.coefficients.shift_remove(slot);
-        for (key, &rate) in &data.flows[id].coefficients {
-            if key.flow().is::<port::Pollution>() {
-                out.coefficients.insert(key.clone(), -mw * rate);
-            }
-        }
-        Some(out)
+        column: metatorio_production::Activity<'a, K, ExpandedVarId, ()>,
+        data: &'a BalanceModel<K, ExpandedVarId>,
+    ) -> impl Iterator<Item = (&'a K, f64)> + Clone + 'a {
+        let slot = if self.neutral.is_empty() {
+            None
+        } else {
+            column.terms().find_map(|(k, v)| {
+                if !k.flow().internal() || v >= 0. {
+                    return None;
+                }
+                Some((k, v, *self.neutral.get(k)?))
+            })
+        };
+        let emissions = slot.into_iter().flat_map(move |(_, mw, id)| {
+            data.activities
+                .get(&id)
+                .expect("neutral fuel column")
+                .terms()
+                .filter(|(k, _)| k.flow().is::<port::Pollution>())
+                .map(move |(k, v)| (k, -mw * v))
+        });
+        column
+            .terms()
+            .filter(move |(k, _)| slot.is_none_or(|(key, _, _)| key != *k))
+            .chain(emissions)
     }
 }
 

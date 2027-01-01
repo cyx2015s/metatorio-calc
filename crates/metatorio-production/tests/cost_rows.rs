@@ -287,7 +287,7 @@ fn incremental_calls_cannot_cap_an_outdated_objective() {
 
 #[test]
 fn native_orders_share_study_prices_and_exact_parallel_reduction() {
-    use metatorio_production::{Builder, Row};
+    use metatorio_production::{ActivityTable, Row};
     use metatorio_solver::EditSession;
     // The two lines look identical at backend precision. Their difference
     // forces at least half a unit of fine material even in the relaxed order.
@@ -305,7 +305,7 @@ fn native_orders_share_study_prices_and_exact_parallel_reduction() {
         .collect(),
     )
     .with_solver(LpSolver::Highs);
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row("mass", Row::Equal(1.)).unwrap();
     b.row("grade", Row::AtLeast(order)).unwrap();
     b.activity("base", 0., base).unwrap();

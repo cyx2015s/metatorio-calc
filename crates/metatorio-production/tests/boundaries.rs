@@ -120,19 +120,26 @@ fn a_declared_but_fixed_zero_provider_is_not_an_implicit_supply() {
     let mut plan = Data::new_simple(
         [("T", 1.)].into_iter().collect(),
         [
-            (1, ([("raw", -1.), ("T", 1.)].into_iter().collect(), 1.)),
+            (
+                1,
+                (
+                    [("raw", -1.), ("ore", -1.), ("T", 1.)]
+                        .into_iter()
+                        .collect(),
+                    1.,
+                ),
+            ),
             (2, ([("ore", 1.)].into_iter().collect(), 1.)),
         ]
         .into_iter()
         .collect(),
     )
     .with_solver(SOLVER);
-    plan.flows[&2].fixed = Some(0.);
-    plan.flows[&1].coefficients.insert("ore", -1.);
+    plan.activities.fix(&2, Some(0.)).unwrap();
     // raw has no provider, so it can enter freely. ore is a closed port
     // even though the only declared producer is fixed out of service.
     missing(plan.clone(), &["ore"], &[]);
-    plan.flows[&2].fixed = Some(1.);
+    plan.activities.fix(&2, Some(1.)).unwrap();
     assert_eq!(plan.solve().get_cost(), Some(2.));
 }
 
@@ -196,20 +203,15 @@ fn seed() -> Data {
 #[cfg(feature = "highs")]
 #[test]
 fn a_late_consumer_cannot_depend_on_surplus_omitted_by_an_invalid_cone() {
-    use metatorio_production::FlowSpec;
     for origin in ["purchase", "seed", "delayed"] {
         let mut data = seed();
-        let producer = FlowSpec {
-            coefficients: [("ore", 1.)].into_iter().collect(),
-            cost: 1.,
-            fixed: None,
-        };
+        let producer: metatorio_solver::Sparse<_> = [("ore", 1.)].into_iter().collect();
         match origin {
             "purchase" => {
                 data.sources.insert("ore", 1.);
             }
             "seed" => {
-                data.flows.insert(0, producer.clone());
+                data.activities.activity(0, 1., producer.clone()).unwrap();
             }
             _ => {}
         }
@@ -217,23 +219,20 @@ fn a_late_consumer_cannot_depend_on_surplus_omitted_by_an_invalid_cone() {
             Master::from_seed_with_useful_rows(&data, Some(["T"].into_iter().collect())).unwrap();
         let mut exact = Master::from_seed(&data).unwrap();
         if origin == "delayed" {
-            data.flows.insert(0, producer.clone());
+            data.activities.activity(0, 1., producer.clone()).unwrap();
             for m in [&mut pruned, &mut exact] {
-                m.add_flow(0, producer.coefficients.clone(), 1.).unwrap();
+                m.add_flow(0, producer.clone(), 1.).unwrap();
             }
         }
-        let process = FlowSpec {
-            coefficients: [("new", 1.), ("ore", -1.), ("T", 1.)].into_iter().collect(),
-            cost: 1.,
-            fixed: None,
-        };
-        data.flows.insert(1, process.clone());
+        let process: metatorio_solver::Sparse<_> =
+            [("new", 1.), ("ore", -1.), ("T", 1.)].into_iter().collect();
+        data.activities.activity(1, 1., process.clone()).unwrap();
         assert_eq!(data.solve().get_cost(), Some(2.));
-        exact.add_flow(1, process.coefficients.clone(), 1.).unwrap();
+        exact.add_flow(1, process.clone(), 1.).unwrap();
         assert_eq!(optimum(&mut exact), 2.);
         assert_eq!(pruned.num_rows(), 1);
         let dims = (pruned.num_rows(), pruned.num_cols());
-        let result = pruned.add_flow(1, process.coefficients, 1.);
+        let result = pruned.add_flow(1, process, 1.);
         if result.is_ok() {
             panic!(
                 "a false cone ({origin}) admitted a price of {} instead of 2",
@@ -257,25 +256,15 @@ fn a_late_consumer_cannot_depend_on_surplus_omitted_by_an_invalid_cone() {
 #[cfg(feature = "highs")]
 #[test]
 fn a_surplus_filter_is_harmless_if_the_seed_contains_a_consumer() {
-    use metatorio_production::FlowSpec;
     let mut data = seed();
     data.sources.insert("ore", 1.);
-    data.flows.insert(
-        0,
-        FlowSpec {
-            coefficients: [("T", 1.), ("ore", -1.)].into_iter().collect(),
-            cost: 1.,
-            fixed: None,
-        },
-    );
-    data.flows.insert(
-        1,
-        FlowSpec {
-            coefficients: [("spare", 1.)].into_iter().collect(),
-            cost: 0.,
-            fixed: Some(0.),
-        },
-    );
+    data.activities
+        .activity(0, 1., [("T", 1.), ("ore", -1.)].into_iter().collect())
+        .unwrap();
+    data.activities
+        .activity(1, 0., [("spare", 1.)].into_iter().collect())
+        .unwrap();
+    data.activities.fix(&1, Some(0.)).unwrap();
     let mut model =
         Master::from_seed_with_useful_rows(&data, Some(["T"].into_iter().collect())).unwrap();
     assert_eq!(optimum(&mut model), 2.);
@@ -376,14 +365,19 @@ fn independent_hard_budgets_count_purchases_once_even_when_surplus_is_sold() {
         supplies: Default::default(),
         activities: Default::default(),
     };
-    let late = p.flows.shift_remove(&9).unwrap();
+    p.activities.retain(|id| *id != 9);
     let mut m = Master::from_seed_with_side_rows(&p, &[row, required]).unwrap();
     assert!(matches!(
         m.solve_phase2().unwrap(),
         MasterSolveState::Infeasible
     ));
-    m.add_flow_with_side_rows(9, late.coefficients, late.cost, &[0., 1.])
-        .unwrap();
+    m.add_flow_with_side_rows(
+        9,
+        [("T", 1.), ("feed", -3.)].into_iter().collect(),
+        3.,
+        &[0., 1.],
+    )
+    .unwrap();
     let MasterSolveState::Optimal {
         cost,
         effective_duals,
@@ -471,9 +465,11 @@ fn both_signs_of_an_external_port_have_the_same_precedence_in_all_assemblies() {
                 expected
             );
             let full = Master::from_seed(&p).unwrap();
-            let late = p.flows.shift_remove(&8).unwrap();
+            p.activities.retain(|id| *id != 8);
             let mut delayed = Master::from_seed(&p).unwrap();
-            delayed.add_flow(8, late.coefficients, late.cost).unwrap();
+            delayed
+                .add_flow(8, [("T", sign), ("side", sign)].into_iter().collect(), 1.)
+                .unwrap();
             for mut m in [full, delayed] {
                 assert_eq!(optimum(&mut m), expected, "conditions {mask:b}, {member}");
             }

@@ -18,25 +18,7 @@ pub struct TargetSpec<I: IndexKey> {
     pub coefficients: Flow<I>,
 }
 
-#[derive(Debug, Clone)]
-pub struct FlowSpec<I: IndexKey> {
-    pub coefficients: Flow<I>,
-    pub cost: f64,
-    pub fixed: Option<f64>, // 如果是Some(v)，表示这个原始变量必须是v
-}
-
-impl<I: IndexKey> FlowSpec<I> {
-    /// A nonnegative activity without a fixed throughput.
-    pub fn variable(coefficients: Flow<I>, cost: f64) -> Self {
-        Self {
-            coefficients,
-            cost,
-            fixed: None,
-        }
-    }
-}
-
-/// 完整 LP 的维度（包含外部供需变量）。
+/// Full problem dimensions, including external trades.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProblemSize {
     pub variables: usize,
@@ -107,18 +89,18 @@ impl<I: IndexKey> Columns<I> {
         self.project(
             sol,
             readout,
-            data.flows.keys(),
+            data.activities.keys(),
             |i| data.sources.get_index(i),
             |i| data.sinks.get_index(i),
             |_, quantities| {
-                let rows = data.flows.values().zip(quantities);
+                // Establish order at first use, so an idle activity cannot
+                // reorder support or allocate readout space for unused goods.
                 totals(
-                    rows.filter(|(_, x)| matches!(readout, Readout::Full) || **x != 0.)
-                        .flat_map(|(flow, &x)| {
-                            flow.coefficients
-                                .iter()
-                                .map(move |(item, &c)| (item, c * x))
-                        }),
+                    data.activities
+                        .iter()
+                        .zip(quantities)
+                        .filter(|(_, x)| matches!(readout, Readout::Full) || **x != 0.)
+                        .flat_map(|(column, &x)| column.terms().map(move |(k, v)| (k, v * x))),
                 )
             },
         )
@@ -212,7 +194,7 @@ where
     /// Each expression is an equality. Only nonzero terms replace the
     /// ordinary balance for an item. An empty equality still constrains its RHS.
     pub target: Vec<TargetSpec<I>>,
-    pub flows: AIndexMap<R, FlowSpec<I>>,
+    pub activities: crate::ActivityTable<I, R, ()>,
     /// Nonnegative purchase quantities, each contributing +1 at its unit cost.
     pub sources: Flow<I>,
     /// Nonnegative disposal quantities, each contributing −1 at its unit
@@ -395,6 +377,8 @@ struct Balance {
 
 #[derive(Clone, Copy, Default)]
 struct Directions {
+    seen: bool,
+    nonzero: bool,
     // A declared producer prevents a free import even at fixed load zero.
     // Only a column capable of running is evidence for either direction.
     declared_supply: bool,
@@ -404,6 +388,8 @@ struct Directions {
 
 impl Directions {
     fn observe(&mut self, weight: f64, active: bool) {
+        self.seen = true;
+        self.nonzero |= weight != 0.;
         self.declared_supply |= weight > 0.;
         self.supply |= active && weight > 0.;
         self.consumption |= active && weight < 0.;
@@ -446,10 +432,13 @@ where
 {
     pub fn new_simple(target: Flow<I>, flows: AIndexMap<R, (Flow<I>, f64)>) -> Self {
         let mut model = Self::from_targets(target);
-        model.flows = flows
-            .into_iter()
-            .map(|(id, (flow, cost))| (id, FlowSpec::variable(flow, cost)))
-            .collect();
+        model.activities.reserve(flows.len());
+        for (id, (flow, cost)) in flows {
+            model
+                .activities
+                .activity(id, cost, flow)
+                .expect("unique activity map");
+        }
         model
     }
 
@@ -464,7 +453,7 @@ where
                     coefficients: [(item_id, 1.0)].into_iter().collect(),
                 })
                 .collect(),
-            flows: AIndexMap::default(),
+            activities: Default::default(),
             sources: AIndexMap::default(),
             sinks: AIndexMap::default(),
             strict_source: false,
@@ -536,12 +525,12 @@ where
     pub fn phase_one_gaps(&self, prices: &Flow<I>) -> Result<(AIndexSet<I>, AIndexSet<I>), Error> {
         let ports = Ports::new(self)?;
         let mut directions = vec![Directions::default(); prices.len()];
-        for (i, spec) in self.flows.values().enumerate() {
+        for (i, spec) in self.activities.iter().enumerate() {
             if i.is_multiple_of(4096) {
                 metatorio_tasks::check_cancelled().map_err(Error::Str)?;
             }
             let active = spec.bounds()?.upper > 0.;
-            for (key, &weight) in &spec.coefficients {
+            for (key, weight) in spec.terms() {
                 if let Some(index) = prices.get_index_of(key) {
                     directions[index].observe(weight, active);
                 }
@@ -588,36 +577,28 @@ where
         mut outputs: Option<&mut Vec<(I, Output)>>,
     ) -> Result<Assembly<I>, Error> {
         let ports = Ports::new(self)?;
-        let mut matrix = Matrix::new();
-        let mut rows = AIndexMap::<I, Balance>::default();
-        let mut early_zeros = AIndexMap::default();
-        // Each immutable input map already owns the key → position index.
-        // Build complete contiguous blocks in that same order, including
-        // fixed and zero-coefficient columns.
-        for (i, spec) in self.flows.values().enumerate() {
-            if i.is_multiple_of(4096) {
-                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
-            }
-            let bounds = spec.bounds()?;
-            let column = matrix.column(bounds, spec.cost)?;
-            for (item, &weight) in &spec.coefficients {
-                if weight == 0. {
-                    if outputs.is_some() && !rows.contains_key(item) {
-                        // It appears in the report before the next physical
-                        // row but must not create or reorder an LP constraint.
-                        early_zeros.entry(item).or_insert(rows.len());
-                    }
-                    continue;
-                }
-                if let Some(r) = rows.get_mut(item) {
-                    r.add(column, weight, bounds.upper > 0.)?;
-                } else {
-                    let mut balance = Balance::new(&matrix);
-                    balance.add(column, weight, bounds.upper > 0.)?;
-                    rows.insert(item.clone(), balance);
-                }
-            }
-        }
+        let mut directions = vec![Directions::default(); self.activities.resources().len()];
+        let (mut matrix, terms) = crate::program::transpose(
+            directions.len(),
+            self.activities.len(),
+            |index| {
+                let column = self.activities.at(index);
+                Ok((
+                    column.bounds()?,
+                    column.cost,
+                    column.indexed_terms().iter().copied(),
+                ))
+            },
+            |i, weight, active| directions[i].observe(weight, active),
+        )?;
+        let mut rows: AIndexMap<I, Balance> = self
+            .activities
+            .resources()
+            .zip(terms)
+            .zip(directions)
+            .filter(|(_, d)| d.seen)
+            .map(|((k, row), directions)| (k.clone(), Balance { row, directions }))
+            .collect();
         let flow_vars = matrix.column_range(0..matrix.num_columns())?;
         let physical_rows = rows.len();
         if let Some(outputs) = &mut outputs {
@@ -653,6 +634,7 @@ where
         );
         for (index, (key, balance)) in rows.into_iter().enumerate() {
             let output = match ports.classify(&key) {
+                _ if !balance.directions.nonzero => Output::Other(balance.row),
                 Port::Target(terms) => {
                     if let [(index, 1.)] = terms
                         && self.target[*index].coefficients.len() == 1
@@ -693,11 +675,6 @@ where
             {
                 outputs.push((key, output));
             }
-        }
-        if !early_zeros.is_empty()
-            && let Some(outputs) = outputs
-        {
-            readout::insert_zeros(outputs, early_zeros);
         }
         for (expr, t) in expressions.into_iter().zip(&self.target) {
             targets.push(matrix.submit(Bounds::fixed(t.constant), expr)?);
@@ -1409,7 +1386,7 @@ mod tests {
                 .columns
                 .activities
                 .iter()
-                .zip(data.flows.keys())
+                .zip(data.activities.keys())
                 .map(|(column, &key)| (column.index(), key))
                 .collect::<Vec<_>>(),
             [(0, "smelt"), (1, "miner"), (2, "react")]
@@ -1467,53 +1444,28 @@ mod tests {
         let data = BalanceModel::new_simple(target, flows)
             .with_strict_source(true)
             .with_sources([("external", 0.0)].into_iter().collect());
-        let built = data.assemble(|_, _| {}).unwrap();
-        assert_eq!(
-            built.no_providers.into_iter().collect::<Vec<_>>(),
-            ["missing"]
-        );
-        assert_eq!(built.columns.activities.len(), 513);
-        assert_eq!(data.flows.len(), 513);
-        assert_eq!(data.flows[&0].coefficients["missing"], -1.0);
+        let ProductionSolution::NotSolved {
+            reason,
+            no_provider,
+            ..
+        } = data.solve()
+        else {
+            panic!("missing input must block production")
+        };
+        assert_eq!(reason, FailureReason::Infeasible);
+        assert_eq!(no_provider, ["missing"]);
     }
 
     #[test]
-    fn flow_spec_fixed_constrains_variable_value() {
-        let mut target = AIndexMap::default();
-        target.insert("out", 10.0);
-
-        let mut flows = AIndexMap::default();
-        flows.insert(
-            "cheap_fixed",
-            FlowSpec {
-                coefficients: [("out", 1.0)].into_iter().collect(),
-                cost: 1.0,
-                fixed: Some(4.0),
-            },
+    fn fixed_activity_leaves_the_remainder_to_the_flexible_one() {
+        let mut data = BalanceModel::new_simple(
+            [("out", 10.)].into_iter().collect(),
+            [("cheap_fixed", 1.), ("expensive_flex", 10.)]
+                .into_iter()
+                .map(|(id, cost)| (id, ([("out", 1.)].into_iter().collect(), cost)))
+                .collect(),
         );
-        flows.insert(
-            "expensive_flex",
-            FlowSpec {
-                coefficients: [("out", 1.0)].into_iter().collect(),
-                cost: 10.0,
-                fixed: None,
-            },
-        );
-
-        let data = BalanceModel {
-            target: vec![TargetSpec {
-                constant: 10.0,
-                coefficients: [("out", 1.0)].into_iter().collect(),
-            }],
-            flows,
-            sources: AIndexMap::default(),
-            sinks: AIndexMap::default(),
-            strict_source: true,
-            strict_sink: true,
-            unconstrained: AIndexSet::default(),
-            exact_balance: AIndexSet::default(),
-            solver: metatorio_solver::LpSolver::default(),
-        };
+        data.activities.fix(&"cheap_fixed", Some(4.)).unwrap();
 
         match data.solve() {
             ProductionSolution::Solved { prim, cost, .. } => {
@@ -1526,37 +1478,23 @@ mod tests {
     }
 
     #[test]
-    fn flow_spec_fixed_rejects_negative_or_nonfinite() {
-        let mut flows = AIndexMap::default();
-        flows.insert(
-            "bad",
-            FlowSpec {
-                coefficients: [("out", 1.0)].into_iter().collect(),
-                cost: 1.0,
-                fixed: Some(-1.0),
-            },
-        );
-        let data = BalanceModel {
-            target: vec![TargetSpec {
-                constant: 1.0,
-                coefficients: [("out", 1.0)].into_iter().collect(),
-            }],
-            flows,
-            sources: AIndexMap::default(),
-            sinks: AIndexMap::default(),
-            strict_source: true,
-            strict_sink: true,
-            unconstrained: AIndexSet::default(),
-            exact_balance: AIndexSet::default(),
-            solver: metatorio_solver::LpSolver::default(),
-        };
-        assert!(matches!(
-            data.solve(),
-            ProductionSolution::NotSolved {
-                reason: FailureReason::InvalidModel,
-                ..
-            }
-        ));
+    fn fixed_activity_rejects_negative_or_nonfinite() {
+        for invalid in [-1., f64::NAN, f64::INFINITY] {
+            let mut data = BalanceModel::new_simple(
+                [("out", 1.)].into_iter().collect(),
+                [("bad", ([("out", 1.)].into_iter().collect(), 1.))]
+                    .into_iter()
+                    .collect(),
+            );
+            data.activities.fix(&"bad", Some(invalid)).unwrap();
+            assert!(matches!(
+                data.solve(),
+                ProductionSolution::NotSolved {
+                    reason: FailureReason::InvalidModel,
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]

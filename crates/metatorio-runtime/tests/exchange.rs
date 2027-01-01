@@ -2,7 +2,7 @@
 //! material, electricity, price and budget rows. No script engine required.
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
-use metatorio_production::{Builder, Program, Row};
+use metatorio_production::{ActivityTable, Program, Row};
 use metatorio_runtime::{
     analysis::{
         Budget, Indicator, LinearIndicator, LinearTerm, Measure, Resource,
@@ -99,7 +99,7 @@ fn capture(input: &FactoryDocument) -> SolveSnapshot {
 }
 
 fn program() -> Program<String, String> {
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     for name in ["feed", "grid", "out"] {
         b.row(name.to_owned(), Row::Equal(0.)).unwrap();
     }
@@ -338,7 +338,7 @@ fn direct_and_expression_targets_use_exact_item_qualities() {
 
 #[test]
 fn generated_watts_can_supply_the_factory_and_do_not_count_as_demand() {
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row("feed".to_owned(), Row::Equal(0.)).unwrap();
     b.row("grid".to_owned(), Row::Equal(0.)).unwrap();
     b.activity(
@@ -366,7 +366,7 @@ fn generated_watts_can_supply_the_factory_and_do_not_count_as_demand() {
 
 #[test]
 fn private_equalities_and_strict_sink_can_block_an_otherwise_free_disposal() {
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row("part".to_owned(), Row::Equal(0.)).unwrap();
     b.row("waste".to_owned(), Row::Equal(0.)).unwrap();
     b.activity(
@@ -410,7 +410,7 @@ fn a_port_is_not_an_unlimited_source_even_for_a_tiny_input() {
     p.remove(1);
     p[1].flow = item("part");
     for ore in [1., 1e-12] {
-        let mut b = Builder::new();
+        let mut b = ActivityTable::new();
         b.row("feed".to_owned(), Row::Equal(0.)).unwrap();
         b.row("out".to_owned(), Row::Equal(0.)).unwrap();
         b.activity(

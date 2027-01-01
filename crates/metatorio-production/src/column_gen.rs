@@ -246,9 +246,9 @@ where
         // supply. A later seed consumer can make an earlier surplus relevant.
         let mut item_to_row = AIndexMap::default();
         let seed = data
-            .flows
-            .values()
-            .flat_map(|f| f.coefficients.iter().map(|(item, &a)| (item, a)))
+            .activities
+            .iter()
+            .flat_map(|f| f.terms())
             .chain(data.sources.keys().map(|item| (item, 1.)))
             .chain(data.sinks.keys().map(|item| (item, -1.)));
         for (item, a) in seed {
@@ -276,7 +276,7 @@ where
             data.target
                 .iter()
                 .map(|t| t.constant)
-                .chain(data.flows.values().filter_map(|f| f.fixed))
+                .chain(data.activities.iter().filter_map(|f| f.fixed))
                 .chain(limits.iter().flat_map(|r| r.min.into_iter().chain(r.max))),
         );
         for (i, limit) in limits.iter().enumerate() {
@@ -295,7 +295,7 @@ where
                 || limit
                     .activities
                     .iter()
-                    .any(|(k, &c)| !data.flows.contains_key(k) || !representable(c))
+                    .any(|(k, &c)| data.activities.index(k).is_none() || !representable(c))
                 || limit
                     .supplies
                     .iter()
@@ -319,8 +319,8 @@ where
             } else {
                 // Only visited if the endpoints require binary rescaling.
                 // Use the combined coefficients, including near cancellations.
-                let activities = data.flows.iter().map(|(k, f)| {
-                    limit.activities.get(k).copied().unwrap_or_default() + weight * f.cost
+                let activities = data.activities.iter().map(|f| {
+                    limit.activities.get(f.key).copied().unwrap_or_default() + weight * f.cost
                 });
                 let purchases = data
                     .sources
@@ -388,16 +388,16 @@ where
                 std::iter::empty(),
             )?;
         }
-        master.flow_ids.reserve(data.flows.len());
-        for (flow_id, spec) in &data.flows {
+        master.flow_ids.reserve(data.activities.len());
+        for spec in data.activities.iter() {
             master.append(
-                Some(flow_id.clone()),
-                spec.coefficients.iter().map(|(k, &v)| (k, v)),
+                Some(spec.key.clone()),
+                spec.terms(),
                 spec.cost,
                 spec.bounds()?,
                 limits
                     .iter()
-                    .map(|r| r.activities.get(flow_id).copied().unwrap_or(0.)),
+                    .map(|r| r.activities.get(spec.key).copied().unwrap_or(0.)),
             )?;
         }
         Ok(master)
@@ -1280,7 +1280,7 @@ mod tests {
             )]),
         )
         .with_strict_source(true);
-        data.flows[&1].fixed = Some(1.);
+        data.activities.fix(&1, Some(1.)).unwrap();
         data.strict_sink = false;
         data.exact_balance.insert("link");
         let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
@@ -1307,7 +1307,7 @@ mod tests {
         .with_strict_source(true);
         data.strict_sink = true;
         for fixed in [None, Some(1.0)] {
-            data.flows[&1].fixed = fixed;
+            data.activities.fix(&1, fixed).unwrap();
             let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
             master.use_compact_phase_one();
             let state = master.solve_phase1().unwrap();
@@ -1332,7 +1332,7 @@ mod tests {
         )
         .with_strict_source(true);
         data.target[0].coefficients.insert("b", 1.0);
-        data.flows[&1].fixed = Some(1.0);
+        data.activities.fix(&1, Some(1.0)).unwrap();
         let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
         master.use_primal_reoptimization();
         let MasterSolveState::Optimal { cost, .. } = master.solve_phase2().unwrap() else {
@@ -1353,7 +1353,7 @@ mod tests {
             assert!((cost - 17.0).abs() < 1e-9);
             assert_eq!(primal_flows[&1], 1.0);
         }
-        data.flows[&1].fixed = Some(-1.0);
+        data.activities.fix(&1, Some(-1.0)).unwrap();
         assert!(HighsColumnGenMaster::from_seed(&data).is_err());
     }
 

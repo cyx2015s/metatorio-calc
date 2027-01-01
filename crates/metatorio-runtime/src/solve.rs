@@ -1534,9 +1534,9 @@ fn classify_balances<I: crate::flow::FlowKey>(
     let mut rocket_ports = metatorio_solver::AIndexSet::default();
     use metatorio_factorio_output::FlowChannel;
     let physical = problem
-        .flows
+        .activities
         .iter()
-        .flat_map(|(id, s)| s.coefficients.keys().map(move |key| (Some(*id), key)));
+        .flat_map(|a| a.terms().map(move |(key, _)| (Some(*a.key), key)));
     let external = problem
         .sources
         .keys()

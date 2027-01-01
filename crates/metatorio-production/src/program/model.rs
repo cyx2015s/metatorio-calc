@@ -80,34 +80,32 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         conditioned: bool,
         mut bind: impl FnMut(RowId),
     ) -> Result<Matrix, Error> {
-        let mut matrix = Matrix::with_capacity(self.rows.len(), self.keys.len());
-        let mut rows: Vec<SparseRow> = (0..self.rows.len()).map(|_| matrix.sparse_row()).collect();
         let columns = if conditioned {
             self.solver_columns()
         } else {
             self.columns.basis(None)
         };
-        for i in 0..self.keys.len() {
-            if i.is_multiple_of(4096) {
-                metatorio_tasks::check_cancelled().map_err(Error::Str)?;
-            }
-            let cost = if conditioned {
-                self.internal_cost(i)
-            } else {
-                self.costs[i]
-            };
-            let column = matrix.column(Bounds::NONNEGATIVE, cost)?;
-            for (j, rate) in columns.terms(i) {
-                let value = if conditioned {
-                    self.row_scale[j] * rate * self.column_unit(i)
+        let (mut matrix, rows) = transpose(
+            self.rows.len(),
+            self.keys.len(),
+            |i| {
+                let cost = if conditioned {
+                    self.internal_cost(i)
                 } else {
-                    rate
+                    self.costs[i]
                 };
-                rows[j].add(column, value)?;
-            }
-        }
-        // One coefficient per key was guaranteed by Builder. A column scan
-        // emits sorted rows, so there is no second sparse merge or sort.
+                let terms = columns.terms(i).map(move |(j, rate)| {
+                    let value = if conditioned {
+                        self.row_scale[j] * rate * self.column_unit(i)
+                    } else {
+                        rate
+                    };
+                    (j, value)
+                });
+                Ok((Bounds::NONNEGATIVE, cost, terms))
+            },
+            |_, _, _| {},
+        )?;
         for (j, terms) in rows.into_iter().enumerate() {
             let row = if conditioned {
                 self.solver_row(j).with_rhs(self.rhs(j))
@@ -118,4 +116,29 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         }
         Ok(matrix)
     }
+}
+
+/// Transpose a contiguous activity catalogue once. Callers choose bounds
+/// and units and may collect physical directions during this same scan.
+/// Sorted columns give sorted row terms without a map or sort per row.
+pub(crate) fn transpose<T: IntoIterator<Item = (usize, f64)>>(
+    rows: usize,
+    columns: usize,
+    mut activity: impl FnMut(usize) -> Result<(Bounds, f64, T), Error>,
+    mut observe: impl FnMut(usize, f64, bool),
+) -> Result<(Matrix, Vec<SparseRow>), Error> {
+    let mut matrix = Matrix::with_capacity(rows, columns);
+    let mut entries: Vec<_> = (0..rows).map(|_| matrix.sparse_row()).collect();
+    for i in 0..columns {
+        if i.is_multiple_of(4096) {
+            metatorio_tasks::check_cancelled().map_err(Error::Str)?;
+        }
+        let (bound, cost, terms) = activity(i)?;
+        let column = matrix.column(bound, cost)?;
+        for (j, rate) in terms {
+            observe(j, rate, bound.upper > 0.);
+            entries[j].add(column, rate)?;
+        }
+    }
+    Ok((matrix, entries))
 }

@@ -27,7 +27,7 @@ use metatorio_core::{
 };
 use metatorio_data::{RocketSiloComponent, store::PrototypeStore};
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer};
-use metatorio_production::{BalanceModel, FlowSpec};
+use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexSet, Sparse};
 
 struct Freight;
@@ -156,10 +156,10 @@ pub(super) fn lower<K: Key>(
                 problem.exact_balance.insert(key.clone());
             }
             let id = next();
-            let old = problem
-                .flows
-                .insert(id, FlowSpec::variable(coefficients, 0.));
-            assert!(old.is_none());
+            problem
+                .activities
+                .activity(id, 0., coefficients)
+                .expect("unique conversion id");
             id
         };
         let exit = routing.terminal(

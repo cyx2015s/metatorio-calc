@@ -12,7 +12,7 @@ use metatorio_data::{
     FluidComponent,
     store::{PrototypeGroup, PrototypeId, PrototypeStore},
 };
-use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
+use metatorio_production::{BalanceModel, ProductionSolution};
 use metatorio_solver::{AIndexMap, Sparse};
 use std::collections::{BTreeMap, HashMap};
 
@@ -372,7 +372,9 @@ pub fn add_conversion_flows(
         &mut StockBook::new(prototype),
         target.keys(),
         sources,
-        flows.values().map(|(flow, _)| flow),
+        flows
+            .values()
+            .flat_map(|(flow, _)| flow.iter().map(|(k, &v)| (k, v))),
         None,
         || ExpandedVarId::Conversion(next.next().unwrap()),
     )?;
@@ -392,14 +394,16 @@ pub(crate) fn append<K: Key>(
         stocks,
         model.target.iter().flat_map(|row| row.coefficients.keys()),
         &model.sources,
-        model.flows.values().map(|spec| &spec.coefficients),
+        model.activities.iter().flat_map(|spec| spec.terms()),
         record,
         allocate,
     )?;
-    model.flows.reserve(columns.len());
+    model.activities.reserve(columns.len());
     for (id, flow) in columns {
-        let previous = model.flows.insert(id, FlowSpec::variable(flow, 0.));
-        assert!(previous.is_none(), "conversion column ID reused");
+        model
+            .activities
+            .activity(id, 0., flow)
+            .expect("conversion column ID reused");
     }
     Ok(())
 }
@@ -408,7 +412,7 @@ fn infer<'a, K: Key + 'a>(
     stocks: &mut StockBook,
     target: impl Iterator<Item = &'a K>,
     sources: &'a Sparse<K>,
-    flows: impl Iterator<Item = &'a Sparse<K>>,
+    flows: impl Iterator<Item = (&'a K, f64)>,
     mut record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
     mut allocate: impl FnMut() -> ExpandedVarId,
 ) -> Result<Vec<(ExpandedVarId, Sparse<K>)>, RuntimeError> {
@@ -419,10 +423,8 @@ fn infer<'a, K: Key + 'a>(
     for key in sources.keys() {
         observe(stocks, &mut sites, key, Origin::Source)?;
     }
-    for flow in flows {
-        for (key, &value) in flow {
-            observe(stocks, &mut sites, key, Origin::Column(value))?;
-        }
+    for (key, value) in flows {
+        observe(stocks, &mut sites, key, Origin::Column(value))?;
     }
 
     // The input keys are borrowed until the last graph has been built.

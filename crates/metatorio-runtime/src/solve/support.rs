@@ -54,37 +54,37 @@ impl<K: Key> ConversionSupport<K> {
                 record(id, key);
             }
         }
-        for (i, (id, spec)) in problem.flows.iter().rev().enumerate() {
+        for (i, spec) in problem.activities.iter().rev().enumerate() {
+            let id = spec.key;
             if i.is_multiple_of(4096) {
                 check_solve_cancelled()?;
             }
             if id.mechanic().is_some() {
                 break;
             }
-            for (key, amount) in &spec.coefficients {
+            for (key, amount) in spec.terms() {
                 let needs_witness = if key.flow().is::<port::Fluid>() {
                     // A loose sink may dispose of the cooled fluid after
                     // recovering its heat. An otherwise idle consumer can
                     // be the only declaration of that outlet. In relaxed
                     // supply mode a missing input can itself be borrowed.
-                    (*amount > 0.
+                    (amount > 0.
                         && !problem.strict_sink
                         && spec
-                            .coefficients
-                            .iter()
-                            .any(|(k, q)| *q > 0. && k.flow().is::<port::FluidHeat>()))
-                        || (*amount < 0. && !problem.strict_source)
+                            .terms()
+                            .any(|(k, q)| q > 0. && k.flow().is::<port::FluidHeat>()))
+                        || (amount < 0. && !problem.strict_source)
                 } else {
                     // Without a target on the supply, an ordinary fuel can
                     // already discard at its origin. With one, an unspent
                     // demand key may be the only outlet for a forced excess.
-                    *amount > 0.
+                    amount > 0.
                         && !problem.strict_sink
                         && key
                             .flow()
                             .get::<port::ItemFuel>()
                             .is_some_and(|fuel| !fuel.has_burnt_result)
-                        && spec.coefficients.keys().any(|s| {
+                        && spec.terms().any(|(s, _)| {
                             s.flow()
                                 .get::<port::ItemFuelSupply>()
                                 .is_some_and(|fuel| !fuel.has_burnt_result)
@@ -97,14 +97,15 @@ impl<K: Key> ConversionSupport<K> {
             }
         }
         let mut remaining = grades.len();
-        for (i, (id, spec)) in problem.flows.iter().enumerate() {
+        for (i, spec) in problem.activities.iter().enumerate() {
+            let id = spec.key;
             if remaining == 0 {
                 break;
             }
             if i.is_multiple_of(4096) {
                 check_solve_cancelled()?;
             }
-            for key in spec.coefficients.keys() {
+            for (key, _) in spec.terms() {
                 if let Some(slot) = grades.get_mut(key)
                     && slot.is_none()
                     && id.mechanic().is_some()

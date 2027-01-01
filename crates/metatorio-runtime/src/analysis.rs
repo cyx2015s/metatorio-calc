@@ -566,7 +566,15 @@ fn plan_usage<K: Key>(
         }
         if let Some((id, origin)) = columns.get(r) {
             if conversions.is_some() {
-                covered.extend(model.data().flows[r].coefficients.keys());
+                covered.extend(
+                    model
+                        .data()
+                        .activities
+                        .get(r)
+                        .unwrap()
+                        .terms()
+                        .map(|(k, _)| k),
+                );
             }
             usage.push(PlanUsage {
                 id,
@@ -586,7 +594,15 @@ fn plan_usage<K: Key>(
     {
         if !covered.contains(grade) {
             let (id, origin) = columns.get(witness).expect("physical conversion witness");
-            covered.extend(model.data().flows[witness].coefficients.keys());
+            covered.extend(
+                model
+                    .data()
+                    .activities
+                    .get(witness)
+                    .unwrap()
+                    .terms()
+                    .map(|(k, _)| k),
+            );
             usage.push(PlanUsage {
                 id,
                 column: origin.owned(),

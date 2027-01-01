@@ -301,7 +301,7 @@ fn universe_rhs_timings() {
                 .any(|f| f.location == Some(Location::planet("vulcanus"))),
             n > 0
         );
-        (problem.sources, problem.flows.len())
+        (problem.sources, problem.activities.len())
     };
     let _ = control(0);
     assert_eq!(control(1), control(10_000));

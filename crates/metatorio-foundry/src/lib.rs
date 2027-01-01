@@ -17,7 +17,7 @@ use metatorio_activity_io::{
 };
 use metatorio_forms::{Choice, Error as FormError, Fields};
 use metatorio_games::Games;
-use metatorio_production::{Builder, Plan, PlanValues, Program, Row};
+use metatorio_production::{ActivityTable, Plan, PlanValues, Program, Row};
 use metatorio_solver::LpSolver;
 use metatorio_solver::lp_model::ResolutionError;
 use metatorio_tasks::check_cancelled;
@@ -595,7 +595,7 @@ impl Project {
     /// Freeze eligible machines and explicit supplies into one activity program.
     pub fn compile(&self) -> Result<Compiled<'_>, String> {
         check_cancelled()?;
-        let mut builder = Builder::new();
+        let mut builder = ActivityTable::new();
         let networks = self.declare_rows(|key, bound| builder.row(key, bound))?;
         let excluded = self.mixers(&networks, |mix| {
             let machine = mix.machine;

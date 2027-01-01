@@ -2,7 +2,7 @@ use super::*;
 use metatorio_tasks::CancellationToken;
 
 fn plant(capacity: f64) -> Program<&'static str, &'static str> {
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row("ore", Row::AtLeast(0.)).unwrap();
     b.row("goods", Row::Equal(3.)).unwrap();
     b.row("stress", Row::AtMost(capacity)).unwrap();
@@ -40,7 +40,7 @@ fn plans_belong_to_one_frozen_program_even_after_it_moves() {
 
 #[test]
 fn check_declarations_and_aggregate_without_a_cutoff() {
-    let mut b = Builder::<_, u8>::new();
+    let mut b = ActivityTable::<_, u8>::new();
     assert!(b.row("unknown", Row::Equal(f64::NAN)).is_err());
     b.row("a", Row::Equal(1.)).unwrap();
     assert!(b.row("a", Row::Equal(2.)).is_err());
@@ -65,7 +65,7 @@ fn check_declarations_and_aggregate_without_a_cutoff() {
     assert_eq!(a.cost, 2.);
     assert_eq!(a.terms().collect::<Vec<_>>(), [(&"a", 1.), (&"c", 1e-14)]);
     assert_eq!(p.activities().len(), 1);
-    assert!(Builder::<u8, u8>::new().finish().is_err());
+    assert!(ActivityTable::<u8, u8>::new().finish().is_err());
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn near(a: f64, b: f64) {
 
 #[test]
 fn duplicate_contributions_keep_a_small_net_consumption() {
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row("out", Row::Equal(1.)).unwrap();
     b.row("fuel", Row::Equal(0.)).unwrap();
     b.activity(
@@ -114,7 +114,7 @@ fn duplicate_contributions_keep_a_small_net_consumption() {
 #[test]
 fn a_small_unit_price_can_choose_the_winner_or_prove_unboundedness() {
     for costs in [[1e-9, 2e-9], [2e-9, 1e-9]] {
-        let mut b = Builder::new();
+        let mut b = ActivityTable::new();
         b.row(0, Row::Equal(1e9)).unwrap();
         for (i, cost) in costs.into_iter().enumerate() {
             b.activity(i, cost, [(0, 1.)]).unwrap();
@@ -136,7 +136,7 @@ fn a_small_unit_price_can_choose_the_winner_or_prove_unboundedness() {
             );
         }
     }
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row(0, Row::AtLeast(0.)).unwrap();
     b.activity(0, -1e-12, [(0, 1.)]).unwrap();
     let p = b.finish().unwrap();
@@ -151,7 +151,7 @@ fn a_small_unit_price_can_choose_the_winner_or_prove_unboundedness() {
 #[test]
 fn small_terms_next_to_large_cancelling_flows_are_not_free() {
     for provide in [true, false] {
-        let mut b = Builder::new();
+        let mut b = ActivityTable::new();
         for (i, rhs) in [1., 1., 1e12, 0.].into_iter().enumerate() {
             b.row(i, Row::Equal(rhs)).unwrap();
         }
@@ -183,7 +183,7 @@ fn small_terms_next_to_large_cancelling_flows_are_not_free() {
 
 #[test]
 fn large_quantities_and_near_zero_profit_are_not_optimality_certificates() {
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row(0, Row::Equal(1e13)).unwrap();
     b.activity(0, 1., [(0, 1.)]).unwrap();
     b.activity(1, 2., [(0, 1.)]).unwrap();
@@ -191,7 +191,7 @@ fn large_quantities_and_near_zero_profit_are_not_optimality_certificates() {
     for solver in LpSolver::ALL.into_iter().filter(|s| s.is_available()) {
         near(p.solve(solver).unwrap().cost / 1e13, 1.);
     }
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row(0, Row::Equal(0.)).unwrap();
     b.activity(0, 1., [(0, 1.)]).unwrap();
     b.activity(1, -1.00000001, [(0, -1.)]).unwrap();
@@ -235,7 +235,7 @@ fn cancellation_is_not_infeasibility() {
     let p = plant(4.);
     token.cancel();
     token.scope(|| {
-        let mut b = Builder::new();
+        let mut b = ActivityTable::new();
         b.row(1, Row::Equal(1.)).unwrap();
         b.activity(1, 1., [(1, 1.)]).unwrap();
         assert!(b.finish().unwrap_err().contains("cancelled"));
@@ -266,7 +266,7 @@ fn cancellation_is_not_infeasibility() {
 fn a_large_circulating_flow_does_not_buy_a_large_residual() {
     // Inject a counterfeit primal directly, independently of any backend.
     // A relative tolerance on gross volume used to allow a flow of 20 here.
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row(0, Row::Equal(0.)).unwrap();
     b.activity(0, 0., [(0, 1e8)]).unwrap();
     b.activity(1, 0., [(0, -1e8)]).unwrap();
@@ -285,7 +285,7 @@ fn a_large_circulating_flow_does_not_buy_a_large_residual() {
 
 #[test]
 fn an_unbounded_ray_is_not_an_equipment_plan() {
-    let mut builder = Builder::new();
+    let mut builder = ActivityTable::new();
     builder.row("product", Row::AtLeast(0.)).unwrap();
     builder
         .activity("profitable", -1., [("product", 1.)])
@@ -349,7 +349,7 @@ fn delayed_and_direct_inequality_models_agree_on_signed_rows() {
         let target = sample(9) + 1.;
         let capacity = sample(14) - 3.;
         let minimum = sample(8) - 2.;
-        let mut b = Builder::new();
+        let mut b = ActivityTable::new();
         b.row(0, Row::Equal(target)).unwrap();
         b.row(1, Row::AtMost(capacity)).unwrap();
         b.row(2, Row::AtLeast(minimum)).unwrap();
@@ -429,7 +429,7 @@ fn rekey_shares_the_matrix_but_never_plan_identity_or_colliding_labels() {
 #[cfg(feature = "highs")]
 fn a_tiny_cheap_direction_survives_full_and_delayed_submission() {
     for a in [1e-10, 1e-9, 1e-13] {
-        let mut b = Builder::new();
+        let mut b = ActivityTable::new();
         b.row(0, Row::AtLeast(1.)).unwrap();
         b.row(1, Row::AtMost(1. / a)).unwrap();
         b.activity(0, 0.01 * a, [(0, a), (1, 1.)]).unwrap();

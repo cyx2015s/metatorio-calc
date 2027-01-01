@@ -4,26 +4,30 @@ use metatorio_solver::LpSolver;
 use metatorio_tasks::CancellationToken;
 
 type Fixture = BalanceModel<&'static str, &'static str>;
+const ROUTES: [(&str, f64, f64); 4] = [
+    ("slow", 1., 5.),
+    ("mixed", 2., 2.),
+    ("fast", 4., 1.),
+    ("worse", 4., 8.),
+];
 fn routes() -> Fixture {
+    plant(ROUTES)
+}
+fn plant(choices: impl IntoIterator<Item = (&'static str, f64, f64)>) -> Fixture {
     BalanceModel::new_simple(
         [("science", 1.)].into_iter().collect(),
-        [
-            ("slow", 1., 5.),
-            ("mixed", 2., 2.),
-            ("fast", 4., 1.),
-            ("worse", 4., 8.),
-        ]
-        .into_iter()
-        .map(|(name, ore, power)| {
-            (
-                name,
+        choices
+            .into_iter()
+            .map(|(name, ore, power)| {
                 (
-                    [("ore", -ore), ("science", 1.)].into_iter().collect(),
-                    power,
-                ),
-            )
-        })
-        .collect(),
+                    name,
+                    (
+                        [("ore", -ore), ("science", 1.)].into_iter().collect(),
+                        power,
+                    ),
+                )
+            })
+            .collect(),
     )
     .with_sources([("ore", 3.)].into_iter().collect())
     .with_strict_source(true)
@@ -43,9 +47,7 @@ fn close(a: f64, b: f64) {
 fn column_offsets_do_not_survive_rebuilding_a_model() {
     let before = Model::new(routes()).unwrap();
     let (ore, power) = axes(&before);
-    let mut reordered = routes();
-    reordered.flows.reverse();
-    let mut after = Model::new(reordered).unwrap();
+    let mut after = Model::new(plant(ROUTES.into_iter().rev())).unwrap();
     assert!(after.limit(&power, false, 1., None).is_err());
     assert!(
         after
@@ -198,15 +200,23 @@ fn cost_replay_keeps_large_power_balances_and_later_prices_in_original_units() {
     // One unit of the second indicator is 1 GW, while the source is priced
     // by the watt. The replay must not rescale the stored LP or either axis.
     problem.sources.insert("watts", 1e-5);
-    for spec in problem.flows.values_mut() {
-        spec.coefficients.insert("watts", -1e9 * spec.cost);
-    }
+    problem.activities.revise(|a| {
+        Some(
+            a.terms()
+                .map(|(&k, v)| (k, v))
+                .chain([("watts", -1e9 * a.cost)])
+                .collect(),
+        )
+    });
     let model = Model::new(problem).unwrap();
     let ore = model
         .metric(|_, _| 0., |id, _| f64::from(*id == "ore"))
         .unwrap();
     let power = model
-        .metric(|_, spec| -spec.coefficients["watts"] / 1e9, |_, _| 0.)
+        .metric(
+            |_, a| -a.terms().find(|(k, _)| **k == "watts").unwrap().1 / 1e9,
+            |_, _| 0.,
+        )
         .unwrap();
     let curve = model
         .frontier(&ore, &power, FrontierOptions::default(), |_, _| {})
@@ -230,20 +240,22 @@ fn cost_replay_keeps_large_power_balances_and_later_prices_in_original_units() {
 #[test]
 fn recycling_and_purchase_limits_only_charge_the_supply_column() {
     let mut problem = routes();
+    problem.activities.revise(|a| {
+        (*a.key == "fast").then(|| {
+            a.terms()
+                .map(|(&k, v)| (k, v))
+                .chain([("scrap", 3.)])
+                .collect()
+        })
+    });
     problem
-        .flows
-        .get_mut("fast")
-        .unwrap()
-        .coefficients
-        .insert("scrap", 3.);
-    problem.flows.insert(
-        "recycle",
-        FlowSpec {
-            coefficients: [("ore", 1.), ("scrap", -1.)].into_iter().collect(),
-            cost: 0.,
-            fixed: None,
-        },
-    );
+        .activities
+        .activity(
+            "recycle",
+            0.,
+            [("ore", 1.), ("scrap", -1.)].into_iter().collect(),
+        )
+        .unwrap();
     let mut m = Model::new(problem).unwrap();
     let (x, _) = axes(&m);
     m.limit(&x, false, 1., None).unwrap();
@@ -260,17 +272,17 @@ fn recycling_and_purchase_limits_only_charge_the_supply_column() {
 #[test]
 fn strict_sink_can_give_a_coproduct_a_negative_price() {
     let mut p = routes().with_strict_sink(true);
-    for spec in p.flows.values_mut() {
-        spec.coefficients.insert("waste", 1.);
-    }
-    p.flows.insert(
-        "sink",
-        FlowSpec {
-            coefficients: [("waste", -1.)].into_iter().collect(),
-            cost: 4.,
-            fixed: None,
-        },
-    );
+    p.activities.revise(|a| {
+        Some(
+            a.terms()
+                .map(|(&k, v)| (k, v))
+                .chain([("waste", 1.)])
+                .collect(),
+        )
+    });
+    p.activities
+        .activity("sink", 4., [("waste", -1.)].into_iter().collect())
+        .unwrap();
     let s = Model::new(p).unwrap().sensitivity().unwrap();
     close(s.prices["waste"], -4.);
     close(s.prices["science"], 12.);
@@ -279,8 +291,7 @@ fn strict_sink_can_give_a_coproduct_a_negative_price() {
 
 #[test]
 fn lexicographic_ties_single_point_unbounded_infeasible_and_cancelled() {
-    let mut p = routes();
-    p.flows.get_mut("slow").unwrap().cost = 1.;
+    let p = plant([("slow", 1., 1.), ("fast", 4., 1.)]);
     let mut m = Model::new(p).unwrap();
     let (x, y) = axes(&m);
     let f = m.frontier(&x, &y, Default::default(), |_, _| {}).unwrap();
@@ -313,15 +324,10 @@ fn fixed_activities_and_overlapping_targets_keep_the_original_dual_objective() {
     for backend in LpSolver::ALL.into_iter().filter(|s| s.is_available()) {
         let mut p = routes().with_solver(backend);
         // Force an otherwise dominated route. Its bound contributes to the dual.
-        p.flows.get_mut("fast").unwrap().fixed = Some(0.25);
-        p.flows.insert(
-            "lab",
-            FlowSpec {
-                coefficients: [("lab", 1.)].into_iter().collect(),
-                cost: 3.,
-                fixed: None,
-            },
-        );
+        p.activities.fix(&"fast", Some(0.25)).unwrap();
+        p.activities
+            .activity("lab", 3., [("lab", 1.)].into_iter().collect())
+            .unwrap();
         p.target.push(TargetSpec {
             constant: 3.,
             coefficients: [("lab", 1.), ("science", 2.)].into_iter().collect(),
@@ -340,14 +346,13 @@ fn fixed_activities_and_overlapping_targets_keep_the_original_dual_objective() {
 #[test]
 fn third_objective_removes_costly_duplicates_without_exceeding_query_budget() {
     let mut p = routes();
-    p.flows.insert(
-        "duplicate",
-        FlowSpec {
-            coefficients: [("ore", -1.), ("science", 1.)].into_iter().collect(),
-            cost: 1000.,
-            fixed: None,
-        },
-    );
+    p.activities
+        .activity(
+            "duplicate",
+            1000.,
+            [("ore", -1.), ("science", 1.)].into_iter().collect(),
+        )
+        .unwrap();
     let m = Model::new(p).unwrap();
     let (x, _) = axes(&m);
     let y = m

@@ -1,11 +1,17 @@
 //! A long but sparse production line is small enough for an independent full LP.
 #![cfg(feature = "highs")]
 
-use metatorio_production::{Builder, GenerationLimits, Program, Row};
+use metatorio_production::{ActivityTable, GenerationLimits, Program, Row};
 use metatorio_solver::{LpSolver, lp_model::ResolutionError};
 
-fn chain(n: usize, link: Row, terminal: Row, sign: f64, final_cost: f64) -> Builder<usize, usize> {
-    let mut b = Builder::new();
+fn chain(
+    n: usize,
+    link: Row,
+    terminal: Row,
+    sign: f64,
+    final_cost: f64,
+) -> ActivityTable<usize, usize> {
+    let mut b = ActivityTable::new();
     for i in 0..n {
         b.row(i, if i + 1 == n { terminal } else { link }).unwrap();
         let cost = if i + 1 == n { final_cost } else { 1. };
@@ -111,7 +117,7 @@ fn no_extra_capacity_is_borrowed_from_later_passes() {
 
 #[test]
 fn slack_opposite_bounds_and_zero_net_terms_do_not_force_companions() {
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     let rows = [
         Row::AtMost(1.),
         Row::AtLeast(-2.),
@@ -155,7 +161,7 @@ fn slack_opposite_bounds_and_zero_net_terms_do_not_force_companions() {
 #[test]
 fn shared_recycling_and_alternative_sources_do_not_prune_or_duplicate() {
     let recycle = |suppliers: &[f64]| {
-        let mut model = Builder::new();
+        let mut model = ActivityTable::new();
         model.row(0, Row::Equal(1.)).unwrap();
         model.row(1, Row::Equal(0.)).unwrap();
         model.row(2, Row::Equal(0.)).unwrap();

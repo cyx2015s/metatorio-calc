@@ -1,13 +1,13 @@
 #![cfg(feature = "highs")]
 
-use metatorio_production::{Builder, Program, Replay, Row};
+use metatorio_production::{ActivityTable, Program, Replay, Row};
 use metatorio_solver::{
     master::{Generated, Generation, Restricted},
     matrix::{Bounds, ColumnId, RowId},
 };
 
 fn finite(cheaper: f64, bound: Row) -> Program<&'static str, &'static str> {
-    let mut builder = Builder::new();
+    let mut builder = ActivityTable::new();
     builder.row("demand", bound).unwrap();
     builder.activity("base", 3., [("demand", 1.)]).unwrap();
     builder
@@ -36,7 +36,7 @@ fn circulation_cannot_pay_for_an_unmet_native_order() {
     // objective and a matching dual cannot certify the second one.
     for target in [0., 1e-10] {
         let bound = Row::Equal(target);
-        let mut catalog = Builder::new();
+        let mut catalog = ActivityTable::new();
         catalog.row(0, bound).unwrap();
         let mut replay = Replay::new(&run);
         for (key, column, rate) in [(0, buy, 1e9), (1, use_it, -1e9)] {
@@ -110,7 +110,7 @@ fn no_aliases_unknown_keys_foreign_handles_or_partial_maps() {
 
 #[test]
 fn keys_define_the_correspondence_and_it_is_in_original_units() {
-    let mut builder = Builder::new();
+    let mut builder = ActivityTable::new();
     builder.row(0, Row::Equal(2.)).unwrap();
     builder.row(1, Row::AtLeast(2. + 1e-6)).unwrap();
     builder.activity(0, 3., [(0, 1.), (1, 1. + 1e-6)]).unwrap();

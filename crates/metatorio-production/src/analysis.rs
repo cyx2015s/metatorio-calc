@@ -1,8 +1,8 @@
 //! Post-optimal analysis of a production catalogue. Only this adapter knows
 //! that a signed row price can be a material value, a demand, or a budget.
+use crate::Activity;
 use crate::balance::{
-    BalanceModel, Columns, FailureReason, FlowSpec, ProductionSolution, Readout,
-    missing_directions, totals,
+    BalanceModel, Columns, FailureReason, ProductionSolution, Readout, missing_directions, totals,
 };
 use metatorio_solver::lp::{EditSession, LpSolution};
 use metatorio_solver::matrix::Row;
@@ -75,7 +75,7 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
     fn activity_id(&self, key: &R) -> Option<ColumnId> {
         self.columns
             .activities
-            .get(self.data.flows.get_index_of(key)?)
+            .get(self.data.activities.index(key)?)
     }
 
     /// Visit each activity and each purchase once. This excludes disposals,
@@ -83,17 +83,17 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
     /// terms. Either callback can cancel or reject a unit.
     pub fn try_metric<E>(
         &self,
-        mut activity: impl FnMut(&R, &FlowSpec<I>) -> Result<f64, E>,
+        mut activity: impl FnMut(&R, Activity<'_, I, R, ()>) -> Result<f64, E>,
         mut supply: impl FnMut(&I, f64) -> Result<f64, E>,
         invalid: impl FnOnce(Error) -> E,
     ) -> Result<Metric, E> {
         let mut row = self.study.sparse_row();
         let flows = self
             .data
-            .flows
+            .activities
             .iter()
             .zip(self.columns.activities.iter())
-            .map(|((key, spec), id)| (id, activity(key, spec)));
+            .map(|(spec, id)| (id, activity(spec.key, spec)));
         let ports = self
             .data
             .sources
@@ -110,7 +110,7 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
 
     pub fn metric(
         &self,
-        activity: impl Fn(&R, &FlowSpec<I>) -> f64,
+        activity: impl Fn(&R, Activity<'_, I, R, ()>) -> f64,
         supply: impl Fn(&I, f64) -> f64,
     ) -> Result<Metric, Error> {
         self.try_metric(|r, s| Ok(activity(r, s)), |i, c| Ok(supply(i, c)), |e| e)
@@ -146,7 +146,7 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
             .activities
             .values(sol)
             .expect("foreign production point");
-        self.data.flows.keys().zip(values.iter().copied())
+        self.data.activities.keys().zip(values.iter().copied())
     }
 
     pub fn supplies<'a>(&'a self, sol: &'a LpSolution) -> impl Iterator<Item = (&'a I, f64)> {
@@ -280,7 +280,7 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
         let prices = totals(balances.chain(demand))?;
         let reduced = self
             .data
-            .flows
+            .activities
             .keys()
             .zip(self.columns.activities.iter())
             .map(|(key, id)| (key.clone(), s.reduced(id).unwrap()))

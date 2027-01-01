@@ -1,7 +1,7 @@
 //! Exact sign implications for the nonnegative activity model. No epsilon,
 //! reachability from a game's "raw materials", or presumed recipe direction.
-//! The full matrix remains available through the ordinary Builder::finish.
-use super::{Builder, Columns, Error, IndexKey, Program, Row};
+//! The full matrix remains available through the ordinary ActivityTable::finish.
+use super::{ActivityTable, Columns, Error, IndexKey, Program, Row};
 use metatorio_tasks::check_cancelled;
 
 const NEG: usize = 0;
@@ -21,7 +21,7 @@ fn opposed(row: Row, direction: usize) -> bool {
     }
 }
 
-impl<I: IndexKey, A: IndexKey> Builder<I, A> {
+impl<I: IndexKey, A: IndexKey> ActivityTable<I, A> {
     /// Finish an optimization-only program, omitting activities that can
     /// provably be set to zero without worsening the objective. Row keys
     /// remain valid, retained activity keys stay in declaration order.
@@ -31,13 +31,7 @@ impl<I: IndexKey, A: IndexKey> Builder<I, A> {
         // In the trivial, zero-optimum case preserve the regular program
         // contract (at least one activity). Do not invent a dummy variable.
         if keep.iter().any(|&k| k) && keep.iter().any(|&k| !k) {
-            let mut mask = keep.iter();
-            self.keys
-                .retain(|_| *mask.next().expect("one bit per activity"));
-            let mut mask = keep.iter();
-            self.costs
-                .retain(|_| *mask.next().expect("one bit per activity"));
-            self.columns.project(&keep);
+            self.project(&keep);
         }
         self.finish().map_err(Error::Str)
     }
@@ -149,7 +143,7 @@ impl<I: IndexKey, A: IndexKey> Builder<I, A> {
 
 impl Columns {
     /// Compact in place without another copy of the matrix.
-    fn project(&mut self, keep: &[bool]) {
+    pub(super) fn project(&mut self, keep: &[bool]) {
         let (mut count, mut written) = (0, 0);
         for (i, &retain) in keep.iter().enumerate() {
             if !retain {
@@ -185,7 +179,7 @@ mod tests {
         let mut witnesses = 0;
         let mut omitted = 0;
         for _ in 0..1500 {
-            let mut b = Builder::new();
+            let mut b = ActivityTable::new();
             let a: [[i32; 4]; 3] = std::array::from_fn(|_| std::array::from_fn(|_| draw()));
             let bounds: [Row; 3] = std::array::from_fn(|_| {
                 let rhs = f64::from(draw());

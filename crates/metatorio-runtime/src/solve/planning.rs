@@ -158,8 +158,10 @@ impl<K: crate::flow::FlowKey> CandidateModel<'_, K> {
         // is not a candidate and conversions do not inflate coverage.
         let physical_columns = self
             .problem
-            .flows
-            .partition_point(|id, _| id.mechanic().is_some());
+            .activities
+            .keys()
+            .filter(|id| id.mechanic().is_some())
+            .count();
         let conversions = support::ConversionSupport::collect(&self.problem, &self.routing.vent)?;
         check_solve_cancelled()?;
         let solution = solve_support(

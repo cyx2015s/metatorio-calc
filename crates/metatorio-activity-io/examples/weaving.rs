@@ -9,7 +9,7 @@ use metatorio_activity_io::{
     loaders::{self, Loader, Loaders},
     project,
 };
-use metatorio_production::{Builder, Program, Row};
+use metatorio_production::{ActivityTable, Program, Row};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 enum Resource {
@@ -36,7 +36,7 @@ impl Weaving {
     fn compile(demand: u16) -> Result<Self, String> {
         use Resource::*;
         // Each metre uses one minute on one loom. The two allowances are local.
-        let mut b = Builder::new();
+        let mut b = ActivityTable::new();
         b.row(Ribbon, Row::Equal(demand.into()))?;
         b.row(Loom(1), Row::AtMost(3.))?;
         b.row(Loom(2), Row::AtMost(8.))?;

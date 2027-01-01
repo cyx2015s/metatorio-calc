@@ -17,7 +17,7 @@ fn fixed_mill() -> Mill {
     .with_sinks([("waste", 1.)].into_iter().collect())
     .with_strict_source(true)
     .with_strict_sink(true);
-    mill.flows["mill"].fixed = Some(2.);
+    mill.activities.fix(&"mill", Some(2.)).unwrap();
     mill
 }
 
@@ -72,7 +72,7 @@ fn replacing_the_purchase_list_does_not_keep_a_hidden_source() {
 #[test]
 fn a_study_can_impose_the_first_obligation_after_loading_the_balances() {
     let mut mill = fixed_mill();
-    mill.flows["mill"].fixed = None;
+    mill.activities.fix(&"mill", None).unwrap();
     let mut model = Model::new(mill).unwrap();
     assert!(model.data().target.is_empty());
     let use_count = model.metric(|_, _| 1., |_, _| 0.).unwrap();

@@ -167,7 +167,7 @@ fn catalog_and_package_keep_the_same_signed_zero_revision() {
 #[test]
 fn native_archive_uses_the_same_single_read_of_labels_as_its_revision() {
     use crate::{Fidelity, Model, NativeProgram};
-    use metatorio_production::{Builder, Program, Row};
+    use metatorio_production::{ActivityTable, Program, Row};
 
     // Simulate a lookup table changing between two reads. The adapter still
     // owes stable names across requests, but a single pack must be coherent.
@@ -204,7 +204,7 @@ fn native_archive_uses_the_same_single_read_of_labels_as_its_revision() {
         }
     }
 
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row(0, Row::Equal(6.)).unwrap();
     b.activity(0, 3., [(0, 3.), (0, -1.)]).unwrap();
     b.activity(1, 9., [(0, 1.)]).unwrap();

@@ -403,21 +403,22 @@ impl<'a> Evaluator<'a> {
         Self { kind, weights }
     }
 
-    pub(crate) fn coefficient<'o, K: IndexKey>(
+    pub(crate) fn coefficient<'o, 'key, K: IndexKey>(
         &self,
         book: &impl Lookup<K>,
         origin: impl Into<Option<Candidate<'o>>>,
-        spec: &metatorio_production::FlowSpec<K>,
+        cost: f64,
+        terms: impl Iterator<Item = (&'key K, f64)>,
     ) -> Result<f64, RuntimeError> {
         use Indicator::*;
         match self.kind {
-            Cost => Ok(spec.cost),
+            Cost => Ok(cost),
             ExternalCost | Supply(_) => Ok(0.),
             _ => self.measured_rate(
                 origin
                     .into()
                     .map(|m: Candidate<'_>| (m.activity.references(), m.location)),
-                spec.coefficients.iter().map(|(k, &v)| (book.read(k), v)),
+                terms.map(|(k, v)| (book.read(k), v)),
             ),
         }
     }
@@ -425,22 +426,17 @@ impl<'a> Evaluator<'a> {
     /// Internal transfers (cooling, combustion, compatible fuels) cannot
     /// satisfy a budget on actual production or draw. A combustion edge may
     /// still own emissions that were explicitly split away from the burner.
-    pub(crate) fn conversion<K: IndexKey>(
+    pub(crate) fn conversion<'key, K: IndexKey>(
         &self,
         book: &impl Lookup<K>,
-        spec: &metatorio_production::FlowSpec<K>,
+        terms: impl Iterator<Item = (&'key K, f64)> + Clone,
     ) -> Result<f64, RuntimeError> {
         if matches!(self.kind, Indicator::Pollution(_) | Indicator::Linear(_))
-            && spec
-                .coefficients
-                .keys()
-                .any(|k| book.read(k).flow.internal())
+            && terms.clone().any(|(k, _)| book.read(k).flow.internal())
         {
-            let emissions = spec
-                .coefficients
-                .iter()
+            let emissions = terms
                 .filter(|(k, _)| book.read(k).flow.is::<port::Pollution>())
-                .map(|(k, &rate)| (book.read(k), rate));
+                .map(|(k, v)| (book.read(k), v));
             return self.measured_rate(None, emissions);
         }
         Ok(0.)
@@ -656,11 +652,11 @@ fn project_metric<'a, K: IndexKey, C: IndexKey>(
                 // column, in contrast, has physical flows but no machine.
                 Some(key) => match key.mechanic() {
                     Some(id) => Some(origin(id)?),
-                    None => return evaluator.conversion(book, spec),
+                    None => return evaluator.conversion(book, spec.terms()),
                 },
                 None => None,
             };
-            evaluator.coefficient(book, origin, spec)
+            evaluator.coefficient(book, origin, spec.cost, spec.terms())
         },
         |k, c| Ok(evaluator.supply(&book.read(k), c)),
         |e| RuntimeError::InvalidValue(e.to_string()),

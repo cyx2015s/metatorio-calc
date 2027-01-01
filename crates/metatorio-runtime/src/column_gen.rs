@@ -21,7 +21,7 @@ use metatorio_core::Resource;
 #[cfg(test)]
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::column_gen::{HighsColumnGenMaster, PriceRound, PricingState};
-use metatorio_production::{BalanceModel, FailureReason, FlowSpec};
+use metatorio_production::{BalanceModel, FailureReason};
 use metatorio_solver::{
     AIndexMap, IndexKey, LpSolver,
     master::{Coverage, DriveError},
@@ -622,7 +622,7 @@ pub(crate) fn plan_universe_selected(
             &transport_pool,
         );
     }
-    let seed_candidates = seed_problem.flows.len();
+    let seed_candidates = seed_problem.activities.len();
     let before_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
     let useful_rows = if budgets.is_empty() {
         prune_universe_backward_cone(
@@ -647,7 +647,7 @@ pub(crate) fn plan_universe_selected(
         eprintln!(
             "[UNIV-CONE] flows: {} -> {}, groups: {} -> {}, useful_rows={}",
             seed_candidates,
-            seed_problem.flows.len(),
+            seed_problem.activities.len(),
             before_groups,
             after_groups,
             useful_rows.as_ref().map_or(0, |u| u.len())
@@ -796,14 +796,15 @@ pub(crate) fn plan_universe_selected(
                 .map_err(Failure::invalid)?
                 .ok_or_else(|| Failure::pricing("定价未完成：改善配置未能展开为生产列".into()))?;
                 let id = MechanicId(active_entries.len() as u64 + 1);
-                let spec = FlowSpec::variable(stocks.terms(flow)?, cost);
+                let flow = stocks.terms(flow)?;
                 quote.append(
                     &stocks,
                     master,
                     ExpandedVarId::Mechanic(id),
                     fixed,
                     mechanic.candidate(),
-                    spec,
+                    cost,
+                    flow,
                 )?;
                 active_entries.push(ProductionEntry {
                     id,

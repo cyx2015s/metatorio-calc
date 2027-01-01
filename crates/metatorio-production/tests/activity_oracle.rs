@@ -3,7 +3,7 @@
 //! implementations under test. Coefficients are at most 4, bounds at most
 //! 52, so even the cross products below fit comfortably in i64.
 
-use metatorio_production::{Builder, Plan, Row};
+use metatorio_production::{ActivityTable, Plan, Row};
 use metatorio_solver::{LpSolver, lp_model::ResolutionError};
 use std::cmp::Ordering::{self, Equal, Greater, Less};
 
@@ -39,7 +39,7 @@ fn optimum(rows: &[Constraint], c: i64, d: i64) -> Option<f64> {
 fn solve(rows: &[Constraint], c: i64, d: i64) {
     let expected = optimum(rows, c, d);
     // Nonnegativity is implicit in an activity and explicit in the oracle.
-    let mut input = Builder::new();
+    let mut input = ActivityTable::new();
     for (i, &Constraint(_, _, sense, r)) in rows.iter().enumerate().skip(2) {
         input
             .row(

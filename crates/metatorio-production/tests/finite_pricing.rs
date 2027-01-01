@@ -1,9 +1,9 @@
 #![cfg(feature = "highs")]
-use metatorio_production::{Builder, GenerationLimits, Phase, PriceRound, Program, Row};
+use metatorio_production::{ActivityTable, GenerationLimits, Phase, PriceRound, Program, Row};
 use metatorio_solver::{Error, LpSolver};
 
 fn alternatives() -> Program<&'static str, &'static str> {
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row("part", Row::Equal(1.)).unwrap();
     b.activity("slow", 4., [("part", 1.)]).unwrap();
     b.activity("fast", 1., [("part", 1.)]).unwrap();

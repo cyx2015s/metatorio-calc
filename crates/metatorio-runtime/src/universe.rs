@@ -42,7 +42,7 @@ pub(crate) fn shipment(
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::store::PrototypeStore;
 
-use metatorio_production::{FlowSpec, ProductionSolution};
+use metatorio_production::ProductionSolution;
 use metatorio_solver::Sparse as SolverFlow;
 use serde::Serialize;
 
@@ -244,16 +244,9 @@ pub(crate) fn build_universe_problem<'a>(
             {
                 fuel.note(store, id, &row.activity);
             }
-            if problem
-                .flows
-                .insert(id, FlowSpec::variable(flow, cost))
-                .is_some()
-            {
-                return Err(crate::RuntimeError::InvalidValue(format!(
-                    "重复的工序编号 #{}",
-                    mechanic.0
-                )));
-            }
+            problem.activities.activity(id, cost, flow).map_err(|_| {
+                crate::RuntimeError::InvalidValue(format!("重复的工序编号 #{}", mechanic.0))
+            })?;
             if let Some(rows) = origins.as_deref_mut() {
                 rows.machines
                     .insert(mechanic, (row.location().cloned(), cost));

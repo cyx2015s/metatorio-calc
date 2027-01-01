@@ -128,8 +128,8 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
     if problem.strict_sink
         || problem.target.is_empty()
         || problem
-            .flows
-            .values()
+            .activities
+            .iter()
             .any(|s| s.cost < 0.0 || !s.cost.is_finite() || s.fixed.is_some())
         || problem
             .sources
@@ -160,13 +160,13 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
 
     // One dense index across seed columns followed by delayed groups.
     let mut producers = AIndexMap::<I, Vec<usize>>::default();
-    let mut inputs = Vec::with_capacity(problem.flows.len() + groups.size_hint().0);
-    for spec in problem.flows.values() {
+    let mut inputs = Vec::with_capacity(problem.activities.len() + groups.size_hint().0);
+    for spec in problem.activities.iter() {
         if inputs.len() % 1024 == 0 && metatorio_tasks::check_cancelled().is_err() {
             return None;
         }
         let mut consumed = Vec::new();
-        for (key, &rate) in &spec.coefficients {
+        for (key, rate) in spec.terms() {
             if rate == 0.0 || problem.unconstrained.contains(key) {
                 continue;
             }
@@ -249,7 +249,7 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
     });
 
     let mut keep = keep.into_iter();
-    problem.flows.retain(|_, _| keep.next().unwrap());
+    problem.activities.retain(|_| keep.next().unwrap());
     problem.sources.retain(|k, _| useful.contains(k));
     problem.sinks.retain(|k, _| {
         targets.contains(k) || (useful.contains(k) && problem.exact_balance.contains(k))
@@ -291,7 +291,7 @@ mod tests {
         assert!(kept.eq([true, true]));
         assert_eq!(p.sources, expected.sources);
         assert_eq!(p.sinks, expected.sinks);
-        assert_eq!(p.flows.len(), 1);
+        assert_eq!(p.activities.len(), 1);
         assert_eq!(p.target.len(), expected.target.len());
         for (actual, original) in p.target.iter().zip(expected.target.iter()) {
             assert_eq!(actual.coefficients, original.coefficients);

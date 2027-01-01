@@ -12,7 +12,7 @@ use crate::flow::FlowKey as Key;
 use crate::solve::stocks::{Lookup, Stock, StockBook};
 use crate::universe::routes::{LinkId, RouteIndex};
 use metatorio_core::{Context, DualVar, Location, dimensions::Dimensions};
-use metatorio_production::{FlowSpec, column_gen::SideRow};
+use metatorio_production::column_gen::SideRow;
 use metatorio_solver::study::{metric_penalty, metric_scale};
 use metatorio_solver::{AIndexMap, CompensatedSum, IndexKey, Sparse as Flow, matrix::Phase};
 use std::borrow::Cow;
@@ -150,8 +150,8 @@ impl<'b> GroupRows<'b> {
         seed.sources
             .values()
             .chain(seed.sinks.values())
-            .chain(seed.flows.values().map(|s| &s.cost))
             .copied()
+            .chain(seed.activities.iter().map(|a| a.cost))
             .try_for_each(check_price)?;
         let width = budgets.len();
         let first_route = groups.clone().count();
@@ -223,10 +223,13 @@ impl<'b> GroupRows<'b> {
                 }
             });
             let mut activities = Flow::default();
-            for (id, spec) in &seed.flows {
+            for spec in seed.activities.iter() {
+                let id = spec.key;
                 let amount = match origin(id)? {
-                    Some(activity) => evaluator.coefficient(stocks, activity, spec),
-                    None => evaluator.conversion(stocks, spec),
+                    Some(activity) => {
+                        evaluator.coefficient(stocks, activity, spec.cost, spec.terms())
+                    }
+                    None => evaluator.conversion(stocks, spec.terms()),
                 }
                 .map_err(|e| e.to_string())?;
                 if amount != 0. {
@@ -363,18 +366,19 @@ impl Quote<'_> {
     /// original cost even while the feasibility objective is active.
     pub(super) fn reduced(
         &self,
-        spec: &FlowSpec<Stock>,
+        cost: f64,
+        flow: &Flow<Stock>,
         side: &[f64],
     ) -> Result<f64, &'static str> {
         if side.len() != self.side.len() {
             return Err("预算系数与预算对偶价格不匹配");
         }
         let mut rc = CompensatedSum::default();
-        rc.add(self.objective.direct(spec.cost));
+        rc.add(self.objective.direct(cost));
         for &i in &self.rows.cost_rows {
-            rc.add(-self.side[i] * spec.cost);
+            rc.add(-self.side[i] * cost);
         }
-        for (key, &rate) in &spec.coefficients {
+        for (key, &rate) in flow {
             if let Some(&price) = self.material.get(key) {
                 rc.add(-rate * price);
             }
@@ -467,7 +471,8 @@ impl Quote<'_> {
         id: V,
         fixed: &[f64],
         origin: Candidate<'_>,
-        spec: FlowSpec<Stock>,
+        cost: f64,
+        flow: Flow<Stock>,
     ) -> Result<(), Failure<K>> {
         let mut side = Cow::Borrowed(fixed);
         if !self.rows.meters.is_empty() || !self.rows.cost_rows.is_empty() {
@@ -475,10 +480,10 @@ impl Quote<'_> {
                 side.to_mut()[meter.row] = meter.scale
                     * meter
                         .evaluator
-                        .coefficient(stocks, origin, &spec)
+                        .coefficient(stocks, origin, cost, flow.iter().map(|(k, &v)| (k, v)))
                         .map_err(Failure::invalid)?;
             }
-            let rc = self.reduced(&spec, &side).map_err(Failure::backend)?;
+            let rc = self.reduced(cost, &flow, &side).map_err(Failure::backend)?;
             // Admission has already passed its stopping threshold. The
             // scalar scan uses a cost lower bound, so a new threshold from
             // the *full* cost could incorrectly reject a real improvement.
@@ -489,7 +494,7 @@ impl Quote<'_> {
             }
         }
         master
-            .add_flow_with_side_rows(id, spec.coefficients, spec.cost, &side)
+            .add_flow_with_side_rows(id, flow, cost, &side)
             .map_err(|e| Failure::assembly("追加生产列失败", e))
     }
 }

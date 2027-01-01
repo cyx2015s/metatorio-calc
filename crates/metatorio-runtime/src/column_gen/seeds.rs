@@ -8,7 +8,7 @@ use metatorio_core::DualVar;
 use metatorio_core::{LocalActivity, Location, Resource};
 use metatorio_data::store::PrototypeGroup;
 use metatorio_production::BalanceModel;
-use metatorio_solver::{AIndexMap, AIndexSet, IndexKey, Sparse};
+use metatorio_solver::{AIndexMap, AIndexSet, IndexKey};
 
 // The layering collapses quality and temperature, never site or namespace.
 // No owned prototype name is copied per nonzero or per route.
@@ -36,7 +36,7 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
     problem: &'a BalanceModel<I, V>,
     crops: impl Fn(&V) -> bool,
     cargo: Option<&'a RouteIndex>,
-) -> Option<impl Fn(&Sparse<I>) -> bool + 'a> {
+) -> Option<impl Fn(&V) -> bool + 'a> {
     let targets: AIndexSet<_> = problem
         .target
         .iter()
@@ -46,14 +46,15 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
         .collect();
     let mut roots: AIndexSet<_> = problem.sources.keys().filter_map(node).collect();
     let mut edges = AIndexSet::default();
-    for (i, (var, spec)) in problem.flows.iter().enumerate() {
+    for (i, spec) in problem.activities.iter().enumerate() {
+        let var = spec.key;
         if i.is_multiple_of(1024) {
             metatorio_tasks::check_cancelled().ok()?;
         }
         let mut inputs = Vec::new();
         let mut outputs = Vec::new();
         let crop = crops(var);
-        for (flow, &coefficient) in &spec.coefficients {
+        for (flow, coefficient) in spec.terms() {
             if coefficient == 0. {
                 continue;
             }
@@ -79,9 +80,12 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
     }
     let routes = cargo.filter(|c| !c.is_empty());
     let depths = compute_forward_depths(roots, edges, |key| shipments(routes, key))?;
-    Some(move |coefficients: &Sparse<I>| {
+    Some(move |id: &V| {
+        let Some(column) = problem.activities.get(id) else {
+            return false;
+        };
         is_back_edge_seed_flow(
-            coefficients,
+            column.terms(),
             &problem.unconstrained,
             &targets,
             problem.strict_sink,
@@ -141,23 +145,19 @@ fn defer<I: FlowKey, G>(
     let mut deferred = AIndexSet::default();
     for (id, group) in links {
         let var = ExpandedVarId::Mechanic(id);
-        if problem
-            .flows
-            .get(&var)
-            .is_some_and(|s| back_edge(&s.coefficients))
-        {
+        if back_edge(&var) {
             defer_group(group);
             deferred.insert(var);
         }
     }
     drop(back_edge);
     if !deferred.is_empty() {
-        problem.flows.retain(|id, _| !deferred.contains(id));
+        problem.activities.retain(|id| !deferred.contains(id));
     }
     trace(
         if cargo.is_some() { "UNIV" } else { "SINGLE" },
         deferred.len(),
-        problem.flows.len(),
+        problem.activities.len(),
     );
 }
 
@@ -276,8 +276,8 @@ fn compute_forward_depths<K: Eq + std::hash::Hash + Copy, Next: IntoIterator<Ite
 ///    净流为 `-0.75 X`，或任意销毁/粉碎配方）的空槽列，在初始种子中严格无益，延迟至定价组；
 /// 2. 所有受约束正产出均为物质流，输入与产出均具有限前向深度，且所有产出深度严格浅于最大输入深度
 ///   （`max_out < max_in`），说明该配方是反馈回边（拆解/回收/反装桶/废料回用等），延迟至定价组。
-fn is_back_edge_seed_flow<I, F>(
-    coefficients: &metatorio_solver::Sparse<I>,
+fn is_back_edge_seed_flow<'a, I: 'a, F>(
+    coefficients: impl IntoIterator<Item = (&'a I, f64)>,
     unconstrained: &metatorio_solver::AIndexSet<I>,
     target_items: &metatorio_solver::AIndexSet<I>,
     strict_sink: bool,
@@ -297,7 +297,7 @@ where
     let mut any_in_inf = false;
     let mut any_out_inf = false;
 
-    for (item, &coef) in coefficients {
+    for (item, coef) in coefficients {
         if coef == 0.0 || unconstrained.contains(item) {
             continue;
         }
@@ -394,7 +394,7 @@ mod tests {
             (item_var("gear"), 0.2),
         ]);
         assert!(!is_back_edge_seed_flow(
-            &extract,
+            extract.iter().map(|(k, &v)| (k, v)),
             &unconstrained,
             &target,
             false,
@@ -407,7 +407,7 @@ mod tests {
             (item_var("rare-ore"), 0.25),
         ]);
         assert!(is_back_edge_seed_flow(
-            &recycle,
+            recycle.iter().map(|(k, &v)| (k, v)),
             &unconstrained,
             &target,
             false,
@@ -434,7 +434,7 @@ mod tests {
             (DualVar::electricity(), -100.0),
         ]);
         assert!(is_back_edge_seed_flow(
-            &self_recycle,
+            self_recycle.iter().map(|(k, &v)| (k, v)),
             &unconstrained,
             &empty_target,
             false,
@@ -442,7 +442,7 @@ mod tests {
         ));
         // strict_sink 模式下可能需要销毁副产物，不可延迟。
         assert!(!is_back_edge_seed_flow(
-            &self_recycle,
+            self_recycle.iter().map(|(k, &v)| (k, v)),
             &unconstrained,
             &empty_target,
             true,
@@ -450,7 +450,7 @@ mod tests {
         ));
         // 消耗目标流时保守保留。
         assert!(!is_back_edge_seed_flow(
-            &self_recycle,
+            self_recycle.iter().map(|(k, &v)| (k, v)),
             &unconstrained,
             &x_target,
             false,
@@ -490,7 +490,7 @@ mod tests {
         // 不可达自催化循环（深度为 ∞）保守保留。
         let catalytic = flow_from(vec![(item_var("cat-a"), -1.0), (item_var("cat-b"), 1.0)]);
         assert!(!is_back_edge_seed_flow(
-            &catalytic,
+            catalytic.iter().map(|(k, &v)| (k, v)),
             &unconstrained,
             &target,
             false,
@@ -504,7 +504,7 @@ mod tests {
             (DualVar::electricity(), 1000.0),
         ]);
         assert!(!is_back_edge_seed_flow(
-            &power_gen,
+            power_gen.iter().map(|(k, &v)| (k, v)),
             &unconstrained,
             &target,
             false,
@@ -603,7 +603,7 @@ mod tests {
             (Resource::new(aquilo.clone(), fluid_var("cold-fluid")), 50.0),
         ]);
         assert!(is_back_edge_seed_flow(
-            &local_unbarrel,
+            local_unbarrel.iter().map(|(k, &v)| (k, v)),
             &unconstrained,
             &target,
             false,
@@ -620,7 +620,7 @@ mod tests {
             (Resource::new(nauvis.clone(), fluid_var("cold-fluid")), 50.0),
         ]);
         assert!(!is_back_edge_seed_flow(
-            &remote_unbarrel,
+            remote_unbarrel.iter().map(|(k, &v)| (k, v)),
             &unconstrained,
             &target,
             false,

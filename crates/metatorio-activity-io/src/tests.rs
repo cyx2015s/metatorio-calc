@@ -2,7 +2,7 @@ use super::*;
 use ecs_app::{App, order::Node};
 use editor::{Change, Choice, Editor};
 use loaders::{DEFAULT_ID, Loader, Loaders, install};
-use metatorio_production::Builder;
+use metatorio_production::ActivityTable;
 use serde_json::{Value, json};
 
 const WASHING: &str = include_str!("../../../example/extensions/ore-washing/washing.json");
@@ -466,7 +466,7 @@ fn native_solve_checks_even_unselected_activity_names() {
             (self.labels[*key].into(), "ships".into())
         }
     }
-    let mut builder = Builder::new();
+    let mut builder = ActivityTable::new();
     builder.row(0, Row::Equal(1.)).unwrap();
     for (i, price) in [1., 2., 3.].into_iter().enumerate() {
         builder.activity(i, price, [(0, 1.)]).unwrap();
@@ -504,7 +504,7 @@ fn native_solve_checks_even_unselected_activity_names() {
 
 #[test]
 fn portable_export_preserves_combined_terms_and_rejects_aliases() {
-    let mut builder = Builder::new();
+    let mut builder = ActivityTable::new();
     builder.row(0, Row::Equal(1.)).unwrap();
     builder.row(1, Row::AtMost(2.)).unwrap();
     builder

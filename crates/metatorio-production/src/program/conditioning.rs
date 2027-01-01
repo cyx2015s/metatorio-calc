@@ -14,7 +14,7 @@ fn nested_cancellation_in_a_column_cannot_create_free_fuel() {
         [-1., b, a, -b, -a],
     ] {
         for _ in 0..terms.len() {
-            let mut builder = Builder::new();
+            let mut builder = ActivityTable::new();
             builder.row(0, Row::Equal(1.)).unwrap();
             builder.row(1, Row::Equal(0.)).unwrap();
             builder
@@ -31,7 +31,7 @@ fn nested_cancellation_in_a_column_cannot_create_free_fuel() {
 fn a_gap_is_not_an_allowance_on_the_whole_factory() {
     for (q, d) in [(2_f64.powi(24), 2_f64.powi(-12)), (2_f64.powi(37), 1.)] {
         for backup in [false, true] {
-            let mut b = Builder::new();
+            let mut b = ActivityTable::new();
             b.row(0, Row::Equal(q)).unwrap();
             b.row(1, Row::AtMost(q - d)).unwrap();
             b.activity(0, 0., [(0, 1.), (1, 1.)]).unwrap();
@@ -64,7 +64,7 @@ fn power_of_two_changes_of_activity_row_and_cost_units() {
         (1., 1., 2_f64.powi(40)),
         (1., 1., 1.),
     ] {
-        let mut b = Builder::new();
+        let mut b = ActivityTable::new();
         b.row(0, Row::Equal(1.)).unwrap();
         b.row(1, Row::AtMost(3. / 8.)).unwrap();
         b.activity(0, 0., [(0, x), (1, x)]).unwrap();
@@ -83,7 +83,7 @@ fn power_of_two_changes_of_activity_row_and_cost_units() {
         assert!((p.solve_generated().unwrap().cost / k - 5. / 8.).abs() < 1e-7);
     }
     for a in [1e-120, 1e15, 1e20] {
-        let mut b = Builder::new();
+        let mut b = ActivityTable::new();
         b.row(0, Row::Equal(a)).unwrap();
         b.activity(0, 1., [(0, a)]).unwrap();
         let p = b.finish().unwrap();
@@ -98,7 +98,7 @@ fn power_of_two_changes_of_activity_row_and_cost_units() {
 fn a_small_unit_saving_can_be_an_unbounded_ray() {
     for (unit, gain) in [(1., 2f64.powi(-40)), (2f64.powi(35), 1.)] {
         for capped in [false, true] {
-            let mut b = Builder::new();
+            let mut b = ActivityTable::new();
             b.row(0, Row::Equal(0.)).unwrap();
             let mut y = vec![(0, -unit)];
             if capped {
@@ -130,7 +130,7 @@ fn a_common_price_does_not_change_a_binding_capacity() {
     let (x, y, r, s) = (2f64.powi(12), 2f64.powi(-16), 2f64.powi(35), 2f64.powi(34));
     for c in [-22, -10, 0, 4, 7, 10, 16, 31] {
         let price = 2f64.powi(c);
-        let mut b = Builder::new();
+        let mut b = ActivityTable::new();
         b.row(0, Row::Equal(r)).unwrap();
         b.row(1, Row::AtMost(0.375 * s)).unwrap();
         b.activity(0, 0., [(0, r * x), (1, s * x)]).unwrap();
@@ -154,7 +154,7 @@ fn a_common_price_does_not_change_a_binding_capacity() {
 fn cancellation_in_the_objective_is_independent_of_column_order() {
     let (a, b) = (2_f64.powi(40), 2_f64.powi(-14));
     for terms in [[a, b, -a], [a, -a, b]] {
-        let mut builder = Builder::new();
+        let mut builder = ActivityTable::new();
         for (i, c) in terms.into_iter().enumerate() {
             builder.row(i, Row::Equal(1.)).unwrap();
             builder.activity(i, c, [(i, 1.)]).unwrap();
@@ -173,7 +173,7 @@ fn nearly_parallel_constraints_are_not_redundant() {
     for e in [30, 34, 38, 40, 45, 48, 51] {
         for scale in [1., 2_f64.powi(e), -2_f64.powi(-e)] {
             let d = 2f64.powi(-e);
-            let mut b = Builder::new();
+            let mut b = ActivityTable::new();
             let rhs = scale * (1. + 0.5 * d);
             let bound = if scale < 0. {
                 Row::AtMost(rhs)

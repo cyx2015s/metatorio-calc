@@ -178,7 +178,7 @@ fn open_inputs_follow_declarations_through_analysis_and_rhs_reuse() {
     )
     .with_solver(SOLVER)
     .with_sources([("coolant", 0.)].into_iter().collect());
-    data.flows["idle"].fixed = Some(0.);
+    data.activities.fix(&"idle", Some(0.)).unwrap();
     let check = |point: ProductionSolution<&'static str, &'static str>, amount: f64| {
         let ProductionSolution::Solved {
             prim,

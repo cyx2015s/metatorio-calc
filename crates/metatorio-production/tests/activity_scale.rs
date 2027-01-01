@@ -3,7 +3,7 @@
 
 #![cfg(feature = "highs")]
 
-use metatorio_production::{Builder, GenerationLimits, Phase, Row};
+use metatorio_production::{ActivityTable, GenerationLimits, Phase, Row};
 use metatorio_solver::Sparse;
 use std::time::Instant;
 
@@ -16,7 +16,7 @@ fn million_activities() {
     const STRESS: u32 = 2;
     const POWER: u32 = 3;
     let start = Instant::now();
-    let mut b = Builder::new();
+    let mut b = ActivityTable::new();
     b.row(ORE, Row::Equal(0.)).unwrap();
     b.row(PRODUCT, Row::Equal(1_000.)).unwrap();
     b.row(STRESS, Row::AtMost(1_500.)).unwrap();
