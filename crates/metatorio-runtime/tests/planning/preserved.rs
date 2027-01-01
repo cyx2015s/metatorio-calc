@@ -1,0 +1,309 @@
+//! Universe preservation keeps row identity and enabled flags. As in
+//! universe_parity::auto_plan_commit_parity, only enabled rows satisfy a
+//! plan. A disabled leg blocks regeneration of that exact direction, planet,
+//! item and quality. An explicitly enabled duplicate still participates.
+use super::*;
+use metatorio_core::PlanColumn;
+use metatorio_core::Resource;
+use metatorio_core::{
+    Location,
+    process::{orbital_drop, orbital_export},
+};
+use metatorio_factorio_engine::SolveStatus;
+use metatorio_factorio_model::FactoryId;
+use metatorio_factorio_model::MechanicId;
+use metatorio_factorio_model::ProductionEntry;
+use serde_json::json;
+
+fn cargo_catalog() -> serde_json::Value {
+    json!({
+        "planet":{"a":{},"b":{}},
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "item":{"ore":{"stack_size":50,"weight":2000}}
+    })
+}
+
+fn route(from: &str, to: &str) -> [PlanColumn; 2] {
+    let ore = IdWithQuality::new("ore", "rare");
+    [
+        route::shipment(orbital_export(), Location::planet(from), ore.clone()),
+        route::shipment(orbital_drop(), Location::planet(to), ore),
+    ]
+}
+
+fn project(from: &str, to: &str, enabled: &[PlanColumn]) -> AppDocument {
+    let source = |flow| Resource::new(Location::planet(from), flow);
+    let ore = DualVar::item(IdWithQuality::new("ore", "rare"));
+    let target = Resource::new(Location::planet(to), ore.clone());
+    let mut doc = AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":1, "context_id":"test",
+            "settings":{
+                "all_accessible":true, "solver":"highs",
+                "orbital_transport_costs":{"rocket_export_per_kg":3, "orbital_drop_per_stack":10}
+            },
+            "planning":{"preserve_existing_mechanics":false},
+            "scopes":[{"discover_sites":true,
+                "id":2, "strict_source":true,
+                "overrides":[{"field":"preserve_existing_mechanics","value":true}],
+                "targets":[{"id":3, "flow":target, "amount":5}],
+                "external_inputs":[
+                    {"id":4, "flow":source(ore), "penalty":0},
+                    {"id":5, "flow":source(DualVar::rocket_weight()), "penalty":0}
+                ]
+            }]
+        }]))
+        .unwrap(),
+    );
+    let disabled = route("a", "b");
+    for (i, leg) in disabled.iter().chain(enabled).enumerate() {
+        doc.projects[0]
+            .factories_mut()
+            .last()
+            .unwrap()
+            .mechanics
+            .push(ProductionEntry {
+                id: MechanicId(10 + i as u64),
+                enabled: i >= disabled.len(),
+                mechanic: leg.clone(),
+            });
+    }
+    doc
+}
+
+#[test]
+fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
+    use metatorio_factorio_project::{AppMessage, MechanicListAction, ScopeAction};
+    use metatorio_solver::FailureReason;
+
+    let store = PrototypeStore::load(&cargo_catalog()).unwrap();
+
+    // Both legs disabled, either one already enabled too, both already
+    // enabled, or the same ore needed on the opposite planet.
+    let forward = route("a", "b");
+    for (from, to, enabled) in [
+        ("a", "b", &[][..]),
+        ("a", "b", &forward[..1]),
+        ("a", "b", &forward[1..]),
+        ("a", "b", &forward[..]),
+        ("b", "a", &[][..]),
+    ] {
+        let doc = project(from, to, enabled);
+        let required = route(from, to);
+        let complete = enabled.len() == required.len();
+        let initial = doc.projects[0].factories().last().unwrap();
+        let run = |mode: PlanMode| {
+            let mut rt = Runtime::from_document(doc.clone()).unwrap();
+            mode.install(&mut rt);
+            rt.install_context("test".into(), store.clone()).unwrap();
+            let manual = rt.solve(ProjectId(1), FactoryId(2)).unwrap();
+            match manual.status {
+                SolveStatus::Solved { .. } => assert!(complete),
+                SolveStatus::NotSolved { reason, .. } => {
+                    assert!(!complete);
+                    assert_eq!(reason, FailureReason::Infeasible);
+                }
+            }
+            let mut expected = initial.mechanics.clone();
+            if from == "a" && !complete {
+                assert_infeasible_plan(&mut rt, ProjectId(1), initial.id);
+                assert_eq!(rt.state().read_snapshot().export_document(), doc);
+                // Reactivate only the missing legs. If a duplicate was
+                // already enabled it must carry the load on its original ID.
+                for row in expected
+                    .iter_mut()
+                    .filter(|e| !enabled.contains(&e.mechanic))
+                {
+                    rt.dispatch(AppMessage::edit(
+                        ProjectId(1),
+                        initial.id,
+                        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                            mechanic: row.id,
+                            enabled: true,
+                        }),
+                    ))
+                    .unwrap();
+                    row.enabled = true;
+                }
+            }
+            let before = rt.state().revision();
+            let result = rt
+                .auto_plan(ProjectId(1), initial.id)
+                .unwrap()
+                .into_result();
+            let SolveStatus::Solved {
+                cost,
+                flows,
+                mechanics,
+            } = result.status
+            else {
+                panic!("failed to deliver {from} -> {to}: {:?}", result.status);
+            };
+            // 5 ore/s, 2 kg each at 3/kg, 50 per stack at 10/stack.
+            assert!((cost - 31.).abs() < 1e-8, "{cost}");
+            assert!(
+                flows
+                    .iter()
+                    .any(|f| f.resource.is_balance(&initial.targets[0].flow)
+                        && (f.amount - 5.).abs() < 1e-8)
+            );
+            let saved = rt.state().read_scope(ProjectId(1), FactoryId(2)).unwrap();
+            for (i, existing) in expected.iter().enumerate() {
+                assert_eq!(saved.factory_entry(i).as_ref(), Some(existing));
+            }
+            let generated = from == "b";
+            assert_eq!(saved.len(), expected.len() + if generated { 2 } else { 0 });
+            assert_eq!(mechanics.len(), 2);
+            for disabled in expected.iter().filter(|e| !e.enabled) {
+                assert!(!mechanics.iter().any(|m| m.mechanic == disabled.id));
+            }
+            for leg in &required {
+                let row = saved
+                    .rows()
+                    .find(|e| {
+                        e.enabled && e.location == leg.location() && e.content == leg.components()
+                    })
+                    .unwrap();
+                assert!(
+                    mechanics
+                        .iter()
+                        .any(|m| m.mechanic == row.id && (m.amount - 5.).abs() < 1e-8)
+                );
+            }
+
+            let after = rt.state().read_snapshot().export_document();
+            let revision = before + u64::from(generated);
+            assert_eq!(rt.state().revision(), revision);
+            rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            assert_eq!(rt.state().revision(), revision);
+            assert_eq!(rt.state().read_snapshot().export_document(), after);
+            if generated {
+                rt.undo().unwrap();
+                assert_eq!(rt.state().read_snapshot().export_document(), doc);
+                rt.redo().unwrap();
+                assert_eq!(rt.state().read_snapshot().export_document(), after);
+            }
+            result.report.plan.as_ref().unwrap().candidates
+        };
+        let full = run(PlanMode::Physical);
+        let cg = run(PlanMode::Optimized);
+        assert!(
+            cg < full,
+            "expected delayed cargo pricing: full {full}, CG {cg}"
+        );
+    }
+}
+
+#[test]
+fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
+    use metatorio_factorio_engine::PlanMethod;
+
+    let store = PrototypeStore::load(&cargo_catalog()).unwrap();
+    let draft = ProductionEntry {
+        id: MechanicId(12),
+        enabled: true,
+        mechanic: ProductionEntry::default().mechanic,
+    };
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        for replace in [false, true] {
+            let mut doc = project("a", "b", &[]);
+            let u = doc.projects[0].factories_mut().last().unwrap();
+            u.mechanics.push(draft.clone());
+            if replace {
+                u.overrides = Default::default();
+            } else {
+                for flow in [
+                    &mut u.targets[0].flow.flow,
+                    &mut u.external_inputs[0].flow.flow,
+                ] {
+                    *flow = DualVar::item("ore".into());
+                }
+            }
+            let mut rt = Runtime::from_document(doc).unwrap();
+            mode.install(&mut rt);
+            rt.install_context("test".into(), store.clone()).unwrap();
+            let plan = rt
+                .auto_plan(ProjectId(1), FactoryId(2))
+                .unwrap()
+                .into_result();
+            let SolveStatus::Solved {
+                cost, mechanics, ..
+            } = plan.status
+            else {
+                panic!("{mode:?} {replace}")
+            };
+            assert!((cost - 31.).abs() < 1e-8);
+            assert_eq!(mechanics.len(), 2);
+            let summary = plan.report.plan.unwrap();
+            assert_eq!(summary.candidates_used, 2);
+            match (mode, summary.method) {
+                // Two sites × two qualities × two directions. Preservation
+                // blocks the two disabled routes. The blank row adds none.
+                (PlanMode::Physical, PlanMethod::Enumerated) => {
+                    assert_eq!(summary.candidates, if replace { 8 } else { 6 });
+                }
+                // No production or enabled transport seeds. Every physical
+                // column in the final master came from route pricing.
+                (PlanMode::Optimized, PlanMethod::ColumnGeneration { added_columns, .. }) => {
+                    assert_eq!(summary.candidates, added_columns);
+                }
+                other => panic!("unexpected planner {other:?}"),
+            }
+            let saved = rt.state().read_scope(ProjectId(1), FactoryId(2)).unwrap();
+            assert_eq!(saved.len(), if replace { 2 } else { 5 });
+            if !replace {
+                assert_eq!(saved.factory_entry(2).as_ref(), Some(&draft));
+            }
+            assert_eq!(
+                saved.rows().filter(|e| !e.enabled).count(),
+                if replace { 0 } else { 2 }
+            );
+        }
+    }
+}
+
+#[test]
+fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
+    let mut catalog = cargo_catalog();
+    catalog["item"]["broken"] = json!({"stack_size":0, "weight":500});
+    let store = PrototypeStore::load(&catalog).unwrap();
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        for blocked in [false, true] {
+            let mut doc = project("b", "a", &[]);
+            if blocked {
+                let u = doc.projects[0].factories_mut().last().unwrap();
+                for planet in ["a", "b"] {
+                    for quality in ["normal", "rare"] {
+                        let id = MechanicId(100 + u.mechanics.len() as u64);
+                        u.mechanics.push(ProductionEntry {
+                            id,
+                            enabled: false,
+                            mechanic: route::shipment(
+                                orbital_drop(),
+                                Location::planet(planet),
+                                IdWithQuality::new("broken", quality),
+                            ),
+                        });
+                    }
+                }
+            }
+            let mut rt = Runtime::from_document(doc).unwrap();
+            mode.install(&mut rt);
+            rt.install_context("test".into(), store.clone()).unwrap();
+            let before = rt.state().read_snapshot();
+            let result = rt.auto_plan(ProjectId(1), FactoryId(2));
+            if blocked {
+                assert!(
+                    matches!(result.unwrap().status,SolveStatus::Solved{cost,..} if (cost-31.).abs()<1e-8)
+                );
+            } else {
+                let message = result.unwrap_err().to_string();
+                assert!(
+                    message.contains("broken") && message.contains("堆叠"),
+                    "{message}"
+                );
+                assert!(before.is_current(rt.state()));
+            }
+        }
+    }
+}

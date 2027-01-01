@@ -38,7 +38,7 @@ MIB = 1024**2
 
 
 def fixture(case):
-    """Same six sites, machine cap, modules and transport as column_gen_bench.rs."""
+    """Six sites, machine cap, modules and transport for the plan_cost runner."""
     sites = [{"kind": "planet", "name": p} for p in ("nauvis", "vulcanus", "fulgora", "gleba", "aquilo")]
     sites.append({"kind": "space"})
     quality = case if case in ("rare", "legendary") else "normal"
