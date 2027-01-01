@@ -51,9 +51,9 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
             "guide",
             "Guide",
             "Suggest an approved iron recipe",
-            Arc::new(|store, flow, emit| {
+            Arc::new(|source, flow, emit| {
                 if flow != metatorio_core::Resource::from(DualVar::item("iron-plate".into()))
-                    || store.get(PrototypeGroup::Recipe, "smelt").is_none()
+                    || source.store.get(PrototypeGroup::Recipe, "smelt").is_none()
                 {
                     return Err("no approved recipe".into());
                 }

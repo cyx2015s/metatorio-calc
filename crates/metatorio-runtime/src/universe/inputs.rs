@@ -1,4 +1,4 @@
-use super::{FactoryFrame, Location, UniversePreview};
+use super::{FactoryFrame, UniversePreview};
 use metatorio_factorio_candidates::FactoryInputs;
 
 impl crate::ProjectSnapshot {
@@ -23,14 +23,5 @@ impl crate::FactorySnapshot {
     /// Expand exactly the captured rows and effective research used by solve().
     pub fn preview(&self) -> UniversePreview {
         super::preview_selected(&self.factory_inputs())
-    }
-
-    /// Visit the same concrete connection and temperature choices used by
-    /// planning. The callback can stop early without constructing an LP.
-    pub fn visit_process_instances(
-        &self,
-        visit: impl FnMut(Option<&Location>, &metatorio_core::LocalActivity) -> bool,
-    ) -> Result<(), metatorio_factorio_model::RuntimeError> {
-        self.factory_inputs().visit_process_instances(visit)
     }
 }

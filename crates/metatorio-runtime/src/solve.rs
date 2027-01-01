@@ -846,6 +846,11 @@ impl std::ops::Deref for ProjectInputs {
 }
 
 impl ProjectSnapshot {
+    pub(crate) fn has_project_bindings(&self) -> bool {
+        metatorio_core::Processes::active(&self.store)
+            .needs_bindings(&self.accessibility_options.connections)
+    }
+
     pub fn workspace_id(&self) -> WorkspaceId {
         self.session
     }

@@ -347,7 +347,8 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
             "community",
             "Community",
             "Add operator notes to the catalog suggestions",
-            Arc::new(|store, flow, emit| {
+            Arc::new(|source, flow, emit| {
+                let store = source.store;
                 // An invalid note rejects the entire answer, including rows
                 // already emitted by this provider.
                 for mut row in suggest_for_flow(store, flow) {

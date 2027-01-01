@@ -273,9 +273,7 @@ pub(crate) fn row_filter<'a>(
             return true;
         }
         match &mut search {
-            Some(search) => {
-                search.matches_at(m.process, row.location, m.peer, m.tile.map(String::as_str))
-            }
+            Some(search) => search.matches_row(row),
             None => {
                 m.process.is_some_and(|key| contains(&key.to_string()))
                     || row

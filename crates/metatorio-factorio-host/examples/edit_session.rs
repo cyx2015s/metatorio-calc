@@ -71,6 +71,7 @@ enum Request {
     },
     Suggest {
         pin: app::CatalogPin,
+        request: app::PreviewRequest,
         resource: Resource,
         provider: Option<String>,
         search: String,
@@ -238,12 +239,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } => reply(app::process_values(state, pin, axis, search, offset).await)?,
             Request::Suggest {
                 pin,
+                request,
                 resource,
                 provider,
                 search,
                 offset,
             } => reply(
-                app::suggest_page(state, pin, resource, provider.as_deref(), search, offset).await,
+                app::suggest_page(
+                    state,
+                    pin,
+                    Some(request),
+                    resource,
+                    provider.as_deref(),
+                    search,
+                    offset,
+                )
+                .await,
             )?,
             Request::MechanicPreviewBatch { request, rows } => {
                 reply(app::mechanic_preview_batch(&host, request, rows).await)?

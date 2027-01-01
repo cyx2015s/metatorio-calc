@@ -4,6 +4,7 @@ import { webcrypto } from 'node:crypto';
 import { mockIPC, clearMocks } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import * as client from '../src/lib/runtime/client.ts';
+import { events } from '../src/lib/runtime/game-bindings.ts';
 import { scopeMessage } from '../src/lib/runtime/scope.ts';
 import { compactNumber } from '../src/lib/format.ts';
 import { formatStat } from '../src/lib/ui/hover-model.ts';
@@ -18,9 +19,9 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   assert.deepEqual(await client.prototypeDetail('ctx', 'item', 'iron-plate', 'detail-plugin'),
     ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate', provider: 'detail-plugin' }]);
   const pin = { session: 'app', context_id: 'ctx', stamp: { installation: 8, locale: 17 } };
-  assert.deepEqual(await client.suggest(pin, {flow, location:null}, 'recipe-plugin', 'rare', 40),
-    ['suggest', { pin, resource:{flow, location:null}, provider: 'recipe-plugin', search: 'rare', offset: 40 }]);
   const request = {session: 'app', revision: 7, project: 1, scope: 2, context_generation: 19};
+  assert.deepEqual(await client.suggest(pin, request, {flow, location:null}, 'recipe-plugin', 'rare', 40),
+    ['suggest', { pin, request, resource:{flow, location:null}, provider: 'recipe-plugin', search: 'rare', offset: 40 }]);
   assert.deepEqual(await client.mechanicOptions(request, 12, {'beacon-module': {beacon: 3}}),
     ['mechanic_options', {request, mechanic: 12, field: {'beacon-module': {beacon: 3}}}]);
   assert.deepEqual(await client.loadGameContext('factorio.exe'),
@@ -91,8 +92,9 @@ test('typed event subscriptions retain payloads and support unlisten', async () 
     ...[2,12].map(target=>['solve-error', client.onSolveError, {session:'s',project:1,target,revision:3,
       diagnostic:{code:'solver',message:'failure',no_provider:[],no_consumer:[],flows:[]}}]),
     ['command-error', client.onCommandError, ['failure', { code: 'invalid', message: 'failure' }]],
-    ['document-changed', client.onDocumentChanged, 42],
-    ['document-changed', client.onDocumentChanged, null],
+    ...[42,null].map(revision => ['workspace-changed',
+      handler => events.workspaceChanged.listen(({payload}) => handler(payload)), {game:'factorio',revision}]),
+    ['documents-requested', handler => events.documentsRequested.listen(({payload}) => handler(payload)), null],
   ];
   for (const [name, listen, payload] of cases) {
     const received = [];

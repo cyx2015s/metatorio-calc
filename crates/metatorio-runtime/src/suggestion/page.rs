@@ -1,9 +1,10 @@
 //! Page a provider's actual sequence. Keep duplicate presets and distinct
 //! roles. A skipped frozen point need not construct a command or notes.
-use super::{Recommendations, Suggestion, Suggestions};
+use super::{Suggestion, Suggestions};
 use metatorio_core::{ProcessKey, Resource, process::ProcessOption};
-use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_catalog::preset::{MechanicAction as Edit, SelectionEdit};
+use metatorio_factorio_catalog::preset::{
+    MechanicAction as Edit, RecommendationSource, Recommender, SelectionEdit,
+};
 use metatorio_factorio_project::editor::ProcessSearch;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -23,21 +24,58 @@ pub struct RecommendationQuery {
 }
 
 impl RecommendationQuery {
+    /// Capture only a cheap factory task under the host lock. A catalog-only
+    /// provider never prepares the factory graph or any parameter domains.
+    pub fn in_factory(
+        mut self,
+        provider: &Recommender,
+        task: crate::solve::FactoryTask,
+        labels: Option<&HashMap<String, String>>,
+        limit: usize,
+    ) -> Result<SuggestionPage, String> {
+        let snapshot = task.resolve().map_err(|e| e.to_string())?;
+        if self.resource.location.is_none() {
+            self.resource.location = snapshot.scope().factory_environment().default_location();
+        }
+        let bindings = |request: &Resource,
+                        visit: &mut dyn FnMut(
+            &ProcessKey,
+            metatorio_core::process::PortBinding<'_>,
+        )| {
+            if !snapshot.has_project_bindings() {
+                return Ok(());
+            }
+            snapshot
+                .factory_inputs()
+                .visit_process_bindings(request, visit)
+                .map_err(|e| e.to_string())
+        };
+        self.page(
+            provider,
+            RecommendationSource {
+                store: &snapshot.store,
+                bindings: Some(&bindings),
+            },
+            labels,
+            limit,
+        )
+    }
+
     pub fn page(
         self,
-        provider: &<Recommendations as metatorio_games::Capability>::Provider,
-        store: &PrototypeStore,
+        provider: &Recommender,
+        source: RecommendationSource<'_>,
         labels: Option<&HashMap<String, String>>,
         limit: usize,
     ) -> Result<SuggestionPage, String> {
         let mut rows = Collector {
             page: SuggestionPage::default(),
-            search: ProcessSearch::words(store, labels, &self.search),
+            search: ProcessSearch::words(source.store, labels, &self.search),
             seen: std::collections::HashSet::new(),
             offset: self.offset,
             limit,
         };
-        provider(store, self.resource, &mut rows)?;
+        provider(source, self.resource, &mut rows)?;
         Ok(rows.page)
     }
 }
@@ -112,12 +150,11 @@ impl Suggestions for Collector<'_, '_> {
     fn process(
         &mut self,
         key: &ProcessKey,
-        tile: Option<&str>,
-        host: Option<&metatorio_core::Location>,
+        binding: &metatorio_core::process::PortBinding<'_>,
         role: &str,
         note: &dyn Fn() -> Option<String>,
     ) {
-        let hit = self.search.is_empty() || self.search.matches_at(Some(key), host, None, tile);
-        self.visit(hit, || Suggestion::process(key, tile, host, role, note()));
+        let hit = self.search.matches_binding(key, binding);
+        self.visit(hit, || Suggestion::process(key, binding, role, note()));
     }
 }

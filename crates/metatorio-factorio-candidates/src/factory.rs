@@ -148,6 +148,20 @@ impl<'a> FactoryInputs<'a> {
         measured: MeasuredGrades<'s>,
         recipes_only: bool,
     ) -> Result<Search<'s>, RuntimeError> {
+        let mut rows = Instances::default();
+        let mut search = self.discover(measured, recipes_only, &mut |host, _, row, _| {
+            rows.entry(host.cloned()).or_default().push(row);
+        })?;
+        search.sites.instances = rows;
+        Ok(search)
+    }
+
+    fn discover<'s>(
+        &'s self,
+        measured: MeasuredGrades<'s>,
+        recipes_only: bool,
+        emit: &mut crate::parameters::BoundPoints<'_>,
+    ) -> Result<Search<'s>, RuntimeError> {
         let providers =
             equipment::selected(self.games, self.store, &self.rules.planning.process_filters)?;
         if let Some(links) = &self.rules.planning.orbital_links {
@@ -172,11 +186,11 @@ impl<'a> FactoryInputs<'a> {
         };
         let locations = sites.locations()?;
         let routes = if recipes_only {
-            sites.prepare_parameters(&locations, std::iter::empty())?;
             RouteIndex::default()
         } else {
             sites.routes(&locations)?
         };
+        sites.prepare_parameters(&locations, routes.fixed_materials(), emit)?;
         Ok(Search {
             locations,
             routes,
@@ -254,7 +268,6 @@ impl CandidateSites<'_> {
         for term in index.fixed_materials() {
             self.remote.observe_bound(term);
         }
-        self.prepare_parameters(locations, index.fixed_materials())?;
         Ok(index)
     }
 
@@ -262,12 +275,15 @@ impl CandidateSites<'_> {
         &mut self,
         locations: &[Option<Location>],
         fixed: impl Iterator<Item = (&'a Resource, f64)>,
+        emit: &mut crate::parameters::BoundPoints<'_>,
     ) -> Result<(), metatorio_factorio_model::RuntimeError> {
         use metatorio_factorio_model::RuntimeError::InvalidValue;
-        if !metatorio_core::Processes::active(self.inputs.store).has_project_ports() {
+        if !metatorio_core::Processes::active(self.inputs.store)
+            .needs_bindings(&self.inputs.game.connections)
+        {
             return Ok(());
         }
-        let mut parameters = Parameters::new(self.inputs, locations).map_err(InvalidValue)?;
+        let mut parameters = Parameters::new(self.inputs, locations, emit).map_err(InvalidValue)?;
         for term in fixed {
             parameters.observe(term);
         }
@@ -285,8 +301,7 @@ impl CandidateSites<'_> {
                 )
                 .map_err(InvalidValue)?;
         }
-        self.instances = parameters.finish(&mut self.remote).map_err(InvalidValue)?;
-        Ok(())
+        parameters.finish(&mut self.remote).map_err(InvalidValue)
     }
 
     fn locations(
@@ -415,26 +430,29 @@ pub fn with_factory_environment(
 }
 
 impl FactoryInputs<'_> {
-    pub fn visit_process_instances(
+    /// The same pass computes the grade closure and feeds a consumer.
+    /// The recommendation path needs neither a second physical expansion
+    /// nor a retained list of all concrete activities.
+    pub fn visit_process_bindings(
         &self,
-        mut visit: impl FnMut(Option<&Location>, &metatorio_core::LocalActivity) -> bool,
+        request: &Resource,
+        visit: &mut dyn FnMut(
+            &metatorio_core::ProcessKey,
+            metatorio_core::process::PortBinding<'_>,
+        ),
     ) -> Result<(), RuntimeError> {
-        if !metatorio_core::Processes::active(self.store).has_project_ports() {
-            return Ok(());
-        }
-        let Search {
-            locations, sites, ..
-        } = self.search(MeasuredGrades::saved(&self.frame().budgets))?;
-        for site in locations {
-            if let Some(rows) = sites.instances.get(&site) {
-                for row in rows {
-                    if !visit(site.as_ref(), row) {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        Ok(())
+        use metatorio_core::process::PortBinding;
+        self.discover(
+            MeasuredGrades::saved(&self.frame().budgets),
+            false,
+            &mut |host, point, row, preview| {
+                visit(
+                    point.key,
+                    PortBinding::placed(request, point.mode, host, row.components(), preview),
+                )
+            },
+        )
+        .map(drop)
     }
 
     pub fn enumerate_frame(

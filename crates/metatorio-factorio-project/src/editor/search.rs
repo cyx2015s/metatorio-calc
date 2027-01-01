@@ -2,8 +2,9 @@
 //! visible names, typed prototype references and gross material ports.
 use crate::editor::form;
 use metatorio_core::{
-    Fuel, IdWithQuality, Location, ProcessKey, Processes, ResourceId, dual_var::role,
-    process::FrozenProcess,
+    Fuel, IdWithQuality, Location, ProcessKey, Processes, ResourceId,
+    dual_var::role,
+    process::{FrozenProcess, PortBinding, TileProducts},
 };
 use metatorio_data::locale::{self as rich_text, normalize_for_match};
 use metatorio_factorio_catalog::preset::{
@@ -186,7 +187,7 @@ impl<'l, 's> ProcessSearch<'l, 's> {
     pub fn matches_preset(&mut self, row: &Suggestion) -> bool {
         self.terms
             .iter_mut()
-            .all(|term| term.preset(self.labels, self.modes, row))
+            .all(|term| term.preset(self.labels, self.modes, self.store, row))
     }
 
     /// A match must use one real assignment for all the search words.
@@ -230,30 +231,56 @@ impl<'l, 's> ProcessSearch<'l, 's> {
         hits.next().is_none().then_some(first)
     }
 
-    /// Include the actual endpoints of an installed row or offered choice.
-    pub fn matches_at(
+    /// Include the exact assignment, so that a delivered fluid, endpoint, and
+    /// temperature must all belong to this same row.
+    pub fn matches_binding(&mut self, key: &ProcessKey, binding: &PortBinding<'_>) -> bool {
+        self.matches_at(
+            Some(key),
+            binding.host,
+            binding.peer,
+            binding.tile,
+            binding.item,
+            binding.input,
+        )
+    }
+
+    pub fn matches_row(&mut self, row: crate::state::read::ReadRow<'_>) -> bool {
+        let fields = row.content;
+        self.matches_at(
+            fields.process,
+            row.location,
+            fields.peer,
+            fields.tile.map(String::as_str),
+            fields.item,
+            fields.input.copied().flatten(),
+        )
+    }
+
+    fn matches_at(
         &mut self,
         key: Option<&ProcessKey>,
         host: Option<&Location>,
         peer: Option<&Location>,
         tile: Option<&str>,
+        item: Option<&IdWithQuality>,
+        input: Option<metatorio_core::Temperature>,
     ) -> bool {
-        let mode = key.and_then(|key| self.modes.by_key(key));
-        let fluid = tile
-            .and_then(|t| {
-                self.store
-                    .projection::<metatorio_core::process::TileProducts>()
-                    .get(t)
-            })
-            .and_then(|flow| flow.get::<role::Fluid>());
+        if self.terms.is_empty() {
+            return true;
+        }
+        let mode = key.and_then(|k| self.modes.by_key(k));
         self.terms.iter_mut().all(|term| {
-            key.is_some_and(|key| term.point(self.labels, self.modes, key, mode))
-                || tile.is_some_and(|t| term.named(self.labels, "tile", t))
-                || fluid.is_some_and(|f| term.reference(self.labels, "fluid", &f.name))
+            key.is_some_and(|k| term.point(self.labels, self.modes, k, mode))
+                || term.tile(self.labels, self.store, tile)
                 || host
                     .into_iter()
                     .chain(peer)
                     .any(|site| term.placement(self.modes, site))
+                || input.is_some_and(|t| term.text(&format!("{t} ℃")))
+                || item.is_some_and(|i| {
+                    term.named(self.labels, "item", &i.id)
+                        || term.named(self.labels, "quality", &i.quality)
+                })
         })
     }
 
@@ -269,10 +296,25 @@ impl<'l, 's> ProcessSearch<'l, 's> {
 }
 
 impl<'s> Term<'s> {
+    fn tile(
+        &mut self,
+        labels: &HashMap<String, String>,
+        store: &'s metatorio_data::store::PrototypeStore,
+        tile: Option<&str>,
+    ) -> bool {
+        let Some(t) = tile else { return false };
+        self.named(labels, "tile", t)
+            || store
+                .projection::<TileProducts>()
+                .get(t)
+                .and_then(|flow| flow.get::<role::Fluid>())
+                .is_some_and(|f| self.reference(labels, "fluid", &f.name))
+    }
     fn preset(
         &mut self,
         labels: &HashMap<String, String>,
         modes: &'s Processes,
+        store: &'s metatorio_data::store::PrototypeStore,
         row: &Suggestion,
     ) -> bool {
         if self.text(&row.name)
@@ -294,10 +336,7 @@ impl<'s> Term<'s> {
                 Edit::SetPeer(peer) => self.placement(modes, peer),
                 Edit::Select(SelectionEdit::Process(key)) => {
                     let mode = modes.by_key(&key.key);
-                    if key
-                        .tile
-                        .as_ref()
-                        .is_some_and(|t| self.named(labels, "tile", t))
+                    if self.tile(labels, store, key.tile.as_deref())
                         || self.point(labels, modes, &key.key, mode)
                     {
                         return true;

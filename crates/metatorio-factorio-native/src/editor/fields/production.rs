@@ -5,7 +5,7 @@ use super::{
 };
 use crate::editor::catalog::Search;
 use metatorio_data::store::PrototypeRecord;
-use metatorio_factorio_catalog::preset::{NewMechanic, PrototypeRole as Role};
+use metatorio_factorio_catalog::preset::PrototypeRole as Role;
 use metatorio_factorio_project::{
     MechanicReplacement, ScopeAction,
     editor::{Reference, Selector, form},

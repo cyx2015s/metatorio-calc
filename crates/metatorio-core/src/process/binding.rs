@@ -144,13 +144,37 @@ pub struct PortBinding<'a> {
     pub matched_end: Option<RouteEnd>,
     pub item: Option<&'a IdWithQuality>,
     pub tile: Option<&'a str>,
+    pub input: Option<crate::Temperature>,
     pub example: bool,
-    mode: &'a FrozenProcess,
+    pub mode: &'a FrozenProcess,
     request: &'a Resource,
     placed: Option<&'a AddressedPreview>,
 }
 
-impl PortBinding<'_> {
+impl<'a> PortBinding<'a> {
+    /// A fully bound operating point. Match on the settled ledger, with
+    /// the same cut between local and remote inventories as the planner.
+    pub fn placed(
+        request: &'a Resource,
+        mode: &'a FrozenProcess,
+        host: Option<&'a Location>,
+        row: crate::mechanic::MechanicComponents<'a>,
+        preview: &'a AddressedPreview,
+    ) -> Self {
+        Self {
+            host,
+            peer: row.peer,
+            matched_end: None,
+            item: row.item,
+            tile: row.tile.map(String::as_str),
+            input: row.input.copied().flatten(),
+            example: false,
+            mode,
+            request,
+            placed: Some(preview),
+        }
+    }
+
     /// Visit the net rates at the requested address. A consumer decides
     /// which fluid temperatures it can accept. A catalyst may occur in
     /// both directions even if the net balance is exactly zero.
@@ -227,6 +251,7 @@ impl FrozenProcess {
             matched_end: None,
             item: None,
             tile: None,
+            input: None,
             example: false,
             mode: self,
             request,

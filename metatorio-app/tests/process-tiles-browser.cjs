@@ -102,7 +102,27 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5262)}, async (browser, ur
     assert.ok(Math.abs(result.status.cost - 4.2) < 1e-8);
     await table.evaluate(() => window.editor.undo());
     assert.deepEqual(await read(),[]);
+
+    // A remote delivery should lead back to a usable local operating point.
+    const delivery = table.locator('.targets-panel .target-row').nth(1);
+    await delivery.locator('.flow-ref .hover-icon').first().click({button:'right'});
+    const offers = table.getByRole('dialog',{name:'供需建议'});
+    const marsh = offers.locator('.prefs-item').filter({hasText:'marsh'}).filter({hasText:'338 ℃'});
+    await button(marsh,'试配').click();
+    const trial = offers.getByRole('region',{name:'试配结果'});
+    for (const rate of ['-1/s','+1/s','+30/s','-12000 W']) {
+      await trial.getByText(rate,{exact:true}).waitFor();
+    }
+    await button(marsh,'添加').click();
+    await marsh.getByText('✓ 已添加').waitFor();
+    await button(offers,'关闭').click();
+    const [recovered] = await read();
+    assert.deepEqual(recovered.mechanic,entry.mechanic);
+    const worked = await second.solve();
+    assert.equal(worked.status.status,'solved');
+    assert.ok(Math.abs(worked.status.cost - result.status.cost) < 1e-8);
     assert.deepEqual(errors,[]);
+    console.log('Manual and reverse choices delivered the same remote grade and pumped fluid.');
   } finally {
     await table.close();
   }

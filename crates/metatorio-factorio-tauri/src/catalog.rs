@@ -16,12 +16,22 @@ pub(crate) async fn catalog_index(
 pub(crate) async fn suggest(
     host: HostState<'_>,
     pin: app::CatalogPin,
+    request: app::PreviewRequest,
     resource: Resource,
     provider: Option<String>,
     search: String,
     offset: usize,
 ) -> Result<app::SuggestionPage, String> {
-    app::suggest_page(&host, pin, resource, provider.as_deref(), search, offset).await
+    app::suggest_page(
+        &host,
+        pin,
+        Some(request),
+        resource,
+        provider.as_deref(),
+        search,
+        offset,
+    )
+    .await
 }
 
 #[tauri::command]

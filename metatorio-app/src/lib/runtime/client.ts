@@ -1,8 +1,7 @@
 // Rust 侧拥有线协议契约；这里只保留浏览器环境守卫和界面参数顺序适配。
 import { commands as activityCommands } from "./activity-bindings.ts";
-import { documents } from "$lib/documents/session.svelte";
 import { commands as generatedCommands, events } from "./bindings.ts";
-import { desktopCommands } from "./desktop-commands.ts";
+import { desktopCommands, documents } from "./desktop-commands.ts";
 import type {
   AutoPlanProgressNotification_Serialize, CommandErrorEvent_Serialize,
   ContextsChangedEvent_Serialize, SolveErrorEvent_Serialize, SolveResultEvent_Serialize,

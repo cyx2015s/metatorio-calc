@@ -9,13 +9,18 @@ use super::{
 };
 use crate::FactoryInputs;
 use metatorio_core::{
-    DualVar, Location, Processes, Resource, dimensions::Dimensions, dual_var::role::Fluid,
-    expand::preview_at,
+    DualVar, Location, Processes, Resource,
+    dimensions::Dimensions,
+    dual_var::role::Fluid,
+    expand::{AddressedPreview, preview_at},
 };
 use metatorio_sparse::AIndexSet;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) type Instances = HashMap<Option<Location>, Vec<LocalActivity>>;
+pub(super) type BoundPoints<'a> =
+    dyn FnMut(Option<&Location>, OperatingPoint<'_>, LocalActivity, &AddressedPreview) + 'a;
+
 type Stock<'a> = (Option<&'a Location>, &'a Dimensions, &'a str);
 
 #[derive(Clone, Copy)]
@@ -33,13 +38,15 @@ pub(crate) struct Parameters<'a> {
     blocked: HashMap<Option<&'a Location>, Exclusions<'a>>,
     inlets: HashMap<Stock<'a>, Vec<Installation<'a>>>,
     points: AIndexSet<Resource>,
-    rows: Instances,
+    games: HashMap<Option<&'a Location>, metatorio_core::GameState>,
+    emit: &'a mut BoundPoints<'a>,
 }
 
 impl<'a> Parameters<'a> {
     pub(crate) fn new(
         inputs: &'a FactoryInputs<'a>,
         sites: &'a [Option<Location>],
+        emit: &'a mut BoundPoints<'a>,
     ) -> Result<Self, String> {
         let store = inputs.store;
         let frame = inputs.frame();
@@ -72,7 +79,8 @@ impl<'a> Parameters<'a> {
             blocked: HashMap::new(),
             inlets: HashMap::new(),
             points: Default::default(),
-            rows: Default::default(),
+            games: Default::default(),
+            emit,
         };
         // Includes signed orders and nonzero expression members. An
         // uncertain interval cannot serve as either of its endpoints.
@@ -113,7 +121,7 @@ impl<'a> Parameters<'a> {
         }
         .to_activity()
         .expect("bound operating point");
-        let ctx = Context::new(self.inputs.store, &self.inputs.game);
+        let ctx = Context::new(self.inputs.store, self.inputs.cached(&mut self.games, host));
         if self
             .blocked
             .get(&host)
@@ -129,7 +137,7 @@ impl<'a> Parameters<'a> {
             self.observe((stock, *rate));
             remote.observe_bound((stock, *rate));
         }
-        self.rows.entry(host.cloned()).or_default().push(row);
+        (self.emit)(host, point, row, &preview);
         Ok(())
     }
 
@@ -231,8 +239,8 @@ impl<'a> Parameters<'a> {
                     remote,
                 );
             }
-            local.observe_process(store, point)?;
             if mode.addressed_ports().is_empty() && point.tile.is_none() {
+                local.observe_process(store, point)?;
                 for (flow, &rate) in mode.net() {
                     if rate > 0. && flow.is::<Fluid>() {
                         self.offer(&Resource {
@@ -247,6 +255,7 @@ impl<'a> Parameters<'a> {
                     .rated_on(store, host, point.tile.map(String::as_str))?
                     .net
                 {
+                    local.observe_placed(&stock, rate);
                     self.observe((&stock, rate));
                     remote.observe_bound((&stock, rate));
                 }
@@ -283,7 +292,7 @@ impl<'a> Parameters<'a> {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self, remote: &mut RemoteGrades) -> Result<Instances, String> {
+    pub(crate) fn finish(mut self, remote: &mut RemoteGrades) -> Result<(), String> {
         // The ordered set is the queue. A cycle without a seed stays dormant;
         // converging paths and cycles reach the same point only once.
         let inlets = std::mem::take(&mut self.inlets);
@@ -306,6 +315,6 @@ impl<'a> Parameters<'a> {
                 }
             }
         }
-        Ok(self.rows)
+        Ok(())
     }
 }

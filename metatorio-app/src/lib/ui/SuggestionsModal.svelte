@@ -52,12 +52,15 @@
   let loading = $state(false);
   let error = $state<string>();
   const names = $derived(indexProcesses(page?.processes ?? [], (kind, id) => runtime.localizedName(kind, id)));
-  let edited = $state.raw(new Map<number, Endpoints>());
+  let edited = $state.raw(new Map<string, Endpoints>());
   const linked = $derived(linkedStation(resolved?.location, runtime.selectedProject?.planning?.orbital_links));
   const rows = $derived((page?.entries ?? []).map(({ordinal, suggestion: candidate}) => {
+    // The project can offer different bindings after an insertion. Preserve
+    // a duplicate's occurrence without carrying its edits to a new occupant.
+    const key = JSON.stringify([ordinal,candidate.role,candidate.host,candidate.matched_end,candidate.preset]);
     const view = suggestionView(candidate, names,
       (kind, id) => runtime.localizedName(kind, id), {
-        requested: resource?.location ?? undefined, ambient: runtime.defaultLocation, linked, edited: edited.get(ordinal),
+        requested: resource?.location ?? undefined, ambient: runtime.defaultLocation, linked, edited: edited.get(key),
       });
     const { selection } = view;
     const label = selection
@@ -66,15 +69,13 @@
     const choice = candidate.preset.fields.find(f => f.select?.role === "process")?.select;
     const process = choice?.role === "process" ? choice.value : undefined;
     const named = candidate.name !== selection?.name && (!process || candidate.name !== processLabel(process));
-    return { ordinal, candidate, label, named, ...view };
+    return { key, candidate, label, named, ...view };
   }));
   const existing = $derived(existingSelections(existingMechanics, rows.map(row => row.selection), runtime.defaultLocation));
   const searchable = $derived(!!query || (page?.total ?? 0) > 10);
 
-  // The ordinal identifies one occurrence even when roles, names or
-  // entire presets repeat. A different provider starts a new sequence.
-  let addedItems = $state.raw(new Set<number>());
-  let pendingItem = $state<number | null>(null);
+  let addedItems = $state.raw(new Set<string>());
+  let pendingItem = $state<string | null>(null);
   let trial = $state.raw<Suggestion | null>(null);
   function sameCatalog(request: SuggestionsState, now: EditGuard) {
     return runtime.settingsOwner === request.owner
@@ -102,15 +103,17 @@
     loading = false;
     const pin = runtime.catalogPin;
     const source = provider?.id, requested = resolved;
-    if (!requested || !contextId || !source || !pin || pin.context_id !== contextId) {
+    const active = suggestions;
+    if (!active || !requested || !contextId || !source || !pin || pin.context_id !== contextId) {
       page = undefined;
       return;
     }
     const text = query.trim(), { offset } = position;
+    const request = {...active.expected, scope: active.scope.target};
     loading = true;
     let live = true;
     const timer = setTimeout(() => {
-      suggest(pin, requested, source, text, offset).then(
+      suggest(pin, request, requested, source, text, offset).then(
         rows => { if (live) { page = rows; loading = false; } },
         reason => { if (live) { error = String(reason); loading = false; } },
       );
@@ -128,11 +131,11 @@
     }
   });
 
-  async function addCandidate({ordinal, candidate, location, preset}: (typeof rows)[number]) {
+  async function addCandidate({key, candidate, location, preset}: (typeof rows)[number]) {
     const request = suggestions;
     if (!request || loading || !page?.entries.some(e => e.suggestion === candidate)
-        || pendingItem != null || addedItems.has(ordinal)) return;
-    pendingItem = ordinal;
+        || pendingItem != null || addedItems.has(key)) return;
+    pendingItem = key;
     try {
       const commands = runtime.mechanicCommands(request.scope, request.expected);
       const id = await commands.addMechanic(preset, location);
@@ -144,7 +147,7 @@
       }
       trial = null;
       suggestions = { ...request, expected: now };
-      addedItems = new Set([...addedItems, ordinal]);
+      addedItems = new Set([...addedItems, key]);
       pendingItem = null;
     } catch {
       if (suggestions === request) pendingItem = null;
@@ -196,9 +199,9 @@
               <div class="prefs-title">{section.title}</div>
               <div class="prefs-list">
                 {#each section.items as row (row.candidate)}
-                  {@const { ordinal, candidate, selection, label, named, details, unavailable } = row}
-                  {@const added = addedItems.has(ordinal)}
-                  {@const pending = pendingItem === ordinal}
+                  {@const { key, candidate, selection, label, named, details, unavailable } = row}
+                  {@const added = addedItems.has(key)}
+                  {@const pending = pendingItem === key}
                   {@const issue = row.issue}
                   <div class="prefs-item">
                     {#if selection?.name}
@@ -212,7 +215,7 @@
                       </div>
                       {#if row.route && row.ends}
                         <RouteEndpoints route={row.route} ends={row.ends} installed={!!row.machine} locked={row.locked} pending={row.pending} disabled={added || pendingItem != null}
-                          change={value => { trial = null; edited = new Map(edited).set(ordinal, value); }} />
+                          change={value => { trial = null; edited = new Map(edited).set(key, value); }} />
                       {/if}
                       {#if issue}
                         <div class="catalog-note">{issue}</div>

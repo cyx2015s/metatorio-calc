@@ -18,14 +18,13 @@ use metatorio_factorio_catalog::preset::{
 
 use metatorio_core::GameState;
 use metatorio_core::mechanic::MechanicKind as Kind;
-use metatorio_factorio_catalog::preset::Recommender;
+use metatorio_factorio_catalog::preset::{RecommendationSource, Recommender};
 mod ports;
 
 #[cfg(test)]
 mod port_tests;
 
-/// Install a catalog-only implementation. The game selects the operation
-/// that connects this read-only contract to its document.
+/// Recommend catalog choices and any installed project points made available by the caller.
 pub fn install_provider<C: metatorio_games::Capability<Provider = Recommender>>(
     app: &mut ecs_app::App,
 ) {
@@ -34,11 +33,8 @@ pub fn install_provider<C: metatorio_games::Capability<Provider = Recommender>>(
         Provider::new::<C>(
             "catalog",
             "原型端口",
-            "按原型端口和工作点净流量筛选目录候选，不判断工厂可达性",
-            std::sync::Arc::new(|store, flow, emit| {
-                visit_for_flow(store, flow, emit);
-                Ok(())
-            }),
+            "按端口净流量匹配目录和工程绑定的工作点，不保证整条生产链可行",
+            std::sync::Arc::new(visit_for_flow),
         )
         .preferred(),
     );
@@ -47,20 +43,29 @@ pub fn install_provider<C: metatorio_games::Capability<Provider = Recommender>>(
 /// 获取完整的供需建议列表。只需部分结果时可直接使用 [visit_for_flow]。
 pub fn suggest_for_flow(store: &PrototypeStore, flow: impl Into<Resource>) -> Vec<Suggestion> {
     let mut rows = Vec::new();
-    visit_for_flow(store, flow, &mut |row| rows.push(row));
+    catalog(store, &flow.into(), &mut |row| rows.push(row));
     rows
 }
 
-/// 按目录顺序逐条生成编辑器建议。自动规划按可达性、地点和配置独立枚举。
+/// 先按目录顺序提供静态候选，再按工程中的地点、连接和温度提供具体工作点。
 ///
 /// 物品和流体按两侧端口分别收集，能量只列生产者。已知确切回流量的工作点
 /// 按净供需推荐，包含污染物。两侧相等时只报告回流，不能修复供给不足。
 pub fn visit_for_flow(
-    store: &PrototypeStore,
-    resource: impl Into<Resource>,
+    source: RecommendationSource<'_>,
+    resource: Resource,
     out: &mut dyn Suggestions,
-) {
-    let resource = resource.into();
+) -> Result<(), String> {
+    catalog(source.store, &resource, out);
+    if let Some(bound) = source.bindings {
+        bound(&resource, &mut |key, binding| {
+            ports::offer(key, &resource, binding, &mut Default::default(), out);
+        })?;
+    }
+    Ok(())
+}
+
+fn catalog(store: &PrototypeStore, resource: &Resource, out: &mut dyn Suggestions) {
     // Stock devices operate in a single unqualified local inventory.
     if resource.dimensions.is_empty()
         && !resource
@@ -70,7 +75,7 @@ pub fn visit_for_flow(
     {
         native(store, &resource.flow, out);
     }
-    ports::processes(store, &resource, out);
+    ports::processes(store, resource, out);
 }
 
 fn native(store: &PrototypeStore, flow: &DualVar, out: &mut dyn Suggestions) {

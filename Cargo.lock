@@ -3652,6 +3652,7 @@ dependencies = [
  "metatorio-factorio-lua",
  "metatorio-factorio-network",
  "metatorio-factorio-recommend",
+ "metatorio-games",
  "metatorio-runtime",
 ]
 

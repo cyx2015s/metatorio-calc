@@ -12,14 +12,14 @@ use metatorio_factorio_model::frame::SourceSites;
 use metatorio_factorio_project::editor::{MechanicPreview, PreviewRows};
 use metatorio_factorio_project::state::read::ReadRow;
 
+use metatorio_core::Resource;
 #[cfg(test)]
-use metatorio_core::DualVar;
+use metatorio_core::{DualVar, Location};
 #[cfg(test)]
 use metatorio_core::{
     IdWithQuality,
     process::{orbital_drop, orbital_export},
 };
-use metatorio_core::{Location, Resource};
 #[cfg(test)]
 use metatorio_factorio_engine::{SolveResult, SolveStatus};
 #[cfg(test)]

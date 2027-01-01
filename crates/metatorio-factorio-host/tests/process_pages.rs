@@ -176,6 +176,7 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
         let page = app::suggest_page(
             state,
             pin.clone(),
+            None,
             resource.clone(),
             None,
             "hanger".into(),
@@ -280,7 +281,7 @@ async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result
     // The fourth matching recommendation is far from the fourth unfiltered
     // row. Submit its real preset unchanged, including its opaque choice key.
     let plated = DualVar::item("plated".into());
-    let offers = app::suggest_page(state, pin.clone(), plated, None, "64".into(), 3).await?;
+    let offers = app::suggest_page(state, pin.clone(), None, plated, None, "64".into(), 3).await?;
     assert_eq!(
         (offers.total, offers.matched, offers.entries.len()),
         (455, 7, 4)
@@ -331,7 +332,7 @@ async fn same_context_name_and_offsets_cannot_reuse_an_old_session() {
             .is_err()
     );
     assert!(
-        app::suggest_page(state, pin, flow, None, String::new(), 0)
+        app::suggest_page(state, pin, None, flow, None, String::new(), 0)
             .await
             .is_err()
     );
@@ -363,6 +364,7 @@ fn plating_ipc_bytes() -> Result<(), String> {
     let offers = rt.block_on(app::suggest_page(
         state,
         pin.clone(),
+        None,
         flow.clone(),
         None,
         String::new(),
@@ -402,6 +404,7 @@ fn plating_ipc_bytes() -> Result<(), String> {
             rt.block_on(app::suggest_page(
                 state,
                 pin.clone(),
+                None,
                 flow.clone(),
                 None,
                 term.into(),

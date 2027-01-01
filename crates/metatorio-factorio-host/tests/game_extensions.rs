@@ -276,7 +276,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
                         emit.push(row);
                     }
                 },
-            );
+            )?;
             assert!(saw_stamp);
             Ok(())
         }),

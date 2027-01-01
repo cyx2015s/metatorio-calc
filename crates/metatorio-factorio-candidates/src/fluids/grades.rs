@@ -147,6 +147,16 @@ impl RemoteGrades {
 }
 
 impl LocalInputs<'_> {
+    pub(crate) fn observe_placed(&mut self, stock: &metatorio_core::Resource, rate: f64) {
+        if stock.location == self.placement && stock.dimensions.is_empty() {
+            record(
+                &mut self.grades,
+                Some(&mut self.requested),
+                &stock.flow,
+                rate,
+            );
+        }
+    }
     pub(crate) fn with_remote(mut self, remote: &RemoteGrades) -> Self {
         if let Some(points) = remote.0.get(&self.placement) {
             for (key, output) in points {

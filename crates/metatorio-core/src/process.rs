@@ -789,7 +789,7 @@ pub struct Processes {
     separate_hosts: bool,
     routes: Vec<usize>,
     by_relation: AIndexMap<ResourceId, Vec<usize>>,
-    project_ports: bool,
+    independent_ports: bool,
     remote_fluids: bool,
     unavailable: AIndexMap<ProcessKey, (String, String)>,
     sources: Sources,
@@ -992,7 +992,7 @@ impl Processes {
                 && resource.flow.is::<role::Fluid>()
         });
         let row = self.modes.len();
-        self.project_ports |= mode.has_project_ports();
+        self.independent_ports |= mode.has_project_ports() && mode.connection().is_none();
         let indexed = self.separate_hosts;
         if !indexed
             && (indexed_source
@@ -1070,8 +1070,14 @@ impl Processes {
         self.remote_fluids
     }
 
-    pub fn has_project_ports(&self) -> bool {
-        self.project_ports
+    /// Only start project parameter discovery for a free inlet or an
+    /// installed family that can bind one of the project's actual edges.
+    pub fn needs_bindings(&self, links: &Connections) -> bool {
+        self.independent_ports
+            || (!self.by_relation.is_empty()
+                && links
+                    .iter()
+                    .any(|e| self.by_relation.contains_key(&e.relation)))
     }
 
     /// Probe the templates of an actual edge. No non-existent pair is enumerated.

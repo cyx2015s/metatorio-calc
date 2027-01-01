@@ -188,70 +188,66 @@ pub(super) fn processes(store: &PrototypeStore, resource: &Resource, emit: &mut 
             if binding.tile.is_some() {
                 offered = Offered::default();
             }
-            let mut ports = Ports::default();
-            let returning = binding.visit_rates(|flow, amount| {
-                rate(&mut ports, &resource.flow, flow, amount, ());
-            });
-            offered.visit(ports, returning.is_some(), |offer| {
-                let (role, reason) = match offer {
-                    Offer::Producer(path, ()) => ("producer", path.note()),
-                    Offer::Consumer(path, ()) => ("consumer", path.note()),
-                    Offer::Return => ("return", "仅内部回流，不能提供净供给或消耗。"),
-                };
-                let note = || {
-                    let mut note = match mode.machine() {
-                        Some(machine) => format!("每台 {}（{}）。", machine.id, machine.quality),
-                        None => format!("无设备工艺，基础费用 {}。", mode.base_cost()),
-                    };
-                    if let Some(tile) = binding.tile {
-                        write!(note, "地格 {tile}。").unwrap();
-                    }
-                    if let Some(site) = mode.required_site() {
-                        write!(note, "地点 {site}。").unwrap();
-                    } else if binding.example
-                        && binding.item.is_none()
-                        && let Some(host) = binding.host
-                    {
-                        write!(note, "以 {host} 为例。更换地点后请重新核对净流量。").unwrap();
-                    }
-                    if let Some(item) = binding.item
-                        && binding.example
-                    {
-                        write!(
-                            note,
-                            "以 {}（{}）为例。更换物品后请重新核对净流量。",
-                            item.id, item.quality
-                        )
-                        .unwrap();
-                    }
-                    if let Some((input, output)) = returning {
-                        write!(note, "每秒输入 {}、返还 {}。", -input, output).unwrap();
-                    }
-                    note.push_str(reason);
-                    if let Some(tech) = mode.required_technology() {
-                        write!(note, "自动发现需要科技 {tech}。").unwrap();
-                    }
-                    Some(note)
-                };
-                if binding.item.is_none() && binding.peer.is_none() && binding.matched_end.is_none()
-                {
-                    emit.process(key, binding.tile, binding.host, role, &note);
-                    return;
-                }
-                let mut row = Suggestion::process(key, binding.tile, binding.host, role, note());
-                row.matched_end = binding.matched_end;
-                if let Some(item) = binding.item {
-                    row.preset
-                        .fields
-                        .push(Field::Select(SelectionEdit::Item(item.clone())));
-                }
-                if let Some(peer) = binding.peer {
-                    row.preset.fields.push(Field::SetPeer(peer.clone()));
-                }
-                emit.push(row);
-            });
+            offer(key, resource, binding, &mut offered, emit);
         });
     }
+}
+
+pub(super) fn offer(
+    key: &metatorio_core::ProcessKey,
+    resource: &Resource,
+    binding: metatorio_core::process::PortBinding<'_>,
+    offered: &mut Offered,
+    emit: &mut dyn Suggestions,
+) {
+    let mode = binding.mode;
+    let mut ports = Ports::default();
+    let returning = binding.visit_rates(|flow, amount| {
+        rate(&mut ports, &resource.flow, flow, amount, ());
+    });
+    offered.visit(ports, returning.is_some(), |offer| {
+        let (role, reason) = match offer {
+            Offer::Producer(path, ()) => ("producer", path.note()),
+            Offer::Consumer(path, ()) => ("consumer", path.note()),
+            Offer::Return => ("return", "仅内部回流，不能提供净供给或消耗。"),
+        };
+        let note = || {
+            let mut note = match mode.machine() {
+                Some(machine) => format!("每台 {}（{}）。", machine.id, machine.quality),
+                None => format!("无设备工艺，基础费用 {}。", mode.base_cost()),
+            };
+            if let Some(tile) = binding.tile {
+                write!(note, "地格 {tile}。").unwrap();
+            }
+            if let Some(site) = mode.required_site() {
+                write!(note, "地点 {site}。").unwrap();
+            } else if binding.example
+                && binding.item.is_none()
+                && let Some(host) = binding.host
+            {
+                write!(note, "以 {host} 为例。更换地点后请重新核对净流量。").unwrap();
+            }
+            if let Some(item) = binding.item
+                && binding.example
+            {
+                write!(
+                    note,
+                    "以 {}（{}）为例。更换物品后请重新核对净流量。",
+                    item.id, item.quality
+                )
+                .unwrap();
+            }
+            if let Some((input, output)) = returning {
+                write!(note, "每秒输入 {}、返还 {}。", -input, output).unwrap();
+            }
+            note.push_str(reason);
+            if let Some(tech) = mode.required_technology() {
+                write!(note, "自动发现需要科技 {tech}。").unwrap();
+            }
+            Some(note)
+        };
+        emit.process(key, &binding, role, &note);
+    });
 }
 
 pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn FnMut(Suggestion)) {

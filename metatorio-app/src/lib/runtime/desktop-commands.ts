@@ -1,3 +1,5 @@
+import { commands } from "./game-bindings.ts";
+
 // Preserve Tauri Specta's inferred arguments and return types. Both desktop
 // entries need the same error when opened outside a desktop webview.
 export function desktopCommands<T extends object>(generated: T): T {
@@ -14,3 +16,5 @@ export function desktopCommands<T extends object>(generated: T): T {
     },
   });
 }
+
+export const documents = desktopCommands(commands);

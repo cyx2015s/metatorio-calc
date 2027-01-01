@@ -2,7 +2,13 @@ use super::*;
 use metatorio_core::{
     Flow, ItemFuelMechanic, Location, Temperature, expand::expand_one, mechanic::MechanicComponents,
 };
-use metatorio_runtime::suggestion::{Recommendations, install_service};
+use metatorio_factorio_catalog::processes::{
+    Declaration, FixedPair, ItemRoute, Process, RouteEnd, compiled_provider,
+};
+use metatorio_runtime::{
+    Runtime,
+    suggestion::{self, Recommendations},
+};
 
 use metatorio_factorio_catalog::preset::TemperatureEdit;
 use metatorio_factorio_model::{FactoryId, ProjectId};
@@ -10,6 +16,13 @@ use metatorio_factorio_project::AppMessage;
 use metatorio_games::{Games, Preference, Provider};
 use serde_json::json;
 use std::sync::Arc;
+
+fn process_app() -> ecs_app::App {
+    ecs_app::App::new()
+        .add(metatorio_runtime::factorio::install)
+        .add(suggestion::install_service)
+        .add(install_provider::<Recommendations>)
+}
 
 fn steam(t: i32) -> DualVar {
     DualVar::fluid("steam".into(), [t.into(); 2])
@@ -372,7 +385,7 @@ fn an_open_generator_must_select_a_working_inlet_even_for_an_exhaust_query() {
 fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
     let mut app = ecs_app::App::new()
         .add(metatorio_runtime::factorio::install_game)
-        .add(install_service)
+        .add(suggestion::install_service)
         .add(install_provider::<Recommendations>);
     app.provide::<Provider>(Provider::new::<Recommendations>(
         "stock",
@@ -387,8 +400,7 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
                         emit.push(row);
                     }
                 },
-            );
-            Ok(())
+            )
         }),
     ));
     let mut games = app.try_finish(Games::assemble).unwrap();
@@ -456,8 +468,9 @@ fn an_impossible_catalog_inlet_hides_both_item_and_fluid_suggestions() {
 #[test]
 fn selecting_a_transfer_preserves_the_exact_inventory_and_item_quality() {
     use metatorio_core::process::{orbital_drop, orbital_export};
-    use metatorio_factorio_catalog::processes::*;
-    use metatorio_runtime::{Runtime, factorio};
+    use metatorio_factorio_catalog::processes::{
+        DimensionValue, Dimensions, ResourceId, RoutePort,
+    };
 
     let site = Location::planet("nauvis").named("dock");
     let stock = |lane: &str| Resource {
@@ -479,10 +492,7 @@ fn selecting_a_transfer_preserves_the_exact_inventory_and_item_quality() {
         flow: DualVar::item("stamp".into()),
         ..incoming.clone()
     };
-    let mut app = ecs_app::App::new()
-        .add(factorio::install)
-        .add(install_service)
-        .add(install_provider::<Recommendations>);
+    let mut app = process_app();
     let host = site.clone();
     let input = incoming.dimensions.clone();
     let output = outgoing.dimensions.clone();
@@ -625,8 +635,6 @@ fn replay_at(
 
 #[test]
 fn overlapping_ports_can_return_or_supply_by_changing_site_or_grade() {
-    use metatorio_factorio_catalog::processes::*;
-    use metatorio_runtime::{Runtime, factorio};
     let home = Location::planet("nauvis");
     let away = Location::planet("vulcanus");
     let stamp = DualVar::item("stamp".into());
@@ -637,10 +645,7 @@ fn overlapping_ports_can_return_or_supply_by_changing_site_or_grade() {
         host: home.clone(),
         peer: away.clone(),
     };
-    let mut app = ecs_app::App::new()
-        .add(factorio::install)
-        .add(install_service)
-        .add(install_provider::<Recommendations>);
+    let mut app = process_app();
     app.provide::<Provider>(compiled_provider("press", 1, "Press", "Stamp", move |_| {
         Ok(vec![
             Declaration {
@@ -708,10 +713,8 @@ fn overlapping_ports_can_return_or_supply_by_changing_site_or_grade() {
 
 #[test]
 fn returned_catalysts_never_claim_a_net_source_or_sink() {
-    use metatorio_core::Process;
     use metatorio_data::store::PrototypeCatalog;
     use metatorio_factorio_catalog::processes::{self, Mechanism};
-    use metatorio_runtime::{Runtime, factorio};
 
     struct Screen;
     impl Mechanism for Screen {
@@ -754,10 +757,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
         }
     }
 
-    let mut app = ecs_app::App::new()
-        .add(factorio::install)
-        .add(install_service)
-        .add(install_provider::<Recommendations>);
+    let mut app = process_app();
     app.provide::<Provider>(processes::provider(
         "screen",
         1,
@@ -785,7 +785,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
     ]
     .into_iter();
     let catalog = rt.games().select::<Recommendations>(None).unwrap();
-    (catalog.provider)(&store, DualVar::item("die".into()).into(), &mut |choice: Suggestion| {
+    (catalog.provider)((&store).into(), DualVar::item("die".into()).into(), &mut |choice: Suggestion| {
         let (id, role) = expected.next().expect("unexpected extra mode");
         assert_eq!(choice.name, format!("screen/{id}@1"));
         assert_eq!(choice.role, role);

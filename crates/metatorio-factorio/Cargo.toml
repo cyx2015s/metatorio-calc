@@ -26,3 +26,6 @@ metatorio-factorio-recommend = { workspace = true, optional = true }
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-factorio-network = { path = "../metatorio-factorio-network", default-features = false, optional = true }
 metatorio-factorio-insights = { path = "../metatorio-factorio-insights", default-features = false, optional = true }
+
+[dev-dependencies]
+metatorio-games.workspace = true

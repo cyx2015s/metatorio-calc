@@ -9,8 +9,31 @@ use serde::{Deserialize, Serialize};
 
 mod suggestion;
 pub use suggestion::{Suggestion, Suggestions};
+/// Optional access to the active factory's concrete points. Catalog-only
+/// clients and providers do not need a project, solver or runtime dependency.
+pub type ProjectBindings<'a> = dyn Fn(
+        &metatorio_core::Resource,
+        &mut dyn FnMut(&metatorio_core::ProcessKey, metatorio_core::process::PortBinding<'_>),
+    ) -> Result<(), String>
+    + 'a;
+
+#[derive(Clone, Copy)]
+pub struct RecommendationSource<'a> {
+    pub store: &'a metatorio_data::store::PrototypeStore,
+    pub bindings: Option<&'a ProjectBindings<'a>>,
+}
+
+impl<'a> From<&'a metatorio_data::store::PrototypeStore> for RecommendationSource<'a> {
+    fn from(store: &'a metatorio_data::store::PrototypeStore) -> Self {
+        Self {
+            store,
+            bindings: None,
+        }
+    }
+}
+
 pub type Recommender = dyn Fn(
-        &metatorio_data::store::PrototypeStore,
+        RecommendationSource<'_>,
         metatorio_core::Resource,
         &mut dyn Suggestions,
     ) -> Result<(), String>

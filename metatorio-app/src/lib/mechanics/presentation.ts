@@ -182,6 +182,7 @@ export function suggestionView({preset: original, host, matched_end}: Suggestion
       }
     } else if (field["set-peer"]) {
       remember("peer", field["set-peer"]);
+      if (!route) details.push("连接至 " + locationLabel(field["set-peer"], localize));
     } else if (field["set-launch"] !== undefined) {
       const launch = field["set-launch"];
       remember("launch", launch);

@@ -28,7 +28,7 @@ impl Recommendations {
         resource: impl Into<Resource>,
     ) -> Result<Vec<Suggestion>, String> {
         let mut rows = Vec::new();
-        provider(store, resource.into(), &mut |row| rows.push(row))?;
+        provider(store.into(), resource.into(), &mut |row| rows.push(row))?;
         Ok(rows)
     }
 }
@@ -38,17 +38,13 @@ impl metatorio_games::Operation<crate::factorio::Project> for Recommendations {
     fn invoke<'a>(
         document: &'a crate::factorio::Project,
         recommend: metatorio_games::Selected<'a, Self>,
-        mut query: RecommendationQuery,
+        query: RecommendationQuery,
     ) -> Result<impl metatorio_games::Response + 'a, String> {
-        if query.resource.location.is_none() {
-            let scope = document
-                .runtime()
-                .state()
-                .read_scope(document.id(), document.scope())
-                .ok_or("已选择的工厂不存在")?;
-            query.resource.location = scope.factory_environment().default_location();
-        }
-        Ok(document.answer(query.page(recommend.provider, document.store(), None, PAGE)?))
+        let task = document
+            .runtime()
+            .factory_task(document.id(), document.scope())
+            .map_err(|e| e.to_string())?;
+        Ok(document.answer(query.in_factory(recommend.provider, task, None, PAGE)?))
     }
 }
 

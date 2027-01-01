@@ -1,10 +1,10 @@
-import { commands, events, type WorkspaceTabs_Serialize, type WorkspaceChangedEvent_Serialize } from "$lib/runtime/game-bindings";
-import { desktopCommands } from "$lib/runtime/desktop-commands";
+import { events, type WorkspaceTabs_Serialize, type WorkspaceChangedEvent_Serialize } from "$lib/runtime/game-bindings";
+import { documents } from "$lib/runtime/desktop-commands";
 
 import { Resource } from "@tauri-apps/api/core";
 import type { ChosenDocument, GameDocumentTicket_Serialize as Ticket, TabStamp_Deserialize } from "$lib/runtime/game-bindings";
 
-export const documents = desktopCommands(commands);
+export { documents };
 export type OpenRequest = Awaited<ReturnType<typeof documents.takeOpenRequests>>[number];
 
 export function discard(file?: ChosenDocument | null) {

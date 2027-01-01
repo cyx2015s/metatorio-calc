@@ -128,8 +128,8 @@ async fn coast(
         "materialized",
         "Full presets",
         "Reference",
-        Arc::new(|store, flow, out| {
-            for row in metatorio_factorio_recommend::suggest_for_flow(store, flow) {
+        Arc::new(|source, flow, out| {
+            for row in metatorio_factorio_recommend::suggest_for_flow(source.store, flow) {
                 out.push(row);
             }
             Ok(())
@@ -285,6 +285,7 @@ async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<
     let survey = suggest_page(
         &state,
         pin.clone(),
+        None,
         DualVar::resource(reading),
         None,
         "测量".into(),
@@ -301,7 +302,15 @@ async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<
     );
     let flow = DualVar::item("catch".into());
     let offers = |provider, text: &str| {
-        suggest_page(&state, pin.clone(), flow.clone(), provider, text.into(), 0)
+        suggest_page(
+            &state,
+            pin.clone(),
+            None,
+            flow.clone(),
+            provider,
+            text.into(),
+            0,
+        )
     };
     let fish = offers(None, "湖面 鲜鱼 稀有").await?;
     assert_eq!(fish.processes[0].process.id, "A");
@@ -338,6 +347,7 @@ async fn recommendations_only_find_a_landing_permitted_by_the_process() -> Resul
     let missing = suggest_page(
         &state,
         pin,
+        None,
         Resource::new(west.clone(), flow.clone()),
         None,
         String::new(),
@@ -352,6 +362,7 @@ async fn recommendations_only_find_a_landing_permitted_by_the_process() -> Resul
         let page = suggest_page(
             &state,
             pin.clone(),
+            None,
             Resource::new(host.clone(), flow.clone()),
             provider,
             "鲜鱼 西港 landing".into(),
