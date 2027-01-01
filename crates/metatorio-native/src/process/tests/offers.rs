@@ -109,7 +109,7 @@ fn valid_offer_with_command_separator_remains_solvable_in_native_project() {
 #[test]
 fn only_optional_form_read_errors_can_be_downgraded() {
     use ecs_app::{App, order::Node};
-    use metatorio_shell::activities::{Failure, editor::Editor, loaders};
+    use metatorio_factorio_host::activities::{Failure, editor::Editor, loaders};
     for code in ["cancelled", "editor-limit"] {
         let mut app = App::new().add(loaders::install);
         app.provide::<Editor>(Node::new(

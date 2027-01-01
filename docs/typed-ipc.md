@@ -12,9 +12,9 @@
 
 ## 修改接口
 
-1. 先确定业务归属。文档事务改 [Runtime 消息](../crates/metatorio-runtime/src/message.rs) 和相应处理器。共享查询和长任务改 [Shell](../crates/metatorio-shell/src/app.rs)。窗口、文件对话框和 Tauri 参数转换留在[桌面端](../metatorio-app/src-tauri/src/lib.rs)。
-2. 在 Rust DTO 上派生 `specta::Type`。业务 crate 使用可选的 `specta` feature，并检查依赖的 feature 转发。为桌面命令添加 `#[tauri::command]` 和 `#[specta::specta]`，在 [bindings.rs](../metatorio-app/src-tauri/src/bindings.rs) 的 `collect_commands!` 注册。运行时 `invoke_handler` 与导出测试共用这份注册表。
-3. 新事件在同一文件的 `event_contracts!` 登记名称和载荷。生产端尽量直接构造[共享事件类型](../crates/metatorio-shell/src/events.rs)。生成器不会检查每个 `Host::emit` 的字符串和 JSON 是否与注册表一致，需测试真实事件名、错误和取消订阅。
+1. 先确定业务归属。文档事务改 [Runtime 消息](../crates/metatorio-runtime/src/message.rs) 和相应处理器。共享查询和长任务改 [Factorio 宿主](../crates/metatorio-factorio-host/src/app.rs)。Tauri 命令和事件桥接放在 [Factorio Tauri 适配](../crates/metatorio-factorio-tauri/src/lib.rs) 与 [通用 Tauri 适配](../crates/metatorio-game-tauri/src/lib.rs)，窗口、文件对话框和启动装配留在[桌面端](../metatorio-app/src-tauri/src/lib.rs)。
+2. 在 Rust DTO 上派生 `specta::Type`。业务 crate 使用可选的 `specta` feature，并检查依赖的 feature 转发。为桌面命令添加 `#[tauri::command]` 和 `#[specta::specta]`，Factorio 命令在 [metatorio-factorio-tauri/src/bindings.rs](../crates/metatorio-factorio-tauri/src/bindings.rs) 的 `factorio_commands!` 注册，通用文档命令在 [metatorio-game-tauri/src/lib.rs](../crates/metatorio-game-tauri/src/lib.rs) 的 `game_commands!` 注册。[桌面端 bindings.rs](../metatorio-app/src-tauri/src/bindings.rs) 统一导出并校验 `bindings.ts`、`game-bindings.ts` 与 `activity-bindings.ts`。运行时 `invoke_handler` 与导出测试共用同一份注册表。
+3. 新事件在同一文件的 `event_contracts!` 登记名称和载荷。生产端尽量直接构造[共享事件类型](../crates/metatorio-factorio-host/src/events.rs)。生成器不会检查每个 `FactorioHost::emit` 的字符串和 JSON 是否与注册表一致，需测试真实事件名、错误和取消订阅。
 4. 在 `metatorio-app` 目录生成并审阅工作区 [bindings.ts](../metatorio-app/src/lib/runtime/bindings.ts) 与通用文档 [game-bindings.ts](../metatorio-app/src/lib/runtime/game-bindings.ts) 的差异，随 Rust 改动一起提交。禁止手改生成文件。[client.ts](../metatorio-app/src/lib/runtime/client.ts) 处理浏览器环境检查、参数顺序、事件解包和 PNG 编码。[types.ts](../metatorio-app/src/lib/runtime/types.ts) 选择协议类型并提供展示投影。新增字段从绑定派生，避免另写一份线协议。
 
 ```sh
@@ -32,7 +32,7 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 
 1. **显示已发布的值。** [store.svelte.ts](../metatorio-app/src/lib/runtime/store.svelte.ts) 调用 `syncDocument(base)`。初次传 `null`，后续用最近应用到界面的文档修订号。`document-changed` 的载荷可以是修订号或 `null`。事件和命令回执中的修订号可能领先于已显示的文档，拿它做差量基准会跳过尚未接收的编辑。
 2. **打开时固定对象。** 记录项目、普通工厂或宇宙工厂、稳定行 ID 和 `runtime.captureEdit(project)`。数字框可复用 [edit-guard.ts](../metatorio-app/src/lib/ui/edit-guard.ts)。`EditGuard` 包含会话、项目、已发布修订号和游戏数据代次。离线代次也来自同一快照。不要等用户确认后才重新取凭据。
-3. **带原凭据提交。** `runtime.send(message, expected)` 经生成的 `dispatch(message, expected)` 进入 [dispatch_desktop](../crates/metatorio-shell/src/app.rs)。已有项目的桌面编辑、保存、另存和关闭都要求凭据，缺少时返回 `stale-edit`。只读重算可在队首取最新输入。立即点击使用发送入口捕获的当前版本。输入框、文件选择器、地点和行操作菜单沿用打开时的版本，`disable-incompatible` 保留检查结果中的版本。Rust 按动作检查相关行或范围，允许无关行发生变化。遇到冲突，刷新并让用户核对。见[目标](../metatorio-app/tests/target-edit-browser.cjs)与[宇宙工厂菜单](../metatorio-app/tests/universe-workspace-browser.cjs)回归。
+3. **带原凭据提交。** `runtime.send(message, expected)` 经生成的 `dispatch(message, expected)` 进入 [dispatch_desktop](../crates/metatorio-factorio-host/src/app/dispatch.rs)。已有项目的桌面编辑、保存、另存和关闭都要求凭据，缺少时返回 `stale-edit`。只读重算可在队首取最新输入。立即点击使用发送入口捕获的当前版本。输入框、文件选择器、地点和行操作菜单沿用打开时的版本，`disable-incompatible` 保留检查结果中的版本。Rust 按动作检查相关行或范围，允许无关行发生变化。遇到冲突，刷新并让用户核对。见[目标](../metatorio-app/tests/target-edit-browser.cjs)与[宇宙工厂菜单](../metatorio-app/tests/universe-workspace-browser.cjs)回归。
 4. **区分提交、求解和写盘。** `changed=false` 也可能是有效回应。例如重复添加外供会返回 `existing_external_input` 并保留旧价。文档提交后，求解和自动保存仍可能失败。保留 `command-error` 和求解错误的处理，勿把 Promise 成功直接显示为保存成功。
 
 ### 项目结构、设置与继承
@@ -73,7 +73,7 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 
 ### 求解与发布
 
-`solveScope(project, target)` 和后台任务返回的 `SolutionEvent` 都含 `session`、`scope` 和 `result`。输入 `target` 的对象形状与输出 `scope` 的字符串标签不同。先确认会话，按 `scope` 选择普通或宇宙结果，核对项目、工厂和求解代次，再发布。路由键必须区分同号的两种工厂。界面改变焦点、旧自动规划完成、工作区重开时不能凭一个项目编号接收旧结果。见[客户端](../metatorio-app/src/lib/runtime/store.svelte.ts)和[作业队列](../crates/metatorio-shell/src/solve_jobs.rs)。
+`solveScope(project, target)` 和后台任务返回的 `SolutionEvent` 都含 `session`、`scope` 和 `result`。输入 `target` 的对象形状与输出 `scope` 的字符串标签不同。先确认会话，按 `scope` 选择普通或宇宙结果，核对项目、工厂和求解代次，再发布。路由键必须区分同号的两种工厂。界面改变焦点、旧自动规划完成、工作区重开时不能凭一个项目编号接收旧结果。见[客户端](../metatorio-app/src/lib/runtime/store.svelte.ts)和[作业队列](../crates/metatorio-factorio-host/src/solve_jobs.rs)。
 
 ### 目标、外供与表达式
 

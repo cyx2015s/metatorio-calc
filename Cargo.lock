@@ -3459,13 +3459,12 @@ version = "1.7.5"
 dependencies = [
  "clap",
  "metatorio-bundle",
- "metatorio-core",
+ "metatorio-factorio-host",
+ "metatorio-factorio-tauri",
+ "metatorio-game-mcp",
  "metatorio-game-tauri",
  "metatorio-runtime",
- "metatorio-shell",
- "serde",
  "serde_json",
- "specta",
  "specta-typescript",
  "tauri",
  "tauri-build",
@@ -3475,7 +3474,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-specta",
- "tokio",
+ "tempfile",
 ]
 
 [[package]]
@@ -3560,6 +3559,7 @@ dependencies = [
  "metatorio-solver",
  "metatorio-tasks",
  "metatorio-workspace",
+ "png 0.18.1",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3628,7 +3628,7 @@ dependencies = [
  "metatorio-factorio-insights",
  "metatorio-factorio-lua",
  "metatorio-factorio-network",
- "metatorio-recommend",
+ "metatorio-factorio-recommend",
  "metatorio-runtime",
 ]
 
@@ -3644,6 +3644,43 @@ dependencies = [
  "metatorio-runtime",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "metatorio-factorio-host"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "dunce",
+ "ecs-app",
+ "metatorio-activity-io",
+ "metatorio-bundle",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-extensions",
+ "metatorio-factorio-browser",
+ "metatorio-factorio-insights",
+ "metatorio-factorio-network",
+ "metatorio-factorio-recommend",
+ "metatorio-foundry",
+ "metatorio-game-mcp",
+ "metatorio-games",
+ "metatorio-icons",
+ "metatorio-json",
+ "metatorio-runtime",
+ "metatorio-solver",
+ "metatorio-tasks",
+ "metatorio-workspace",
+ "png 0.18.1",
+ "rmcp",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "specta",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -3708,11 +3745,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-factorio-recommend"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-games",
+ "metatorio-recommend",
+ "metatorio-runtime",
+ "serde_json",
+]
+
+[[package]]
+name = "metatorio-factorio-tauri"
+version = "0.1.0"
+dependencies = [
+ "metatorio-core",
+ "metatorio-factorio-host",
+ "metatorio-forms",
+ "metatorio-game-tauri",
+ "metatorio-runtime",
+ "serde",
+ "serde_json",
+ "specta",
+ "tauri",
+ "tauri-plugin-dialog",
+ "tauri-specta",
+]
+
+[[package]]
 name = "metatorio-forms"
 version = "0.1.0"
 dependencies = [
  "metatorio-json",
  "metatorio-tasks",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "specta",
@@ -3753,8 +3821,10 @@ dependencies = [
 name = "metatorio-game-mcp"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "base64 0.22.1",
  "ecs-app",
+ "metatorio-activity-io",
  "metatorio-games",
  "metatorio-tasks",
  "metatorio-workspace",
@@ -3769,6 +3839,8 @@ dependencies = [
 name = "metatorio-game-tauri"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "metatorio-activity-io",
  "metatorio-games",
  "metatorio-workspace",
  "serde",
@@ -3782,7 +3854,6 @@ dependencies = [
 name = "metatorio-games"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "clap",
  "ecs-app",
  "metatorio-json",
@@ -3796,14 +3867,18 @@ dependencies = [
 name = "metatorio-headless"
 version = "1.7.5"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "metatorio-activity-io",
  "metatorio-bundle",
+ "metatorio-factorio-host",
  "metatorio-game-mcp",
  "metatorio-games",
- "metatorio-shell",
  "metatorio-workspace",
+ "minisign-verify 0.2.5",
+ "reqwest",
  "rmcp",
+ "semver",
  "serde",
  "serde_json",
  "tokio",
@@ -3867,10 +3942,10 @@ dependencies = [
  "metatorio-bundle",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-factorio-host",
  "metatorio-foundry",
  "metatorio-games",
  "metatorio-runtime",
- "metatorio-shell",
  "metatorio-solver",
  "metatorio-tasks",
  "metatorio-workspace",
@@ -3912,14 +3987,6 @@ dependencies = [
 [[package]]
 name = "metatorio-recommend"
 version = "0.1.0"
-dependencies = [
- "ecs-app",
- "metatorio-core",
- "metatorio-data",
- "metatorio-games",
- "metatorio-runtime",
- "serde_json",
-]
 
 [[package]]
 name = "metatorio-runtime"
@@ -3944,47 +4011,6 @@ dependencies = [
  "serde_path_to_error",
  "specta",
  "tempfile",
-]
-
-[[package]]
-name = "metatorio-shell"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "dunce",
- "ecs-app",
- "metatorio-activity-io",
- "metatorio-bundle",
- "metatorio-core",
- "metatorio-data",
- "metatorio-extensions",
- "metatorio-factorio-browser",
- "metatorio-factorio-insights",
- "metatorio-factorio-network",
- "metatorio-foundry",
- "metatorio-game-mcp",
- "metatorio-games",
- "metatorio-icons",
- "metatorio-json",
- "metatorio-recommend",
- "metatorio-runtime",
- "metatorio-solver",
- "metatorio-tasks",
- "metatorio-workspace",
- "minisign-verify 0.2.5",
- "png 0.18.1",
- "reqwest",
- "rmcp",
- "schemars 1.2.3",
- "semver",
- "serde",
- "serde_json",
- "specta",
- "tempfile",
- "tokio",
- "windows-sys 0.61.2",
- "xxhash-rust",
 ]
 
 [[package]]

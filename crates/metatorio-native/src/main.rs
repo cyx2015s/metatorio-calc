@@ -1,21 +1,22 @@
 use clap::Parser;
+use metatorio_factorio_host::app::FactorioEditor;
 use metatorio_native::{
     configure,
     desktop::{self, CloseGuard},
+    games::Window,
     process::ProcessPanel,
     profiles::ProfilePanel,
     scenario,
-    session::{Dialog, Session},
+    session::Session,
 };
 use metatorio_runtime::Runtime;
-use metatorio_shell::app::AppState;
 use std::{
     error::Error,
     path::{Path, PathBuf},
 };
 
 #[derive(Parser)]
-#[command(about = "Metatorio 原生实验编辑器。仅导入副本，另存后才绑定自动保存路径。")]
+#[command(about = "Metatorio 原生编辑器。命令行工程以副本导入，窗口内可选择打开并自动保存。")]
 struct Options {
     /// Open a detached copy instead of the example
     #[arg(long)]
@@ -32,7 +33,7 @@ struct Options {
     /// Run the independent workbench without loading any Factorio data
     #[arg(long, conflicts_with_all = ["project", "dump", "rows"])]
     processes: bool,
-    /// Open native game documents using the installed games and providers only
+    /// Start at the document chooser without loading Factorio data or a demo
     #[arg(long, conflicts_with_all = ["project", "dump", "rows", "processes", "capture", "context_id"])]
     games: bool,
     /// Use the repeated-furnace benchmark instead of the short demo
@@ -40,53 +41,26 @@ struct Options {
     rows: Option<usize>,
 }
 
-enum Workspace {
-    Projects(Box<Session>),
+enum Tool {
     Processes(Box<ProcessPanel>),
     Profiles(Box<ProfilePanel>),
 }
 
-struct Desktop {
-    workspace: Workspace,
+struct ToolWindow {
+    tool: Tool,
     close: CloseGuard,
 }
 
-impl eframe::App for Desktop {
+impl eframe::App for ToolWindow {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        let (unsaved, pending) = match &mut self.workspace {
-            Workspace::Profiles(panel) => {
+        let (unsaved, pending) = match &mut self.tool {
+            Tool::Profiles(panel) => {
                 egui::CentralPanel::default().show(ctx, |ui| panel.show(ui, choose_profile_path));
                 (panel.unsaved(), panel.pending())
             }
-            Workspace::Processes(panel) => {
+            Tool::Processes(panel) => {
                 egui::CentralPanel::default().show(ctx, |ui| panel.show(ui));
                 (panel.unsaved(), panel.writing())
-            }
-            Workspace::Projects(session) => {
-                if let Some(intent) = session.frame(ctx) {
-                    let path = match &intent {
-                        Dialog::ExchangePorts => rfd::FileDialog::new()
-                            .set_title("载入单向交换端口")
-                            .add_filter("JSON", &["json"])
-                            .pick_file(),
-                        Dialog::OpenCopy => rfd::FileDialog::new()
-                            .set_title("导入工程副本")
-                            .add_filter("Metatorio", &["metatorio", "fpp", "json"])
-                            .pick_file(),
-                        Dialog::SaveAs { base } => rfd::FileDialog::new()
-                            .set_title(format!(
-                                "另存项目 #{} · 后续编辑将自动保存到此文件",
-                                base.project.0
-                            ))
-                            .add_filter("Metatorio", &["metatorio"])
-                            .set_file_name("factory.metatorio")
-                            .save_file(),
-                    };
-                    if let Some(path) = path {
-                        session.complete_dialog(intent, path);
-                    }
-                }
-                (session.unsaved(), session.pending() > 0)
             }
         };
         self.close.check(ctx, unsaved, pending);
@@ -133,7 +107,7 @@ fn load_project(
     options: Options,
     sample: impl FnOnce() -> Option<PathBuf>,
     pick: impl FnOnce() -> Option<PathBuf>,
-) -> Result<Option<AppState>, Box<dyn Error>> {
+) -> Result<Option<FactorioEditor>, Box<dyn Error>> {
     if options.rows.is_some_and(|n| n < 3) {
         return Err("--rows 至少为 3".into());
     }
@@ -157,7 +131,7 @@ fn load_project(
         Runtime::new()
     };
     Ok(Some(
-        AppState::configured(metatorio_bundle::BUNDLED)
+        FactorioEditor::configured(metatorio_bundle::BUNDLED)?
             .with_workspace(runtime)?
             .with_local_dump(
                 &dump,
@@ -170,11 +144,10 @@ fn load_project(
 fn main() -> Result<(), Box<dyn Error>> {
     const TITLE: &str = "Metatorio · 原生实验编辑器";
     let options = Options::parse();
-    if options.games {
-        return desktop::run_games(TITLE, metatorio_bundle::configured_games()?);
-    }
     let profile = options.dump.clone().zip(options.capture.clone());
-    let projects = if options.processes || profile.is_some() {
+    let projects = if options.games {
+        Some(FactorioEditor::configured(metatorio_bundle::BUNDLED)?)
+    } else if options.processes || profile.is_some() {
         None
     } else {
         let Some(state) = load_project(
@@ -204,19 +177,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         desktop::options(),
         Box::new(move |cc| {
             configure(&cc.egui_ctx);
-            let workspace = if let Some((dump, capture)) = profile {
-                Workspace::Profiles(Box::new(ProfilePanel::open(dump, capture)))
-            } else if let Some((state, handle)) = project_host {
-                let mut session = Session::from_state(state, &cc.egui_ctx, handle)?;
-                if let Some(first) = session.first_scope() {
-                    session.send(first.solve());
+            if let Some((state, handle)) = project_host {
+                let session = Session::from_state(state, &cc.egui_ctx, handle)?;
+                let mut window = Window::with_projects(&cc.egui_ctx, session, desktop::game_path)?;
+                window.solve_initial_project();
+                return Ok(Box::new(window));
+            }
+            let tool = match profile {
+                Some((dump, capture)) => {
+                    Tool::Profiles(Box::new(ProfilePanel::open(dump, capture)))
                 }
-                Workspace::Projects(Box::new(session))
-            } else {
-                Workspace::Processes(Box::default())
+                None => Tool::Processes(Box::default()),
             };
-            Ok(Box::new(Desktop {
-                workspace,
+            Ok(Box::new(ToolWindow {
+                tool,
                 close: CloseGuard::default(),
             }))
         }),
@@ -277,7 +251,7 @@ mod tests {
         let never = || -> Option<PathBuf> { panic!("unexpected fallback") };
         assert!(load_project(options(), || None, || None).unwrap().is_none());
         let empty = load_project(options(), || None, pick).unwrap().unwrap();
-        let id = metatorio_shell::profiles::context_id(raw);
+        let id = metatorio_factorio_host::profiles::context_id(raw);
         empty
             .try_read(|r| {
                 assert_eq!(r.active_context(), Some(id.as_str()));

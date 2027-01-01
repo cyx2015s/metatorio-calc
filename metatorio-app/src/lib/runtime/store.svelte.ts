@@ -1,3 +1,4 @@
+import { documentTab, documents, refreshTabs } from "$lib/documents/session.svelte";
 import { factorioService } from "./games.svelte";
 import { editorFacts } from "./client";
 import { reorderIds } from '../reorder.ts';
@@ -42,17 +43,14 @@ import {
   dispatch,
   applyFrontier,
   syncDocument,
-  prepareWorkspaceExit,
   listContexts,
   loadBundledDump,
   loadDump,
   installProfile,
   loadGameContext,
-  loadIcon,
   onContextError,
   onCommandError,
   onContextsChanged,
-  onDocumentChanged,
   onSolveError,
   onSolveResult,
   onAutoPlanProgress,
@@ -118,26 +116,6 @@ function sameStamp(a?: CatalogStamp, b?: CatalogStamp): boolean {
 
 type Computed = Awaited<ReturnType<typeof solveScope>>;
 
-// A file binding authorizes an in-place save. Validate the entire list
-// against the same World publication before changing the cursor or paths.
-function projectFiles(document: AppDocument, reply: Awaited<ReturnType<typeof syncDocument>>) {
-  if (!Array.isArray(reply.dirty_projects) || !Array.isArray(reply.project_paths)) return;
-  const live = new Set(document.projects.map(p => p.id));
-  const dirty = new Set<ProjectId>();
-  for (const id of reply.dirty_projects) {
-    if (!live.has(id) || dirty.has(id)) return;
-    dirty.add(id);
-  }
-  const paths = new Map<ProjectId, string>();
-  for (const pair of reply.project_paths) {
-    if (!Array.isArray(pair) || pair.length !== 2) return;
-    const [id, path] = pair;
-    if (!live.has(id) || paths.has(id) || typeof path !== "string" || !path) return;
-    paths.set(id, path);
-  }
-  return {dirty, paths};
-}
-
 // A successful read may be shared across quality changes. Missing data and
 // failed requests can be retried. A late failure cannot evict a new request.
 function prototypeReads<Args extends unknown[], T>(load: (...args: Args) => Promise<T | null>) {
@@ -200,9 +178,6 @@ class RuntimeStore {
     effectiveProject(this.projectDefaults, this.selectedScope?.overrides));
   readonly settingsProject = $derived(this.settingsOwner.target != null ? this.selectedProject : this.projectDefaults);
   selectedMechanic = $state<MechanicId | null>(null);
-  // Published by the host with the document, even on a same-revision save.
-  private projectPaths = $state.raw<Map<ProjectId, string>>(new Map());
-  private dirtyProjects = $state.raw<ReadonlySet<ProjectId>>(new Set());
   // The scope identity selects one cache entry for every consumer. A tab
   // change does not copy the result out of the cache or retire another tab's job.
   private readonly solveCache = new SvelteMap<string, {
@@ -354,8 +329,7 @@ class RuntimeStore {
   contextBusy = $state(false);
   contextError = $state<string | null>(null);
 
-  /** 图标缓存：`type/name` → blob URL（或 null 表示无图标）。 */
-  private icons = new IconCache(loadIcon);
+  private icons = new IconCache("factorio", documents.documentAsset);
   /** 图标缓存失效版本：缓存清空/目录加载后自增，驱动 <Icon> 组件重新拉取，
    *  修复"总流平衡等面板偶发首字母占位"（瞬时 null 被缓存后不再刷新）。 */
   iconRevision = $state(0);
@@ -443,17 +417,6 @@ class RuntimeStore {
       this.contextError = message;
       this.contextBusy = false;
     });
-    // 外部（MCP dispatch）改动文档后，拉取最新快照，实现「外部 agent + 用户」
-    // 在同一个界面上实时并存协同。
-    // A null notification requests a fresh read of file bindings and dirty
-    // status. A successful save need not change any document field.
-    const subscribed = onDocumentChanged((revision) => {
-      if (typeof revision === 'number') {
-        this.revision = Math.max(this.revision, revision);
-        if (this.document && revision <= this.publishedRevision) return;
-      }
-      this.refresh().catch(error => this.setOperationError(error));
-    });
     // 命令阶段失败（自动保存写盘失败等）：没有专属事件，统一进「操作」错误条，
     // 否则失败只写 stderr，界面上完全看不出来。
     onCommandError((errors) => {
@@ -461,9 +424,6 @@ class RuntimeStore {
       this.setOperationError(diagnostics.length === 1 ? diagnostics[0] : {code: "command-failed", message: diagnostics.map(error => error.message).join("；"),
         no_provider: diagnostics.flatMap(error => error.no_provider), no_consumer: diagnostics.flatMap(error => error.no_consumer), flows: diagnostics.flatMap(error => error.flows)});
     });
-    // A write during subscription may have no listener yet. Capture the
-    // initial document after registration, including any such writes.
-    await subscribed.catch(error => this.setOperationError(error));
     try {
       await this.refresh();
       // Context metadata can arrive later than the directory itself.
@@ -475,6 +435,12 @@ class RuntimeStore {
     this.refreshOrderedMilestones().catch(() => {});
     this.refreshProductivity().catch(() => {});
     await receive();
+  }
+
+  invalidate(revision: number) {
+    this.revision = Math.max(this.revision, revision);
+    if (!this.document || revision > this.publishedRevision)
+      this.refresh().catch(error => this.setOperationError(error));
   }
 
   refresh(): Promise<void> {
@@ -542,10 +508,8 @@ class RuntimeStore {
       const newSession = !!this.session && this.session !== reply.session;
       const shared = newSession ? mergeDocument(null, null, reply) : mergeDocument(this.document, base, reply);
       if (!shared) return;
-      const files = projectFiles(shared, reply);
-      if (!files) return;
       const versions = solveVersions(shared, reply, before);
-      if (versions) return {shared, newSession, files, versions};
+      if (versions) return {shared, newSession, versions};
     };
     let publication = merge();
     if (!publication) {
@@ -574,8 +538,6 @@ class RuntimeStore {
         || reply.catalog_stamps.some(([id, stamp]) => !sameStamp(stamp, this.catalogStamps.get(id)))) {
       this.catalogStamps = new Map(reply.catalog_stamps);
     }
-    this.projectPaths = publication.files.paths;
-    this.dirtyProjects = publication.files.dirty;
     // The catalog belongs to the accepted session. Only a full frame
     // replaces it, including a workspace with no installed controls.
     if (reply.update.kind === 'full') this.inspectionCatalog = reply.inspection_catalog ?? [];
@@ -687,7 +649,7 @@ class RuntimeStore {
         }
       }
       this.revision = Math.max(this.revision,result.revision);
-      await this.refresh();
+      await Promise.all([this.refresh(), refreshTabs()]);
       checkWorkspace();
     } catch (error) {
       if (workspace !== this.workspace) throw error;
@@ -1065,7 +1027,7 @@ class RuntimeStore {
 
   async saveCurrentProject(): Promise<boolean> {
     const project = this.requireProject();
-    if (this.projectSavePath(project) == null) return this.saveProjectAs();
+    if (this.projectSaveName(project) == null) return this.saveProjectAs();
     await this.send({ scope: "application", action: { "save-project": { project } } }, this.captureEdit(project));
     return true;
   }
@@ -1094,14 +1056,12 @@ class RuntimeStore {
 
   // ── 图标与目录 ──────────────────────────────────────────────────
 
-  /** 同步查询已缓存的物品图标（blob URL）；未命中返回 null。 */
   peekIcon(type: string, name: string): string | null {
-    return this.icons.peek(this.effectiveContextId, type, name);
+    return this.icons.peek(this.effectiveContextId, {kind:type, id:name});
   }
 
-  /** 取物品图标（blob URL）；无图标时返回 null。带缓存（按上下文 id 区分）。 */
   getIcon(type: string, name: string): Promise<string | null> {
-    return this.icons.get(this.effectiveContextId, type, name);
+    return this.icons.get(this.effectiveContextId, {kind:type, id:name});
   }
 
   private clearIconCache(): void {
@@ -1314,35 +1274,21 @@ class RuntimeStore {
     }, expected ?? this.captureEdit(project));
   }
 
-  /** 只有已绑定且允许自动写回的项目才有保存位置。 */
-  projectSavePath(project: ProjectId): string | null {
-    return this.projectPaths.get(project) ?? null;
+  projectSaveName(project: ProjectId): string | null {
+    const file = documentTab("factorio", project)?.file;
+    return file && !file.protected ? file.name : null;
   }
 
-  // Capture a publication, not the selected project or a live getter
-  // read after the user answers. Saves may change only the dirty set.
   exitReview(draftProject?: ProjectId) {
-    const expected = {session: this.session, revision: this.publishedRevision};
-    // The prompt includes unapplied inputs. The host must still validate
-    // exactly the dirty set it published, without any local drafts.
-    const dirty = [...this.dirtyProjects];
-    const unsaved = this.document?.projects
-      .filter(p => p.id === draftProject || this.projectUnsaved(p.id))
-      .map(p => `项目 · ${p.name} (#${p.id})`) ?? ["尚未读取工程保存状态"];
+    const draft = this.document?.projects.find(p => p.id === draftProject);
     return {
-      unsaved, writing: this.pendingSends > 0 || this.localPlans.size > 0,
-      hold: this.document ? async () => {
-        try { return await prepareWorkspaceExit(expected, dirty); }
-        catch (error) {
-          await this.refresh().catch(() => {});
-          throw error;
-        }
-      } : undefined,
+      unsaved: draft ? [`${draft.name} · 未应用的规划草稿`] : [],
+      writing: this.pendingSends > 0 || this.localPlans.size > 0,
     };
   }
 
   projectUnsaved(project: ProjectId): boolean {
-    return this.dirtyProjects.has(project);
+    return documentTab("factorio", project)?.modified ?? true;
   }
 
   async addFactory(name: string, expected?: EditGuard): Promise<void> {

@@ -1,11 +1,13 @@
-//! One panel owns one isolated host. Only one command is outstanding, so
-//! every change (even a late commit during cancellation) gets its receipt.
+//! One command per tab. The worker always returns a receipt, even for a
+//! committed mutation whose cancellation arrived too late.
 use super::{Arc, Arguments, DocumentHost, GameDocumentTicket, GamesPanel, PathBuf, SavedDocument};
 use metatorio_games::{GameQuery, SelectionChoice};
 use metatorio_workspace::{self as host, DocumentSource, GameDocumentEdit};
 use tokio::sync::oneshot;
 
 pub enum Prompt {
+    #[cfg(feature = "workspace")]
+    Project(crate::session::Dialog),
     Open,
     Companion(String),
     Directory(String),
@@ -13,7 +15,6 @@ pub enum Prompt {
 }
 
 pub(super) type Picker = Arc<dyn Fn(Prompt) -> Option<PathBuf> + Send + Sync>;
-const RUN: &str = "native-game-document";
 
 // None asks the reader for the available scopes. Such a read is a separate
 // cancellable task, even if the file contains just one selectable scope.
@@ -87,8 +88,8 @@ impl Command {
         host: Arc<DocumentHost>,
         pick: Picker,
         session: String,
+        id: String,
     ) -> Result<Reply, String> {
-        let id = RUN.to_owned();
         match self {
             Self::Open {
                 game,
@@ -135,7 +136,7 @@ impl Command {
                     }
                 };
                 let opened = host::open_local_game_document(
-                    host.panel(),
+                    &host,
                     id,
                     game,
                     source,
@@ -206,7 +207,7 @@ impl Command {
 
 pub(super) struct Task {
     reply: oneshot::Receiver<Result<Reply, String>>,
-    cancellable: bool,
+    run: Option<String>,
     stopping: bool,
 }
 
@@ -242,9 +243,11 @@ impl GamesPanel {
             self.copy = None;
         }
         let (send, reply) = oneshot::channel();
+        // Each document revision has its own session. Only the launcher can open.
+        let id = format!("native-game-document:{session}");
         self.task = Some(Task {
             reply,
-            cancellable,
+            run: cancellable.then(|| id.clone()),
             stopping: false,
         });
         self.error = None;
@@ -255,7 +258,7 @@ impl GamesPanel {
         }
         let (host, pick, ctx) = (self.host.clone(), self.pick.clone(), ctx.clone());
         self.workers.spawn(async move {
-            let result = command.execute(host, pick, session).await;
+            let result = command.execute(host, pick, session, id).await;
             let _ = send.send(result);
             ctx.request_repaint();
         });
@@ -265,25 +268,36 @@ impl GamesPanel {
         let Some(task) = self.task.as_mut() else {
             return;
         };
+        ui.horizontal(|ui| {
+            ui.spinner();
+            if task.run.is_some() && !task.stopping && ui.button("取消任务").clicked() {
+                task.stopping = true;
+                ui.ctx().request_repaint();
+            }
+            if task.stopping {
+                ui.label("已请求取消，等待回执…");
+            }
+        });
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        let Some(task) = self.task.as_mut() else {
+            return;
+        };
         use oneshot::error::TryRecvError;
         let result = match task.reply.try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Closed) => Err("游戏文档后台任务意外结束".into()),
             Err(TryRecvError::Empty) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    if task.cancellable && !task.stopping && ui.button("取消任务").clicked() {
-                        task.stopping = true;
+                // A request may precede registration. Keep polling even off-screen.
+                if task.stopping
+                    && let Some(id) = &task.run
+                {
+                    if let Err(error) = self.host.tasks().cancel(id) {
+                        self.error = Some(error);
                     }
-                    if task.stopping {
-                        // A request may arrive before the worker registers RUN.
-                        // Wait for the host's decision before accepting new work.
-                        if let Err(error) = self.host.tasks().cancel(RUN) {
-                            self.error = Some(error);
-                        }
-                        ui.label("已请求取消，等待回执…");
-                    }
-                });
+                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                }
                 return;
             }
         };
@@ -299,7 +313,7 @@ impl GamesPanel {
                 // Commit the new history ticket before reading controls. A
                 // failed live solve must still leave that ticket editable.
                 if let Some(next) = self.receive(reply) {
-                    self.start(ui.ctx(), next);
+                    self.start(ctx, next);
                 }
             }
             Err(error) => self.error = Some(error),

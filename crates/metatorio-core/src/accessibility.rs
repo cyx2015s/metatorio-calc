@@ -232,7 +232,8 @@ struct Index {
     rules: Program,
     power: [Entity; 2],
     relaxed_plants: Vec<Entity>,
-    internal: Vec<Entity>,
+    internal: AIndexSet<Entity>,
+    connections: metatorio_sparse::AIndexMap<usize, Entity>,
 }
 
 impl Index {
@@ -248,7 +249,12 @@ impl Index {
         // Each shared disjunction has a private root. Never expand the
         // product of payloads, sites and independently declared by-products.
         let gates = std::mem::take(&mut sources.devices.gates);
-        let internal: Vec<_> = gates.values().copied().collect();
+        let connections = std::mem::take(&mut sources.devices.connections);
+        let internal: AIndexSet<_> = gates
+            .values()
+            .chain(connections.values())
+            .copied()
+            .collect();
         let declared = all.entities().iter().chain(&internal).copied().collect();
         let rules = Program::compile(declared, &extra, |&id| {
             if let Some((&group, _)) = gates.iter().find(|&(_, &gate)| gate == id) {
@@ -275,6 +281,7 @@ impl Index {
             power,
             relaxed_plants: sources.relaxed_plants,
             internal,
+            connections,
         }
     }
 }
@@ -288,6 +295,60 @@ pub fn build_graph(store: &PrototypeStore) -> GraphData<'_> {
 }
 
 impl GraphData<'_> {
+    /// A machine must fit at the source of the same edge whose endpoints
+    /// are discovered. Another accessible planet cannot stand in for it.
+    fn connection_rules(
+        &self,
+        index: &Index,
+        options: &AccessibilityOptions,
+        emit: &mut dyn FnMut(Entity, &[Entity]),
+    ) {
+        use crate::planet::BuildSite;
+        if index.connections.is_empty() {
+            return;
+        }
+        let modes = crate::Processes::active(self.store);
+        let mut sites = HashMap::new();
+        let mut needs = Vec::new();
+        for edge in options.connections.iter() {
+            let (Ok(from), Ok(to)) = (
+                edge.from.access_node(self.store),
+                edge.to.access_node(self.store),
+            ) else {
+                continue;
+            };
+            needs.clear();
+            needs.extend(from);
+            needs.extend(to);
+            for row in modes.connected(&edge.relation) {
+                let Some(&gate) = index.connections.get(&row) else {
+                    continue;
+                };
+                let (_, mode) = modes.at(row).expect("indexed connection");
+                if mode.required_site().is_some_and(|site| site != &edge.from) {
+                    continue;
+                }
+                if !options.ignore_surface_conditions
+                    && let Some(device) = mode.machine()
+                {
+                    let Some(record) = self.store.entity(&device.id) else {
+                        continue;
+                    };
+                    if mode.required_tile().is_some() || BuildSite::constrained(record) {
+                        let (body, surface) = edge.from.environment();
+                        let site = sites
+                            .entry((body, surface))
+                            .or_insert_with(|| BuildSite::new(self.store, body, surface, false));
+                        if !site.allows_on(record, mode.required_tile()) {
+                            continue;
+                        }
+                    }
+                }
+                emit(gate, &needs);
+            }
+        }
+    }
+
     pub fn shares_index(self, other: Self) -> bool {
         std::ptr::eq(self.shared, other.shared)
     }
@@ -324,7 +385,7 @@ impl GraphData<'_> {
             blocked.insert(id);
         }
         let mut visible_recipes = Vec::new();
-        let mut reached = index.rules.resolve(
+        let mut reached = index.rules.resolve_with(
             &blocked,
             |fact| match fact {
                 AccessFact::RelaxPlacement => options.ignore_surface_conditions,
@@ -364,9 +425,14 @@ impl GraphData<'_> {
                     }
                 }
             },
+            |emit| self.connection_rules(index, options, emit),
         );
-        for id in &index.internal {
-            reached.shift_remove(id);
+        if index.connections.is_empty() {
+            for id in &index.internal {
+                reached.shift_remove(id);
+            }
+        } else {
+            reached.retain(|id| !index.internal.contains(id));
         }
         // A disabled recipe is visible to the picker, but only a real grant
         // propagates through its products or a crafting trigger.
@@ -559,6 +625,7 @@ struct DeviceOutputs {
     startup: Vec<(Option<usize>, Vec<Entity>)>,
     producers: HashMap<Entity, AIndexSet<usize>>,
     gates: metatorio_sparse::AIndexMap<PrototypeGroup, Entity>,
+    connections: metatorio_sparse::AIndexMap<usize, Entity>,
 }
 
 impl DeviceOutputs {
@@ -581,16 +648,32 @@ impl DeviceOutputs {
     fn compile(store: &PrototypeStore, world: &mut PrototypeWorld) -> Self {
         use crate::planet::BuildSite;
         use metatorio_sparse::{AIndexMap, CompensatedSum};
+        use std::borrow::Cow;
 
         let mut devices = DeviceOutputs::default();
         let mut devices_at_sites = AIndexSet::default();
         let mut routes = AIndexSet::default();
         let mut products = Vec::new();
-        let mut totals = AIndexMap::<&DualVar, CompensatedSum>::default();
-        for (_, mode) in crate::Processes::modes(store) {
+        let mut totals = AIndexMap::<Cow<'_, DualVar>, CompensatedSum>::default();
+        // Rates are affine across the accepted interval. A net gain must
+        // occur at an extremum. A zero-rate input there is not a prerequisite.
+        // This is a prototype-level possibility, not a supply of hot fluid.
+        let samples = crate::Processes::modes(store)
+            .enumerate()
+            .flat_map(|(row, (_, mode))| {
+                let range = mode
+                    .inlet()
+                    .and_then(|r| r.flow.get::<crate::dual_var::role::Fluid>());
+                let first = range.map(|f| f.temperature[0]);
+                let last = range.map(|f| f.temperature[1]);
+                std::iter::once(first)
+                    .chain((first != last).then_some(last))
+                    .map(move |input| (row, mode, input))
+            });
+        for (row, mode, temperature) in samples {
             // A parameter selecting an existing inventory cannot be its
             // own first source. Only an actual net gain introduces stock.
-            if mode.net().is_empty() && mode.addressed_ports().is_empty() {
+            if !mode.parameterized() && mode.net().is_empty() && mode.addressed_ports().is_empty() {
                 continue;
             }
             // Compare typed prototype identities, independent of port order,
@@ -598,7 +681,7 @@ impl DeviceOutputs {
             let mut needs = Vec::new();
             needs.extend(mode.research_node().map(|key| bind(world, key)));
             // Relaxing terrain cannot grant access to a named planet or orbit.
-            let addressed = mode.addressed_ports();
+            let simple = mode.addressed_ports().is_empty() && !mode.parameterized();
             for site in mode.declared_sites() {
                 needs.extend(site.access_node(store).expect("validated process location"));
             }
@@ -615,19 +698,25 @@ impl DeviceOutputs {
                 if input < 0. {
                     needs.extend(flow_subject(world, flow));
                 }
-                if addressed.is_empty() {
+                if simple {
                     if input + output > 0. {
                         products.extend(flow_subject(world, flow));
                     }
                 } else {
-                    let sum = totals.entry(flow).or_default();
+                    let sum = totals.entry(Cow::Borrowed(flow)).or_default();
                     sum.add(input);
                     sum.add(output);
                 }
             }
+            for (port, rate) in mode.bound_ports(None, None, temperature) {
+                if rate < 0. {
+                    needs.extend(flow_subject(world, &port.flow));
+                }
+                totals.entry(Cow::Owned(port.flow)).or_default().add(rate);
+            }
             for (flow, total) in totals.drain(..) {
                 if total.value() > 0. {
-                    products.extend(flow_subject(world, flow));
+                    products.extend(flow_subject(world, &flow));
                 }
             }
             if products.is_empty() {
@@ -641,17 +730,32 @@ impl DeviceOutputs {
                         .or_insert_with(|| world.world_mut().spawn()),
                 );
             }
+            let machine = if mode.connection().is_some() {
+                // The project supplies the placement alternatives for this
+                // template. Keep equipment access in the shared catalog rule.
+                needs.push(
+                    *devices
+                        .connections
+                        .entry(row)
+                        .or_insert_with(|| world.world_mut().spawn()),
+                );
+                if let Some(device) = mode.machine() {
+                    needs.push(world.subject_id(PrototypeGroup::Entity, &device.id));
+                }
+                None
+            } else {
+                mode.machine().map(|device| {
+                    devices_at_sites
+                        .insert_full((
+                            device.id.as_str(),
+                            mode.required_tile(),
+                            mode.required_site().map(crate::Location::environment),
+                        ))
+                        .0
+                })
+            };
             needs.sort_unstable();
             needs.dedup();
-            let machine = mode.machine().map(|device| {
-                devices_at_sites
-                    .insert_full((
-                        device.id.as_str(),
-                        mode.required_tile(),
-                        mode.required_site().map(crate::Location::environment),
-                    ))
-                    .0
-            });
             let (route, _) = routes.insert_full((machine, needs));
             for product in products.drain(..) {
                 devices.producers.entry(product).or_default().insert(route);

@@ -9,7 +9,10 @@ license = "MIT"
 linked = ["dep:xxhash-rust"]
 specta = ["dep:specta"]
 
+schema = ["dep:schemars"]
+
 [dependencies]
+schemars = { version="1",optional=true }
 xxhash-rust = { version = "0.8", features = ["xxh3"], optional = true }
 metatorio-tasks.workspace = true
 metatorio-json.workspace = true

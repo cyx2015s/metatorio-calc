@@ -38,7 +38,7 @@ pub(crate) fn interactive(
     root: &DataRoot,
 ) -> std::result::Result<(Catalog, crate::report::Images), String> {
     let (data, images) = match Icons::with_data(root) {
-        Ok((data, icons)) => (data, crate::report::Images::local(icons)),
+        Ok((data, icons)) => (data, crate::report::Images::Local(icons.assets())),
         Err(reason) => (
             data_only(root)?,
             crate::report::Images::Unavailable(format!("图标目录不可用，{reason}").into()),

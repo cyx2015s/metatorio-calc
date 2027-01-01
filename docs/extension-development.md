@@ -76,7 +76,7 @@ python -B crates/metatorio-activity-io/check_standalone.py
 
 内置加载器和 Lua 适配器使用 JSON。自建 Rust 加载器可以读写其他 UTF-8 文本。命令行 `--set` 和 `--unpack source` 输出原文，不另加一行。`.mactivity` 的外层仍为 JSON。图形界面支持「选择模型…」或「载入模型」。Web 的文件扩展名只用来帮助用户保存与打开文件。以 `.mactivity` 结尾的文件总是先进入工程包核对流程。下载原生文本时用 JSON 语法建议 `.json` 或 `.txt`，不据此改写文件、选择加载器或授权执行。详见[恢复说明](activity-projects.md)。
 
-运行 `cargo test --locked -p metatorio-shell --no-default-features --features microlp --test extensions installed_weaving` 可在同一进程内验证两种宿主。[回归测试](../crates/metatorio-shell/tests/extensions.rs) 将示例的 `install` 装到一个独立宿主，按已有工程包重编 `ribbon 8`，改成 `ribbon 2` 后，在只装通用加载器的宿主复算。
+运行 `cargo test --locked -p metatorio-factorio-host --no-default-features --features microlp --test extensions installed_weaving` 可在同一进程内验证两种宿主。[回归测试](../crates/metatorio-factorio-host/tests/extensions.rs) 将示例的 `install` 装到一个独立宿主，按已有工程包重编 `ribbon 8`，改成 `ribbon 2` 后，在只装通用加载器的宿主复算。
 
 **跨宿主复核。** 默认应用没有 `weaving`。可以直接打开仓库里的[已保存订单](../example/extensions/weaving.mactivity)，取回 `ribbon 8` 并在冻结模式下复算。若要验证可编辑的一侧，请在另一个工作区副本中准备带织带插件的宿主。
 
@@ -122,11 +122,11 @@ pub fn install(app: &mut App) {
 
 自建宿主把加载器注册到 `App`。接入随附程序时，让 [metatorio-bundle](../crates/metatorio-bundle/src/lib.rs) 依赖新库。有限目录加载器注册到 `bundled_catalog`，原生文档、编辑器和能力用 `bundled_games`。游戏自己发布的活动适配器会在 `Games::bind_adapters` 时一起绑定。`bundled_catalog` 已提供 `catalog`，再次注册 `loaders::install` 会因同名而失败。加载器 ID 以 ASCII 字母或数字开头，后面还可用点、短横线和下划线。每个加载器至多有一个同名编辑器。标题、说明及示例会随加载器列表一起返回。现有字段种类和通用导出足够时，无需调整求解器、Factorio 枚举、命令、生成绑定或任何前端游戏分支。
 
-自建工作区宿主通过 `Extensions::assemble` 取得安装实例。使用 `AppState::with_extensions(extensions)` 创建状态，已有工作区可用 `.with_workspace(runtime)?` 挂载并核对目录来源。加载器、编辑器、原型处理和只读检查器各自排序，动态 `Adapter` 按提供顺序接在静态加载器之后。默认 `catalog` 必须来自 `loaders::install` 或 `Loader::catalog()`。它还用于不依赖扩展组的冻结复算。`Loader::native` 的回调拿到 `NativeRequest`，只能为当前调用交付一份程序，不能在回调中改变授权、版本或后端。重复 ID、缺失必需依赖、顺序环、没有对应加载器的编辑器或无人接收的槽都应在启动时给出诊断。依赖关系仅决定安装顺序，不会让两个求解器约束自动合并。注册后的只读服务在每个宿主内独立存在。原生 Rust 扩展与进程具有相同权限，只安装可信代码。
+自建工作区宿主通过 `Extensions::assemble` 取得安装实例。使用 `FactorioEditor::with_extensions(extensions)` 创建状态，已有工作区可用 `.with_workspace(runtime)?` 挂载并核对目录来源。加载器、编辑器、原型处理和只读检查器各自排序，动态 `Adapter` 按提供顺序接在静态加载器之后。默认 `catalog` 必须来自 `loaders::install` 或 `Loader::catalog()`。它还用于不依赖扩展组的冻结复算。`Loader::native` 的回调拿到 `NativeRequest`，只能为当前调用交付一份程序，不能在回调中改变授权、版本或后端。重复 ID、缺失必需依赖、顺序环、没有对应加载器的编辑器或无人接收的槽都应在启动时给出诊断。依赖关系仅决定安装顺序，不会让两个求解器约束自动合并。注册后的只读服务在每个宿主内独立存在。原生 Rust 扩展与进程具有相同权限，只安装可信代码。
 
 ## 为现有原型或工程增加一列
 
-- **由目录确定的属性**在 `dyn CatalogPass` 的安装步骤中推导。用 `CatalogBuilder::attach` 给记录加组件，`attach_resource` 保存整个目录共享的结果。后续步骤可按类型稀疏查询。示例见[多步骤注册和预加载检查](../crates/metatorio-shell/tests/catalog_extensions.rs)。已经装载的目录不能默认视为经过了新插件的处理。若扩展能核对已有的标志，可用 `accepts_preloaded` 明确说明。
+- **由目录确定的属性**在 `dyn CatalogPass` 的安装步骤中推导。用 `CatalogBuilder::attach` 给记录加组件，`attach_resource` 保存整个目录共享的结果。后续步骤可按类型稀疏查询。示例见[多步骤注册和预加载检查](../crates/metatorio-factorio-host/tests/catalog_extensions.rs)。已经装载的目录不能默认视为经过了新插件的处理。若扩展能核对已有的标志，可用 `accepts_preloaded` 明确说明。
 - **本次工程会话中的标注或链接**用 [`SessionComponent`](../crates/metatorio-runtime/tests/world_extensions.rs)。文档实体和原型实体各在不同的 World 中，需分别定位。跨工程另存时这些标注会丢失。需要永久保存时，请另选有文件编码的接口。
 - **可保存的只读分析参数**在检查器中声明并向 `InspectionRegistry` 注册。可选择是否给出预设值。项目默认值、两种工厂分开继承、重新挂载以及缺失插件时保留 JSON 的行为见[设置作用域](settings-scopes.md)和[注册示例](../crates/metatorio-runtime/tests/inspection_settings.rs)。这些参数不参与优化约束。
 - **配方的授权来源**可直接从 `PrototypeRecord::recipe_unlocks()` 获取。返回当前目录中仍存在的科技和固定配方设备，调用者可继续读取它们的组件。`Accessible::recipe_grants(record)` 把这些来源按同一顺序映射为带类型的节点，可达性与自动规划都使用它。Lua 可用[受限查询](factorio-profile-extensions.md#只读查询原始配方)获得相应的基础事实。
@@ -178,4 +178,4 @@ cargo test --locked -p metatorio-extensions --features lua
 | 数值 | 近零系数、大数抵消、单位换算、非有限数及重复贡献。不同支撑集按可行性和目标值复核 |
 | 宿主 | 重复安装、缺依赖、缺 GUI、未同意近似、撤销后重做、切换输入后旧结果晚到 |
 
-可运行 [Foundry 独立对照](../crates/metatorio-foundry/README.md)、[求解器独立小模型检查](../crates/metatorio-solver/tests/activity_oracle.rs)、[装配测试](../crates/metatorio-shell/tests/extensions.rs)、[原生试算台测试](../crates/metatorio-native/src/process/tests.rs) 和 [Svelte 实际命令行回归](../metatorio-app/tests/activity-catalog-browser.cjs)。
+可运行 [Foundry 独立对照](../crates/metatorio-foundry/README.md)、[求解器独立小模型检查](../crates/metatorio-solver/tests/activity_oracle.rs)、[装配测试](../crates/metatorio-factorio-host/tests/extensions.rs)、[原生试算台测试](../crates/metatorio-native/src/process/tests.rs) 和 [Svelte 实际命令行回归](../metatorio-app/tests/activity-catalog-browser.cjs)。

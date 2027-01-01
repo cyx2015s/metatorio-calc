@@ -26,7 +26,7 @@ pub(super) struct Args {
 }
 
 pub(super) fn run(args: Args) -> Result<(), Value> {
-    use metatorio_shell::app::offline::{QuoteRange, analyze_window};
+    use metatorio_factorio_host::app::offline::{QuoteRange, analyze_window};
     let range = args.quote_limit.map(|limit| QuoteRange {
         offset: args.quote_offset.unwrap_or(0),
         limit,

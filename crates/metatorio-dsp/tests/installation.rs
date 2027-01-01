@@ -181,8 +181,32 @@ fn check_facilities(c: &Catalog) {
     }
 }
 
+#[cfg(any(feature = "editors", feature = "browser", feature = "highs"))]
+fn check_png(
+    session: &metatorio_games::Session,
+    key: &metatorio_games::AssetKey,
+    icons: &mut Icons,
+    kind: Kind,
+    id: i32,
+) {
+    let bytes = session.assets().unwrap().png(key).unwrap().unwrap();
+    let mut image = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; 80 * 80 * 4];
+    let frame = image.next_frame(&mut pixels).unwrap();
+    assert_eq!(
+        (frame.width, frame.height, frame.color_type),
+        (80, 80, png::ColorType::Rgba)
+    );
+    assert!(
+        pixels == icons.rgba80(kind, id).unwrap().unwrap(),
+        "wrong texture for {kind:?} {id}"
+    );
+}
+
 fn check_sessions(path: &std::path::Path, bytes: &[u8], icons: &mut Icons) {
-    use metatorio_games::{Games, Source};
+    use metatorio_games::{AssetKey, Games, Source};
     let games = ecs_app::App::new()
         .add(metatorio_dsp::install)
         .try_finish(Games::assemble)
@@ -203,6 +227,58 @@ fn check_sessions(path: &std::path::Path, bytes: &[u8], icons: &mut Icons) {
         local.save().unwrap().document,
         portable.save().unwrap().document
     );
+    assert!(portable.assets().is_none());
+    assert!(
+        local
+            .assets()
+            .unwrap()
+            .png(&AssetKey::new("item", 1))
+            .unwrap()
+            .is_none()
+    );
+
+    #[cfg(feature = "editors")]
+    {
+        let sheet = |s: &metatorio_games::Session| {
+            s.query(Some("worksheet"), None, "{}")
+                .unwrap()
+                .worksheet
+                .unwrap()
+        };
+        assert!(
+            sheet(&portable)
+                .lists
+                .values()
+                .flatten()
+                .all(|choice| choice.icon.is_none())
+        );
+        // Expose the optional equipment and progress lists through real edits.
+        // Recipe 1 and vein 1 have distinct textures in the same installation.
+        let edited = local
+            .edited(
+                "worksheet",
+                None,
+                r#"[
+            {"kind":"set","group":"access","row":"machines","values":{"mode":"catalog"}},
+            {"kind":"set","group":"access","row":"researched","values":{"mode":"catalog"}}
+        ]"#,
+            )
+            .unwrap()
+            .unwrap();
+        let sheet = sheet(&edited);
+        for (list, kind, id) in [
+            ("items", Kind::Item, 1101),
+            ("machines", Kind::Item, 2302),
+            ("veins", Kind::Vein, 1),
+            ("oceans", Kind::Item, 1000),
+            ("exclude", Kind::Recipe, 1),
+            ("researched", Kind::Technology, 1105),
+        ] {
+            let value = id.to_string();
+            let choice = sheet.lists[list].iter().find(|c| c.value == value).unwrap();
+            check_png(&edited, choice.icon.as_ref().unwrap(), icons, kind, id);
+        }
+    }
 
     #[cfg(feature = "browser")]
     {
@@ -232,9 +308,8 @@ fn check_sessions(path: &std::path::Path, bytes: &[u8], icons: &mut Icons) {
             assert_eq!(illustrated.raw, plain.raw);
             assert!(plain.view.unwrap().tables[0].rows[0].icon.is_none());
             let view = illustrated.view.unwrap();
-            let icon = view.tables[0].rows[0].icon.as_ref().unwrap();
-            assert_eq!(icon.size(), [80, 80]);
-            assert!(icon.pixels() == icons.rgba80(kind, id).unwrap().unwrap());
+            let key = view.tables[0].rows[0].icon.as_ref().unwrap();
+            check_png(&local, key, icons, kind, id);
         }
     }
 
@@ -245,15 +320,15 @@ fn check_sessions(path: &std::path::Path, bytes: &[u8], icons: &mut Icons) {
         assert_eq!(illustrated.raw, plain.raw);
         let preview = illustrated.view.unwrap();
         for id in [2301, 2302, 1001, 1101] {
-            let expected = icons.rgba80(Kind::Item, id).unwrap().unwrap();
-            assert!(
-                preview.tables.iter().flat_map(|t| &t.rows).any(|r| {
-                    r.icon
-                        .as_ref()
-                        .is_some_and(|icon| icon.pixels() == expected)
-                }),
-                "missing image for {id}"
-            );
+            let expected = AssetKey::new("item", id);
+            let key = preview
+                .tables
+                .iter()
+                .flat_map(|t| &t.rows)
+                .filter_map(|r| r.icon.as_ref())
+                .find(|&key| *key == expected)
+                .unwrap_or_else(|| panic!("missing image for {id}"));
+            check_png(&local, key, icons, Kind::Item, id);
         }
         #[cfg(feature = "editors")]
         {
@@ -274,7 +349,7 @@ fn check_sessions(path: &std::path::Path, bytes: &[u8], icons: &mut Icons) {
             assert!(other.view(&plan).tables[0].rows[0].icon.is_none());
         }
     }
-    #[cfg(not(any(feature = "browser", feature = "highs")))]
+    #[cfg(not(any(feature = "editors", feature = "browser", feature = "highs")))]
     let _ = icons;
 }
 

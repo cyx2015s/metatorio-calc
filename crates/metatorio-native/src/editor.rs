@@ -32,8 +32,6 @@ pub enum Intent {
         base: EditGuard,
     },
     Review(Scope),
-    OpenCopy,
-    SaveAs(ProjectId),
     ShowProcesses,
 }
 
@@ -54,6 +52,10 @@ fn scope_title(state: &View, scope: Scope) -> Option<String> {
 
 #[derive(Default)]
 pub struct Editor {
+    // A mounted project can have no factories. Never silently pick a
+    // different project's first factory in that case.
+    pub(crate) tab: Option<ProjectId>,
+    pub(crate) icons: Option<crate::assets::Icons>,
     scope: Option<Scope>,
     draft: Option<Draft>,
     panel: Option<Panel>,
@@ -66,7 +68,7 @@ pub struct Editor {
         WorkspaceId,
         u64,
         u64,
-        Option<metatorio_shell::app::CatalogStamp>,
+        Option<metatorio_factorio_host::app::CatalogStamp>,
     )>,
     results: Vec<ResultView>,
     pub(crate) preview: Option<Preview>,
@@ -96,8 +98,32 @@ impl Editor {
         self.orders = None;
     }
 
+    pub(crate) fn status(&mut self, ctx: &Context) {
+        if !self.errors.is_empty() {
+            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("关闭").clicked() {
+                        self.errors.clear();
+                    }
+                    ScrollArea::vertical()
+                        .id_salt("notice")
+                        .max_height(72.)
+                        .show(ui, |ui| {
+                            for text in &self.errors {
+                                ui.colored_label(WARN, text);
+                            }
+                        });
+                });
+            });
+        }
+    }
+
     pub fn current(&self) -> Option<Scope> {
         self.scope
+    }
+
+    pub(crate) fn blocked(&self) -> bool {
+        self.has_draft() || self.submitting || self.panel.is_some()
     }
 
     pub fn has_draft(&self) -> bool {
@@ -151,6 +177,9 @@ impl Editor {
 
     pub(crate) fn follow(&mut self, focus: HistoryFocus, state: &View) {
         let HistoryFocus { project, target } = focus;
+        if self.tab.is_some_and(|current| current != project) {
+            return;
+        }
         let scope = match target {
             Some(id) => Some(Scope::new(project, id)),
             None if self
@@ -274,10 +303,17 @@ impl Editor {
     fn document(&mut self, ctx: &Context, state: &View) -> Option<Intent> {
         self.retain_results(state);
         let mut intent = None;
-        let blocked = self.has_draft() || self.submitting || self.panel.is_some();
-        if self.scope.and_then(|s| s.rows(state)).is_none() && !blocked {
+        let blocked = self.blocked();
+        if !blocked
+            && self
+                .scope
+                .is_none_or(|s| self.tab.is_some_and(|p| p != s.project) || s.rows(state).is_none())
+        {
             self.scope = None;
-            if let Some(s) = state.first_scope() {
+            if let Some(s) = self
+                .tab
+                .map_or_else(|| state.first_scope(), |p| state.first_in(p))
+            {
                 self.select(s)
             }
         }
@@ -293,12 +329,6 @@ impl Editor {
                 ui.add_space(17.);
                 ui.add_enabled_ui(!blocked, |ui| {
                     if ui
-                        .add_sized([ui.available_width(), 31.], Button::new("导入工程副本…"))
-                        .clicked()
-                    {
-                        intent = Some(Intent::OpenCopy)
-                    }
-                    if ui
                         .add_sized([ui.available_width(), 31.], Button::new("扩展试算台"))
                         .clicked()
                     {
@@ -312,6 +342,9 @@ impl Editor {
                     .max_height((ui.available_height() - 82.).max(120.))
                     .show(ui, |ui| {
                         for (project, name) in state.document.projects() {
+                            if self.tab.is_some_and(|current| current != project) {
+                                continue;
+                            }
                             ui.add_space(9.);
                             ui.strong(format!("{name}  ·  #{}", project.0));
                             let mut scopes = state.document.scopes(project).peekable();
@@ -329,13 +362,10 @@ impl Editor {
                                     }
                                 }
                             });
-                            if state.dirty_projects.contains(&project) {
-                                ui.colored_label(WARN, "更改尚未保存");
-                            }
                         }
                     });
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.weak("导入不绑定原文件。另存后自动保存到新路径。");
+                    ui.weak("导入副本不绑定原文件，另存后自动保存。");
                     ui.weak(format!("文档版本  {}", state.version.revision));
                 });
             });
@@ -344,7 +374,7 @@ impl Editor {
             .exact_height(46.)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let project = self.scope.map(|s| s.project);
+                    let project = self.tab.or_else(|| self.scope.map(|s| s.project));
                     let history = match project {
                         Some(id) => state
                             .history
@@ -390,21 +420,6 @@ impl Editor {
                         }
                     }
                     if let Some(scope) = self.scope {
-                        if ui
-                            .add_enabled(
-                                !blocked,
-                                Button::new(format!("另存项目 #{}…", scope.project.0)),
-                            )
-                            .on_hover_text(
-                                state
-                                    .document
-                                    .project_name(scope.project)
-                                    .unwrap_or_default(),
-                            )
-                            .clicked()
-                        {
-                            intent = Some(Intent::SaveAs(scope.project));
-                        }
                         if ui
                             .add_enabled(!blocked, Button::new("工厂设置…"))
                             .on_hover_text("查看本厂的品质、科技和规划偏好，或修改项目默认值")
@@ -456,24 +471,7 @@ impl Editor {
                 });
             });
 
-        if !self.errors.is_empty() {
-            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("关闭").clicked() {
-                        self.errors.clear();
-                    }
-                    ScrollArea::vertical()
-                        .id_salt("notice")
-                        .max_height(72.)
-                        .show(ui, |ui| {
-                            for text in &self.errors {
-                                ui.colored_label(WARN, text);
-                            }
-                        });
-                });
-            });
-        }
-
+        self.status(ctx);
         let Some((scope, rows)) = self.scope.and_then(|s| Some((s, s.rows(state)?))) else {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.label("请选择一个工厂，或打开包含工厂的工程副本。");
@@ -737,6 +735,7 @@ impl Editor {
                                     ui,
                                     row,
                                     store,
+                                    self.icons.as_mut(),
                                     selected,
                                     egui::vec2((width - 124.).max(70.), height),
                                 );

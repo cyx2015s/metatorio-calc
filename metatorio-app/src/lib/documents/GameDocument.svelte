@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy, setContext, untrack } from "svelte";
+  import { IconCache } from "$lib/runtime/icon-cache";
   import { Resource } from "@tauri-apps/api/core";
   import { guardWindow } from "./exit.svelte";
   import { documentTabs, type DocumentTab } from "./tabs.svelte";
@@ -15,7 +16,7 @@
   let { tab }: { tab: DocumentTab } = $props();
   const tabs = documentTabs();
   const initial = untrack(() => tab.initial);
-  const close = () => tabs.close(tab);
+  const close = () => release(true);
   const { cancelAnalysis, closeGameDocument, openGameDocument, queryGameDocument, editGameDocument, saveGameDocument } = documents;
   const games = nativeGames();
   // Launch parameters only initialize this tab. Neither a retry nor a
@@ -51,6 +52,8 @@
   // Opening a starter leaves the user's file or pasted input untouched.
   let openedExample = $state(false);
   let ticket = $state.raw<Awaited<ReturnType<typeof openGameDocument>>>(null);
+  const images = $derived(ticket ? {cache: new IconCache(ticket.game, documents.documentAsset), scope: ticket.session} : null);
+  setContext(IconCache, () => images);
   let job = $state("");
   let phase = $state<"reading" | "choosing" | "opening" | "running" | "writing" | "saving" | null>(null);
   let editor = $state<GameArguments>();
@@ -147,17 +150,24 @@
     });
   });
 
-  function release() {
+  async function release(closeTab = false) {
+    if (writing || saving) return;
     stop();
     clearMenu();
-    if (ticket) void closeGameDocument(ticket.session).catch(() => {});
-    ticket = null;
+    if (ticket) {
+      saving = true;
+      try { await closeGameDocument(ticket.session); }
+      catch (e) { error = String(e); return; }
+      finally { saving = false; }
+      ticket = null;
+    }
     approvals = [];
     sheet = undefined;
     presetId = operation = provider = "";
     openedExample = false;
     forgetForm();
     clearResult();
+    if (closeTab) tabs.close(tab);
   }
 
   function history(kind: "undo" | "redo") {
@@ -181,7 +191,7 @@
   });
 
   guardWindow(() => ({
-    unsaved: tab.pane?.modified ? [tab.pane.title] : [],
+    unsaved: tab.pane && (pending || pasted) ? [tab.pane.title + " · 未应用的草稿"] : [],
     writing: writing || saving || phase === "saving",
     confirming: !!proposal,
   }));
@@ -206,7 +216,7 @@
     if (clear) clearResult();
   }
 
-  onDestroy(() => { tab.pane = null; release(); discard(chosen); });
+  onDestroy(() => { tab.pane = null; stop(); discard(chosen); });
 
   function chooseOperation(id: string) {
     clearResult();
@@ -224,7 +234,8 @@
   }
 
   function chooseGame(id: string) {
-    release();
+    if (ticket || saving) return;
+    void release();
     chooseOperation("");
     gameId = id;
     directory = !!game?.document?.data_directory;

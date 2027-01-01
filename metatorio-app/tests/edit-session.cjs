@@ -25,10 +25,14 @@ async function editSession(page, projects, {
   await page.exposeFunction('editSessionInvoke', invoke);
   await page.addInitScript(({initial, catalog, solve}) => {
     const api = window.__TAURI_INTERNALS__, fallback = api.invoke;
-    const commands = new Set(['dispatch','sync_document','prepare_workspace_exit','plugin:resources|close','open_project_file','natural_sources','effective_quality_limit','machine_review']);
+    const commands = new Set(['dispatch','sync_document','workspace_tabs','prepare_workspace_exit','plugin:resources|close','open_project_file','natural_sources','effective_quality_limit','machine_review']);
+    for (const name of [
+      'game_capabilities', 'game_document_menu', 'open_game_document', 'query_game_document',
+      'edit_game_document', 'save_game_document', 'close_game_document', 'cancel_analysis',
+    ]) commands.add(name);
     if (solve) commands.add('solve_scope');
     if (catalog) for (const command of [
-      'game_capabilities','list_contexts','catalog_index','process_page','process_coverage',
+      'document_asset','list_contexts','catalog_index','process_page','process_coverage',
       'process_lookup','process_values','process_preview','suggest','mechanic_preview_batch',
       'preview_template','preview_local_edit','mechanic_options','editor_facts','prototype_detail',
     ]) commands.add(command);

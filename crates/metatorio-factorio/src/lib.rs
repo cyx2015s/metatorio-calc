@@ -11,7 +11,7 @@ pub use metatorio_factorio_insights::prices::install as install_marginals;
 #[cfg(feature = "lua")]
 pub use metatorio_factorio_lua::install_processes;
 #[cfg(feature = "recommend")]
-pub use metatorio_recommend::install as install_recommend;
+pub use metatorio_factorio_recommend::install as install_recommend;
 #[cfg(not(feature = "highs"))]
 pub use metatorio_runtime::factorio::install_base as install_core;
 #[cfg(feature = "highs")]

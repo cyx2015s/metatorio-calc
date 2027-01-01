@@ -5,21 +5,6 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
-	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
-	/**
-	 *  The only file here is the one supplied to this process at launch.
-	 *  There is no argument for the webview to substitute a path or a reader.
-	 */
-	takeInitialGame: () => __TAURI_INVOKE<InitialGame_Serialize | null>("take_initial_game"),
-	pickGameDocument: () => __TAURI_INVOKE<ChosenDocument | null>("pick_game_document"),
-	gameDocumentMenu: (runId: string, game: string, document: DocumentSource<number>) => __TAURI_INVOKE<GameDocumentMenu>("game_document_menu", { runId, game, document }),
-	openGameDocument: (runId: string, game: string, document: DocumentSource<number>, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
-	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<GameQuery_Serialize>("query_game_document", { runId, session, capability, provider, input }),
-	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
-	saveGameDocument: (runId: string, session: string) => __TAURI_INVOKE<SavedDocument>("save_game_document", { runId, session }),
-	persistGameDocument: (session: string, saveAs: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("persist_game_document", { session, saveAs }),
-	closeGameDocument: (session: string) => __TAURI_INVOKE<null>("close_game_document", { session }),
-	cancelAnalysis: (runId: string) => __TAURI_INVOKE<null>("cancel_analysis", { runId }),
 	loadBundledDump: () => __TAURI_INVOKE<ContextInfo_Serialize>("load_bundled_dump"),
 	loadGameContext: (executablePath: string, modDir: string | null) => __TAURI_INVOKE<ContextInfo_Serialize>("load_game_context", { executablePath, modDir }),
 	loadDump: (path: string) => __TAURI_INVOKE<ContextInfo_Serialize>("load_dump", { path }),
@@ -33,7 +18,6 @@ export const commands = {
 	pickDumpFile: () => __TAURI_INVOKE<string | null>("pick_dump_file"),
 	/**  打开系统目录对话框，选择 Factorio 模组目录。 */
 	pickModDir: () => __TAURI_INVOKE<string | null>("pick_mod_dir"),
-	icon: (ty: string, name: string, contextId: string) => __TAURI_INVOKE<number[] | null>("icon", { ty, name, contextId }),
 	catalogIndex: (contextId: string) => __TAURI_INVOKE<PublishedCatalog_Serialize>("catalog_index", { contextId }),
 	editorFacts: (contextId: string, kind: EditorTarget_Deserialize, name: string) => __TAURI_INVOKE<EditorFacts_Serialize | null>("editor_facts", { contextId, kind, name }),
 	prototypeDetail: (contextId: string, kind: string, name: string, provider: string | null) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name, provider }),
@@ -50,13 +34,6 @@ export const commands = {
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null, runId: string | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected, runId }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
-	workspaceMounted: () => __TAURI_INVOKE<boolean>("workspace_mounted"),
-	prepareWorkspaceExit: (expected: DocumentCursor, dirty: ProjectId[]) => __TAURI_INVOKE<number>("prepare_workspace_exit", { expected, dirty }),
-	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
-	configureActivity: (runId: string, loader: string, json: string, changes: FormChange[]) => __TAURI_INVOKE<ActivityConfiguration_Serialize>("configure_activity", { runId, loader, json, changes }),
-	evaluateActivityCatalog: (runId: string, json: string, request: ActivityRequest_Deserialize, loader: string, expectedRevision: string | null) => __TAURI_INVOKE<ActivityReport_Serialize>("evaluate_activity_catalog", { runId, json, request, loader, expectedRevision }),
-	prepareActivityFile: (runId: string, loader: string, document: string, expectedRevision: string, output: ActivityFile) => __TAURI_INVOKE<string>("prepare_activity_file", { runId, loader, document, expectedRevision, output }),
-	inspectActivityProject: (runId: string, json: string) => __TAURI_INVOKE<ActivityRecovery_Serialize>("inspect_activity_project", { runId, json }),
 	parseExchangePorts: (text: string) => __TAURI_INVOKE<ExchangePort_Serialize[]>("parse_exchange_ports", { text }),
 	analyzeExchange: (runId: string, project: ProjectId, factory: FactoryId, input: FactoryExchangeInput_Deserialize, expected: EditGuard) => __TAURI_INVOKE<FactoryExchangeOutput_Serialize>("analyze_exchange", { runId, project, factory, input, expected }),
 	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisPublication_Serialize>("analyze_factory", { runId, request }),
@@ -64,7 +41,7 @@ export const commands = {
 	applyFrontier: (runId: string, frontierTicket: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, frontierTicket, index, expected }),
 	solveScope: (project: ProjectId, target: FactoryId) => __TAURI_INVOKE<SolutionEvent<SolveResult_Serialize>>("solve_scope", { project, target }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId, provider: string | null, expected: EditGuard | null) => __TAURI_INVOKE<FactoryClusterAnalysis_Serialize>("analyze_factory_clusters", { project, factory, provider, expected }),
-	syncDocument: (base: number | null) => __TAURI_INVOKE<WorkspaceSync_Serialize>("sync_document", { base }),
+	syncDocument: (base: number | null) => __TAURI_INVOKE<FactorioSync_Serialize>("sync_document", { base }),
 	accessibility: (project: ProjectId, target: FactoryId | null) => __TAURI_INVOKE<{ [key in string]: string[] }>("accessibility", { project, target }),
 	machineReview: (project: ProjectId, target: FactoryId) => __TAURI_INVOKE<MachineReview_Serialize>("machine_review", { project, target }),
 	effectiveQualityLimit: (expected: EditGuard, target: FactoryId | null) => __TAURI_INVOKE<string | null>("effective_quality_limit", { expected, target }),
@@ -86,8 +63,6 @@ export const commands = {
 	writeNetworkPngTile: (exportId: number, x: number, y: number, imageBase64: string) => __TAURI_INVOKE<null>("write_network_png_tile", { exportId, x, y, imageBase64 }),
 	finishNetworkPng: (exportId: number) => __TAURI_INVOKE<string>("finish_network_png", { exportId }),
 	abortNetworkPng: (exportId: number) => __TAURI_INVOKE<null>("abort_network_png", { exportId }),
-	/**  项目记忆的保存路径（未保存过返回 null），供界面显示"保存位置"。 */
-	projectSavePath: (project: ProjectId) => __TAURI_INVOKE<string | null>("project_save_path", { project }),
 	openProjectFile: (path: string) => __TAURI_INVOKE<ProjectFileOpen_Serialize>("open_project_file", { path }),
 	takeProjectOpenRequests: () => __TAURI_INVOKE<string[]>("take_project_open_requests"),
 };
@@ -99,7 +74,6 @@ export const events = {
 	commandError: makeEvent<CommandErrorEvent_Serialize, CommandErrorEvent_Deserialize>("command-error"),
 	contextError: makeEvent<ContextErrorEvent, ContextErrorEvent>("context-error"),
 	contextsChanged: makeEvent<ContextsChangedEvent_Serialize, ContextsChangedEvent_Deserialize>("contexts-changed"),
-	documentChanged: makeEvent<DocumentChangedEvent_Serialize, DocumentChangedEvent_Deserialize>("document-changed"),
 	projectOpenRequested: makeEvent<ProjectOpenRequestedEvent, ProjectOpenRequestedEvent>("project-open-requested"),
 	solveError: makeEvent<SolveErrorEvent_Serialize, SolveErrorEvent_Deserialize>("solve-error"),
 	solveResult: makeEvent<SolveResultEvent_Serialize, SolveResultEvent_Deserialize>("solve-result"),
@@ -110,7 +84,7 @@ export const MECHANIC_FLOW_BATCH_LIMIT = 512 as const;
 
 export const PRODUCTION_FORMS = [{"allows_fluid_fuel":true,"components":["machine","recipe","modules","fuel"],"default_neighbours":null,"group":"生产加工","kind":"recipe","label":"配方","required_selection":null,"selectors":[{"catalog":"recipe","graded":true,"label":"配方","picker":null,"role":"recipe","selects_work":true,"title":"选择配方"},{"catalog":"machine","graded":true,"label":"制造机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择机器"}]},{"allows_fluid_fuel":true,"components":["machine","resource","modules","fuel"],"default_neighbours":null,"group":"生产加工","kind":"mining","label":"采矿","required_selection":null,"selectors":[{"catalog":"resource","graded":false,"label":"资源","picker":{"prototype":"resource"},"role":"resource","selects_work":true,"title":"选择资源"},{"catalog":"mining-machine","graded":true,"label":"采矿机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择采矿机"}]},{"allows_fluid_fuel":false,"components":["item"],"default_neighbours":null,"group":"生产加工","kind":"spoil","label":"变质","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择会变质的物品"}]},{"allows_fluid_fuel":false,"components":["item"],"default_neighbours":null,"group":"生产加工","kind":"plant","label":"种植","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择种子"}]},{"allows_fluid_fuel":false,"components":["item"],"default_neighbours":null,"group":"能源与热力","kind":"item-fuel","label":"物品燃料","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择燃料"}]},{"allows_fluid_fuel":false,"components":["item","launch"],"default_neighbours":null,"group":"太空物流","kind":"item-launch","label":"火箭发射","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择发射物品"}]},{"allows_fluid_fuel":false,"components":["machine","fluid","input"],"default_neighbours":null,"group":"能源与热力","kind":"generator","label":"发电机","required_selection":null,"selectors":[{"catalog":"generator","graded":true,"label":"发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择发电机"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"components":["machine","fluid","input","output","heat","fuel"],"default_neighbours":null,"group":"能源与热力","kind":"boiler","label":"锅炉","required_selection":null,"selectors":[{"catalog":"boiler","graded":true,"label":"锅炉","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择锅炉"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"components":["machine","neighbours","fuel"],"default_neighbours":3,"group":"能源与热力","kind":"reactor","label":"反应堆","required_selection":null,"selectors":[{"catalog":"reactor","graded":true,"label":"反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择反应堆"}]},{"allows_fluid_fuel":false,"components":["machine","neighbours","fuel"],"default_neighbours":3,"group":"能源与热力","kind":"fusion-reactor","label":"聚变反应堆","required_selection":null,"selectors":[{"catalog":"fusion-reactor","graded":true,"label":"聚变反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变反应堆"}]},{"allows_fluid_fuel":false,"components":["machine","input"],"default_neighbours":null,"group":"能源与热力","kind":"fusion-generator","label":"聚变发电机","required_selection":null,"selectors":[{"catalog":"fusion-generator","graded":true,"label":"聚变发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变发电机"}]},{"allows_fluid_fuel":false,"components":["machine","accumulator"],"default_neighbours":null,"group":"能源与热力","kind":"solar","label":"太阳能","required_selection":null,"selectors":[{"catalog":"solar-panel","graded":true,"label":"太阳能板","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择太阳能板"},{"catalog":"accumulator","graded":true,"label":"蓄电器","picker":null,"role":"accumulator","selects_work":false,"title":"选择蓄电器"}]},{"allows_fluid_fuel":false,"components":["fluid"],"default_neighbours":null,"group":"能源与热力","kind":"fluid-fuel","label":"流体燃料","required_selection":null,"selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择热值流体（燃料）"}]},{"allows_fluid_fuel":false,"components":["fluid","input"],"default_neighbours":null,"group":"能源与热力","kind":"fluid-heat","label":"流体热","required_selection":null,"selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择提热流体"}]},{"allows_fluid_fuel":false,"components":["item","tile"],"default_neighbours":null,"group":"地格处理","kind":"tile-dispose","label":"地格销毁","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择物品"},{"catalog":"tile","graded":false,"label":"地格","picker":{"prototype":"tile"},"role":"tile","selects_work":false,"title":"选择可销毁物品的地格"}]},{"allows_fluid_fuel":false,"components":["item"],"default_neighbours":null,"group":"生产加工","kind":"virtual-science","label":"虚拟科研","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择科研包"}]},{"allows_fluid_fuel":false,"components":["process"],"default_neighbours":null,"group":"生产加工","kind":"process","label":"生产方式","required_selection":"process","selectors":[{"catalog":"entity","graded":false,"label":"生产方式","picker":{"prototype":"process"},"role":"process","selects_work":false,"title":"选择生产方式"},{"catalog":"item","graded":true,"label":"物品","picker":null,"role":"item","selects_work":false,"title":"选择运送物品"}]}] as const;
 
-export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"停用的配置不会在原地点重新生成。已有同配置的启用行仍可参与。关闭保留后，规划按候选重新选择。","title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"process_filters","group":"自动规划","impact":"影响自动规划","label":"工作点限制","planning":true,"toggle":null},{"field":"orbital_links","group":"自动规划","impact":"影响自动规划","label":"自动货运连接","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
+export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"connections","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"工程连接","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"停用的配置不会在原地点重新生成。已有同配置的启用行仍可参与。关闭保留后，规划按候选重新选择。","title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"process_filters","group":"自动规划","impact":"影响自动规划","label":"工作点限制","planning":true,"toggle":null},{"field":"orbital_links","group":"自动规划","impact":"影响自动规划","label":"自动货运连接","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
 
 /* Types */
 export type Accessible = ({ Prototype: {
@@ -118,190 +92,13 @@ export type Accessible = ({ Prototype: {
 	name: string,
 } }) & { Resource?: never } | ({ Resource: ResourceId }) & { Prototype?: never } | "Electricity" | "Heat";
 
-export type ActivityBalance = ActivityBalance_Serialize | ActivityBalance_Deserialize;
-
-export type ActivityBalance_Deserialize = {
-	total: number | null,
-	/**
-	 *  Signed distance from the declared RHS. A slack row can have a
-	 *  nonzero residual and zero violation.
-	 */
-	residual: number | null,
-	violation: number | null,
-} & ActivityConstraint_Deserialize;
-
-export type ActivityBalance_Serialize = {
-	total: number | null,
-	/**
-	 *  Signed distance from the declared RHS. A slack row can have a
-	 *  nonzero residual and zero violation.
-	 */
-	residual: number | null,
-	violation: number | null,
-} & ActivityConstraint_Serialize;
-
-export type ActivityBound = ActivityBound_Serialize | ActivityBound_Deserialize;
-
-export type ActivityBound_Deserialize = ({ equal: number | null }) & { "at-least"?: never; "at-most"?: never } | ({ "at-least": number | null }) & { "at-most"?: never; equal?: never } | ({ "at-most": number | null }) & { "at-least"?: never; equal?: never };
-
-export type ActivityBound_Serialize = ({ equal: number | null }) & { "at-least"?: never; "at-most"?: never } | ({ "at-least": number | null }) & { "at-most"?: never; equal?: never } | ({ "at-most": number | null }) & { "at-least"?: never; equal?: never };
-
-export type ActivityColumn = ActivityColumn_Serialize | ActivityColumn_Deserialize;
-
-export type ActivityColumn_Deserialize = {
-	id: string,
-	unit: string,
-	cost: number | null,
-	terms: ActivityTerm_Deserialize[],
-};
-
-export type ActivityColumn_Serialize = {
-	id: string,
-	unit: string,
-	cost: number | null,
-	terms: ActivityTerm_Serialize[],
-};
-
-export type ActivityCompatibility =
-/**  Identity matched. Recompile with expected_revision before adopting. */
-"matching" | "missing" | "changed" | "unpinned";
-
-export type ActivityConfiguration = ActivityConfiguration_Serialize | ActivityConfiguration_Deserialize;
-
-export type ActivityConfiguration_Deserialize = {
-	fields: FormField[],
-	document?: string | null,
-	preview?: ActivityReport_Deserialize | null,
-};
-
-export type ActivityConfiguration_Serialize = {
-	fields: FormField[],
-	document: string | null,
-	preview: ActivityReport_Serialize | null,
-};
-
-export type ActivityConstraint = ActivityConstraint_Serialize | ActivityConstraint_Deserialize;
-
-export type ActivityConstraint_Deserialize = {
-	id: string,
-	unit: string,
-	bound: ActivityBound_Deserialize,
-};
-
-export type ActivityConstraint_Serialize = {
-	id: string,
-	unit: string,
-	bound: ActivityBound_Serialize,
-};
-
-/**
- *  Optional output from the very same solution, never a second optimization.
- *  The host treats JSON as text. An unavailable export does not invalidate
- *  the mathematical answer.
- */
-export type ActivityExport = { status: "ready"; title: string; details: string[]; json: string } | { status: "unavailable"; reason: string };
-
 export type ActivityFidelity = "exact" | "approximate" | "unsupported";
-
-/**
- *  Both output forms are serialized in Rust. A roundtrip through an
- *  editor's JSON number type can change a signed zero in the revision.
- */
-export type ActivityFile = "catalog" | "project";
 
 export type ActivityModel = {
 	id: string,
 	cost_unit: string,
 	fidelity: ActivityFidelity,
 	assumptions: string[],
-};
-
-export type ActivityOutcome = ActivityOutcome_Serialize | ActivityOutcome_Deserialize;
-
-export type ActivityOutcome_Deserialize = { status: "preview"; available_solvers: LpSolver[]; rows: ActivityConstraint_Deserialize[]; activities: ActivityColumn_Deserialize[] } | { status: "solved"; solver: LpSolver; method: string; cost: number | null; max_violation: number | null; submitted: number; pricing_passes: number; rows: ActivityBalance_Deserialize[]; activities: ActivityUsage[]; export?: ActivityExport | null };
-
-export type ActivityOutcome_Serialize = { status: "preview"; available_solvers: LpSolver[]; rows: ActivityConstraint_Serialize[]; activities: ActivityColumn_Serialize[] } | { status: "solved"; solver: LpSolver; method: string; cost: number | null; max_violation: number | null; submitted: number; pricing_passes: number; rows: ActivityBalance_Serialize[]; activities: ActivityUsage[]; export?: ActivityExport };
-
-export type ActivityRecovery = ActivityRecovery_Serialize | ActivityRecovery_Deserialize;
-
-export type ActivityRecovery_Deserialize = {
-	loader: string,
-	adapter_revision?: string | null,
-	revision: string,
-	source: string,
-	catalog: string,
-	state: ActivityCompatibility,
-};
-
-export type ActivityRecovery_Serialize = {
-	loader: string,
-	adapter_revision: string | null,
-	revision: string,
-	source: string,
-	catalog: string,
-	state: ActivityCompatibility,
-};
-
-export type ActivityReport = ActivityReport_Serialize | ActivityReport_Deserialize;
-
-export type ActivityReport_Deserialize = {
-	version: number,
-	revision: string,
-	model: ActivityModel,
-} & ActivityOutcome_Deserialize;
-
-export type ActivityReport_Serialize = {
-	version: number,
-	revision: string,
-	model: ActivityModel,
-} & ActivityOutcome_Serialize;
-
-/**
- *  A file is an immutable input, independent of the active Factorio project.
- *  The preview and both solvers use the same compiler as the headless CLI.
- */
-export type ActivityRequest = ActivityRequest_Serialize | ActivityRequest_Deserialize;
-
-/**
- *  A file is an immutable input, independent of the active Factorio project.
- *  The preview and both solvers use the same compiler as the headless CLI.
- */
-export type ActivityRequest_Deserialize = "preview" | ({ full: {
-	solver?: LpSolver | null,
-	allow_approximate: boolean,
-} }) & { "column-generation"?: never } | ({ "column-generation": {
-	allow_approximate: boolean,
-} }) & { full?: never };
-
-/**
- *  A file is an immutable input, independent of the active Factorio project.
- *  The preview and both solvers use the same compiler as the headless CLI.
- */
-export type ActivityRequest_Serialize = "preview" | ({ full: {
-	solver: LpSolver | null,
-	allow_approximate: boolean,
-} }) & { "column-generation"?: never } | ({ "column-generation": {
-	allow_approximate: boolean,
-} }) & { full?: never };
-
-export type ActivityTerm = ActivityTerm_Serialize | ActivityTerm_Deserialize;
-
-export type ActivityTerm_Deserialize = {
-	row: string,
-	rate: number | null,
-};
-
-export type ActivityTerm_Serialize = {
-	row: string,
-	rate: number | null,
-};
-
-export type ActivityUsage = {
-	id: string,
-	unit: string,
-	amount: number | null,
-	unit_cost: number | null,
-	cost: number | null,
 };
 
 export type AnalysisProgress = {
@@ -869,48 +666,6 @@ export type CalculationStat = {
 	unit: StatUnit,
 };
 
-export type CapabilityDescriptor = CapabilityDescriptor_Serialize | CapabilityDescriptor_Deserialize;
-
-export type CapabilityDescriptor_Deserialize = {
-	id: string,
-	label: string,
-	description: string,
-	/**  Effective choice in this host. Absent for explicit-only or disabled services. */
-	default_provider?: string | null,
-	/**
-	 *  Active additive providers in execution order, including the empty
-	 *  set when disabled. Absent for single-choice services.
-	 */
-	contributors?: string[] | null,
-	/**  A reason is present if even an explicit request would fail. */
-	unavailable?: string | null,
-	/**  Only explicitly exposed capabilities accept a document command. */
-	input_schema?: Value | null,
-	/**  Absent for read-only capabilities. */
-	write?: WriteMode | null,
-	providers: ProviderDescriptor[],
-};
-
-export type CapabilityDescriptor_Serialize = {
-	id: string,
-	label: string,
-	description: string,
-	/**  Effective choice in this host. Absent for explicit-only or disabled services. */
-	default_provider: string | null,
-	/**
-	 *  Active additive providers in execution order, including the empty
-	 *  set when disabled. Absent for single-choice services.
-	 */
-	contributors?: string[],
-	/**  A reason is present if even an explicit request would fail. */
-	unavailable: string | null,
-	/**  Only explicitly exposed capabilities accept a document command. */
-	input_schema: Value | null,
-	/**  Absent for read-only capabilities. */
-	write?: WriteMode,
-	providers: ProviderDescriptor[],
-};
-
 export type CatalogIndex = CatalogIndex_Serialize | CatalogIndex_Deserialize;
 
 export type CatalogIndex_Deserialize = {
@@ -925,6 +680,7 @@ export type CatalogIndex_Deserialize = {
 	entries: IndexEntry_Deserialize[],
 	locations: Location_Deserialize[],
 	places: Place_Deserialize[],
+	relations: Relation_Deserialize[],
 	dimensions: DimensionValue[],
 };
 
@@ -940,6 +696,7 @@ export type CatalogIndex_Serialize = {
 	entries: IndexEntry_Serialize[],
 	locations: Location_Serialize[],
 	places: Place_Serialize[],
+	relations: Relation_Serialize[],
 	dimensions: DimensionValue[],
 };
 
@@ -979,13 +736,6 @@ export type CatalogStamp_Deserialize = {
 export type CatalogStamp_Serialize = {
 	installation: number,
 	locale: number | null,
-};
-
-export type CellInput = { kind: "number"; unit: string } | { kind: "choice"; list: string };
-
-export type ChosenDocument = {
-	name: string,
-	file: number,
 };
 
 export type CleanupAction =
@@ -1066,6 +816,20 @@ export type ComponentValues_Serialize = {
 	peer?: Location_Serialize,
 	modules?: ModuleConfig_Serialize,
 	fuel?: Fuel_Serialize | null,
+};
+
+export type Connection = Connection_Serialize | Connection_Deserialize;
+
+export type Connection_Deserialize = {
+	relation: ResourceId,
+	from: Location_Deserialize,
+	to: Location_Deserialize,
+};
+
+export type Connection_Serialize = {
+	relation: ResourceId,
+	from: Location_Serialize,
+	to: Location_Serialize,
 };
 
 export type ContextErrorEvent = string;
@@ -1289,70 +1053,10 @@ export type DispatchResult_Serialize = {
  */
 export type DocumentCell = { kind: "amount"; index: number; id: TargetId } | { kind: "penalty"; index: number; id: ExternalInputId } | { kind: "constant"; index: number; id: TargetExpressionId } | { kind: "coefficient"; index: number; id: TargetExpressionId; term_index: number; term: TargetTermId };
 
-export type DocumentChangedEvent = DocumentChangedEvent_Serialize | DocumentChangedEvent_Deserialize;
-
-export type DocumentChangedEvent_Deserialize = number | null;
-
-export type DocumentChangedEvent_Serialize = number | null;
-
 export type DocumentCursor = {
 	session: string,
 	revision: number,
 };
-
-export type DocumentDescriptor = DocumentDescriptor_Serialize | DocumentDescriptor_Deserialize;
-
-export type DocumentDescriptor_Deserialize = {
-	data?: string | null,
-	data_directory?: string | null,
-	/**  At least one selection has a starter. Ask [Games::example] for its text. */
-	has_example: boolean,
-	/**  A writer can save a migrated copy even with no editors installed. */
-	writable: boolean,
-	has_selection_menu: boolean,
-	selection_schema: Value,
-	solve_schema: Value,
-};
-
-export type DocumentDescriptor_Serialize = {
-	data: string | null,
-	data_directory: string | null,
-	/**  At least one selection has a starter. Ask [Games::example] for its text. */
-	has_example: boolean,
-	/**  A writer can save a migrated copy even with no editors installed. */
-	writable: boolean,
-	has_selection_menu: boolean,
-	selection_schema: Value,
-	solve_schema: Value,
-};
-
-export type DocumentFile = DocumentFile_Serialize | DocumentFile_Deserialize;
-
-export type DocumentFile_Deserialize = {
-	/**  Display only. A basename is never used to authorize the next write. */
-	name: string,
-	protected: boolean,
-	/**  Some readers need a scope or provider selection to reopen the copy. */
-	selection?: string | null,
-	/**  The in-memory edit succeeded but the file could not be updated. */
-	error?: string | null,
-};
-
-export type DocumentFile_Serialize = {
-	/**  Display only. A basename is never used to authorize the next write. */
-	name: string,
-	protected: boolean,
-	/**  Some readers need a scope or provider selection to reopen the copy. */
-	selection: string | null,
-	/**  The in-memory edit succeeded but the file could not be updated. */
-	error: string | null,
-};
-
-/**
- *  Wire adapters substitute their own opaque, host-issued file reference.
- *  Empty text is a real input, distinct from a request for a starter.
- */
-export type DocumentSource<F> = string | { file: F; version: FileRead } | null;
 
 export type DocumentSync = DocumentSync_Serialize | DocumentSync_Deserialize;
 
@@ -1370,11 +1074,6 @@ export type DocumentSync_Deserialize = {
 	inspection_catalog: InspectionControl[],
 	revision: number,
 	history: HistoryStatus_Deserialize,
-	/**
-	 *  Projects still awaiting a confirmed save. Writes can finish without
-	 *  advancing revision, so Current and every incremental reply include it.
-	 */
-	dirty_projects: ProjectId[],
 	/**
 	 *  Project IDs paired with their effective in-memory game version.
 	 *  No entry for unavailable games or a standalone document-only reader.
@@ -1404,11 +1103,6 @@ export type DocumentSync_Serialize = {
 	inspection_catalog?: InspectionControl[],
 	revision: number,
 	history: HistoryStatus_Serialize,
-	/**
-	 *  Projects still awaiting a confirmed save. Writes can finish without
-	 *  advancing revision, so Current and every incremental reply include it.
-	 */
-	dirty_projects: ProjectId[],
 	/**
 	 *  Project IDs paired with their effective in-memory game version.
 	 *  No entry for unavailable games or a standalone document-only reader.
@@ -1803,6 +1497,23 @@ export type Facet = {
 	text: string,
 };
 
+/**  Editor data only. The workspace owns file status, tab stamps and close. */
+export type FactorioSync = FactorioSync_Serialize | FactorioSync_Deserialize;
+
+/**  Editor data only. The workspace owns file status, tab stamps and close. */
+export type FactorioSync_Deserialize = {
+	/**  Read with project bindings, not from the independent context list. */
+	active_context?: string | null,
+	catalog_stamps: ([string, CatalogStamp_Deserialize])[],
+} & DocumentSync_Deserialize;
+
+/**  Editor data only. The workspace owns file status, tab stamps and close. */
+export type FactorioSync_Serialize = {
+	/**  Read with project bindings, not from the independent context list. */
+	active_context: string | null,
+	catalog_stamps: ([string, CatalogStamp_Serialize])[],
+} & DocumentSync_Serialize;
+
 export type FactoryClusterAnalysis = FactoryClusterAnalysis_Serialize | FactoryClusterAnalysis_Deserialize;
 
 export type FactoryClusterAnalysis_Deserialize = {
@@ -2051,13 +1762,6 @@ export type FailureReason = "not-run" | "infeasible" | "unbounded" | "invalid-mo
  *  cancellation, a failed numerical check or a failed result projection.
  */
 "backend";
-
-/**
- *  A picker can read the current file. Opening a menu choice must read
- *  exactly the bytes from which the choices were produced. The opaque tag
- *  stays on the host side of the game reader and is never parsed by UI code.
- */
-export type FileRead = string | null;
 
 export type FixedPair = FixedPair_Serialize | FixedPair_Deserialize;
 
@@ -2332,108 +2036,6 @@ export type Fuel_Serialize =
  */
 { kind: "fluid"; fluid: string; temperature: number | null };
 
-export type GameDescriptor = GameDescriptor_Serialize | GameDescriptor_Deserialize;
-
-export type GameDescriptor_Deserialize = {
-	id: string,
-	label: string,
-	description: string,
-	document?: DocumentDescriptor_Deserialize | null,
-	capabilities: CapabilityDescriptor_Deserialize[],
-};
-
-export type GameDescriptor_Serialize = {
-	id: string,
-	label: string,
-	description: string,
-	document: DocumentDescriptor_Serialize | null,
-	capabilities: CapabilityDescriptor_Serialize[],
-};
-
-export type GameDocumentEdit = GameDocumentEdit_Serialize | GameDocumentEdit_Deserialize;
-
-export type GameDocumentEdit_Deserialize = { kind: "apply"; capability: string; provider?: string | null; input: string } |
-/**  Choose one of the actions retained for the latest review. */
-{ kind: "adopt"; id: string } | { kind: "undo" } | { kind: "redo" };
-
-export type GameDocumentEdit_Serialize = { kind: "apply"; capability: string; provider: string | null; input: string } |
-/**  Choose one of the actions retained for the latest review. */
-{ kind: "adopt"; id: string } | { kind: "undo" } | { kind: "redo" };
-
-export type GameDocumentMenu = {
-	choices: SelectionChoice[],
-	/**  Opaque file revision to echo when opening the selected entry. */
-	version: FileRead,
-};
-
-export type GameDocumentTicket = GameDocumentTicket_Serialize | GameDocumentTicket_Deserialize;
-
-export type GameDocumentTicket_Deserialize = {
-	session: string,
-	/**  Only host-chosen documents have an original. Paths stay in the host. */
-	file?: DocumentFile_Deserialize | null,
-	warnings: string[],
-	unavailable: UnavailableCommand[],
-	data_name?: string | null,
-	can_undo: boolean,
-	can_redo: boolean,
-	/**  Relative to the last successful write or open. A download does not confirm a save. */
-	modified: boolean,
-};
-
-export type GameDocumentTicket_Serialize = {
-	session: string,
-	/**  Only host-chosen documents have an original. Paths stay in the host. */
-	file: DocumentFile_Serialize | null,
-	warnings: string[],
-	unavailable?: UnavailableCommand[],
-	data_name: string | null,
-	can_undo: boolean,
-	can_redo: boolean,
-	/**  Relative to the last successful write or open. A download does not confirm a save. */
-	modified: boolean,
-};
-
-/**
- *  A UI gets the original lossless JSON text and a bounded preview
- *  in the same response. No extra command or second solve is needed.
- */
-export type GameQuery = GameQuery_Serialize | GameQuery_Deserialize;
-
-/**
- *  A UI gets the original lossless JSON text and a bounded preview
- *  in the same response. No extra command or second solve is needed.
- */
-export type GameQuery_Deserialize = {
-	raw: string,
-	worksheet?: Worksheet_Deserialize | null,
-	/**  A failed interactive solve may point at controls in that worksheet. */
-	problem?: SheetProblem_Deserialize | null,
-	view?: ReportView_Deserialize | null,
-	/**
-	 *  Interactive alternatives. The actual versions and editor inputs stay
-	 *  on the host that authorized them, outside the presentation budget.
-	 */
-	actions?: PreparedEdit[],
-};
-
-/**
- *  A UI gets the original lossless JSON text and a bounded preview
- *  in the same response. No extra command or second solve is needed.
- */
-export type GameQuery_Serialize = {
-	raw: string,
-	worksheet?: Worksheet_Serialize,
-	/**  A failed interactive solve may point at controls in that worksheet. */
-	problem?: SheetProblem_Serialize,
-	view: ReportView_Serialize | null,
-	/**
-	 *  Interactive alternatives. The actual versions and editor inputs stay
-	 *  on the host that authorized them, outside the presentation budget.
-	 */
-	actions?: PreparedEdit[],
-};
-
 export type GroupCount = {
 	name: string,
 	count: number,
@@ -2626,18 +2228,6 @@ export type InfiniteTechLevel_Serialize = {
 	level: number,
 };
 
-export type InitialGame = InitialGame_Serialize | InitialGame_Deserialize;
-
-export type InitialGame_Deserialize = {
-	game: string,
-	source?: ChosenDocument | null,
-};
-
-export type InitialGame_Serialize = {
-	game: string,
-	source: ChosenDocument | null,
-};
-
 export type Inlet = "item" | "fluid";
 
 /**  JSON text preserves integer precision over the WebView boundary. */
@@ -2790,35 +2380,6 @@ export type LinearTerm_Serialize = {
 	dimensions?: Dimensions,
 	measure: Measure_Serialize,
 	factor: number | null,
-};
-
-export type LoaderDescriptor = LoaderDescriptor_Serialize | LoaderDescriptor_Deserialize;
-
-export type LoaderDescriptor_Deserialize = {
-	id: string,
-	label: string,
-	description: string,
-	editable: boolean,
-	is_default: boolean,
-	example?: LoaderExample | null,
-};
-
-export type LoaderDescriptor_Serialize = {
-	id: string,
-	label: string,
-	description: string,
-	editable: boolean,
-	is_default: boolean,
-	example?: LoaderExample,
-};
-
-/**
- *  Optional small starting document, owned by the adapter. It takes the
- *  same validation and consent path as a user-supplied file.
- */
-export type LoaderExample = {
-	label: string,
-	document: string,
 };
 
 /**
@@ -3615,13 +3176,6 @@ export type PlanningPreferences_Serialize = {
 	enumerate_beacons: AutoBeaconPlan_Serialize[],
 };
 
-export type PreparedEdit = {
-	id: string,
-	capability: string,
-	provider: string,
-	label: string,
-};
-
 export type PreviewRequest = PreviewRequest_Serialize | PreviewRequest_Deserialize;
 
 export type PreviewRequest_Deserialize = {
@@ -3794,6 +3348,8 @@ export type ProcessMechanic_Deserialize = {
 	machine?: IdWithQuality | null,
 	item?: IdWithQuality | null,
 	peer?: Location_Deserialize | null,
+	/**  Absence of the component differs from an editor draft with no value. */
+	input?: number | null,
 };
 
 /**
@@ -3805,6 +3361,8 @@ export type ProcessMechanic_Serialize = {
 	machine?: IdWithQuality,
 	item?: IdWithQuality,
 	peer?: Location_Serialize,
+	/**  Absence of the component differs from an editor draft with no value. */
+	input?: number | null,
 };
 
 export type ProcessOption = ProcessOption_Serialize | ProcessOption_Deserialize;
@@ -3813,6 +3371,8 @@ export type ProcessOption_Deserialize = {
 	process: ProcessKey_Deserialize,
 	machine?: IdWithQuality | null,
 	route?: ItemRoute_Deserialize | null,
+	connection?: ResourceId | null,
+	inlet?: Resource_Deserialize | null,
 	title: string,
 	tile?: string | null,
 	/**  Technology checked by automatic discovery, independent of the machine. */
@@ -3834,6 +3394,8 @@ export type ProcessOption_Serialize = {
 	process: ProcessKey_Serialize,
 	machine?: IdWithQuality,
 	route?: ItemRoute_Serialize,
+	connection?: ResourceId,
+	inlet?: Resource_Serialize,
 	title: string,
 	tile: string | null,
 	/**  Technology checked by automatic discovery, independent of the machine. */
@@ -4314,6 +3876,8 @@ export type ProjectSettings_Deserialize = {
 	/**  项目默认主品质，可在工厂单独指定。 */
 	major_quality?: string,
 	solver?: LpSolver,
+	/**  已建的有向连接。工厂可以用自己的空列表明确切断项目的连接。 */
+	connections?: Connection_Deserialize[],
 };
 
 export type ProjectSettings_Serialize = {
@@ -4350,19 +3914,8 @@ export type ProjectSettings_Serialize = {
 	/**  项目默认主品质，可在工厂单独指定。 */
 	major_quality: string,
 	solver: LpSolver,
-};
-
-/**
- *  Offer created by [ReportView::propose]. Its serialized fields are portable
- *  editor input. The in-process binding is checked before publication and is
- *  never part of a CLI request or an interactive action ID.
- */
-export type ProposedEdit = {
-	game: string,
-	capability: string,
-	provider: string,
-	label: string,
-	input: string,
+	/**  已建的有向连接。工厂可以用自己的空列表明确切断项目的连接。 */
+	connections?: Connection_Serialize[],
 };
 
 export type PrototypeDetail = PrototypeDetail_Serialize | PrototypeDetail_Deserialize;
@@ -4510,12 +4063,6 @@ export type PrototypeDetail_Serialize = {
 /**  Component address shared by the form, eligibility query and edit. */
 export type PrototypeRole = "machine" | "recipe" | "item" | "accumulator" | "fluid" | "tile" | "resource" | "process";
 
-export type ProviderDescriptor = {
-	id: string,
-	label: string,
-	description: string,
-};
-
 export type PublishedCatalog = PublishedCatalog_Serialize | PublishedCatalog_Deserialize;
 
 export type PublishedCatalog_Deserialize = {
@@ -4608,90 +4155,20 @@ export type RecipeProductivity_Serialize = {
 
 export type RecipeStatus = "used" | "marginal" | "loss" | "unpriced" | "numerical" | "opportunity" | "missing-price";
 
-export type ReportFact = {
-	label: string,
-	value: string,
-};
+export type Relation = Relation_Serialize | Relation_Deserialize;
 
-/**
- *  A small, self-contained thumbnail. Only the game's presenter knows
- *  the native asset identity. No URL, path or interpretation of cell text
- *  is needed by a client. Row zero is the top, alpha is unpremultiplied.
- */
-export type ReportIcon = ReportIcon_Serialize | ReportIcon_Deserialize;
-
-/**
- *  A small, self-contained thumbnail. Only the game's presenter knows
- *  the native asset identity. No URL, path or interpretation of cell text
- *  is needed by a client. Row zero is the top, alpha is unpremultiplied.
- */
-export type ReportIcon_Deserialize = {
-	width: number,
-	height: number,
-	pixels: string,
-};
-
-/**
- *  A small, self-contained thumbnail. Only the game's presenter knows
- *  the native asset identity. No URL, path or interpretation of cell text
- *  is needed by a client. Row zero is the top, alpha is unpremultiplied.
- */
-export type ReportIcon_Serialize = {
-	width: number,
-	height: number,
-	pixels: string,
-};
-
-export type ReportRow = ReportRow_Serialize | ReportRow_Deserialize;
-
-export type ReportRow_Deserialize = {
-	cells: string[],
-	icon?: ReportIcon_Deserialize | null,
-};
-
-export type ReportRow_Serialize = {
-	cells: string[],
-	icon?: ReportIcon_Serialize,
-};
-
-export type ReportTable = ReportTable_Serialize | ReportTable_Deserialize;
-
-export type ReportTable_Deserialize = {
+export type Relation_Deserialize = {
+	id: ResourceId,
 	title: string,
-	columns: string[],
-	rows: ReportRow_Deserialize[],
-	total: number,
+	from_class?: ResourceId | null,
+	to_class?: ResourceId | null,
 };
 
-export type ReportTable_Serialize = {
+export type Relation_Serialize = {
+	id: ResourceId,
 	title: string,
-	columns: string[],
-	rows: ReportRow_Serialize[],
-	total: number,
-};
-
-export type ReportView = ReportView_Serialize | ReportView_Deserialize;
-
-export type ReportView_Deserialize = {
-	facts: ReportFact[],
-	notes: string[],
-	tables: ReportTable_Deserialize[],
-	/**
-	 *  Independent alternatives for the same document ticket. Applying one
-	 *  never implies applying the rest or choosing a default for a service.
-	 */
-	edits?: ProposedEdit[],
-};
-
-export type ReportView_Serialize = {
-	facts: ReportFact[],
-	notes: string[],
-	tables: ReportTable_Serialize[],
-	/**
-	 *  Independent alternatives for the same document ticket. Applying one
-	 *  never implies applying the rest or choosing a default for a service.
-	 */
-	edits?: ProposedEdit[],
+	from_class?: ResourceId,
+	to_class?: ResourceId,
 };
 
 export type ResearchCalculation = ResearchCalculation_Serialize | ResearchCalculation_Deserialize;
@@ -4805,22 +4282,6 @@ export type RoutePort_Serialize = {
 /**  No default. An unknown or numerical effect cannot be downgraded to a note. */
 export type RowAnnotationKind = "display";
 
-export type RowEdit = RowEdit_Serialize | RowEdit_Deserialize;
-
-export type RowEdit_Deserialize =
-/**
- *  None inserts a new row. Send every field of just this record,
- *  including empty optional fields. The editor validates all values.
- */
-{ kind: "set"; group: string; row?: string | null; values: { [key in string]: string } } | { kind: "remove"; group: string; row: string };
-
-export type RowEdit_Serialize =
-/**
- *  None inserts a new row. Send every field of just this record,
- *  including empty optional fields. The editor validates all values.
- */
-{ kind: "set"; group: string; row: string | null; values: { [key in string]: string } } | { kind: "remove"; group: string; row: string };
-
 /**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
 export type RuntimeCommand = RuntimeCommand_Serialize | RuntimeCommand_Deserialize;
 
@@ -4918,13 +4379,6 @@ export type RuntimeCommand_Serialize = ({ recompute: {
 	project: ProjectId,
 } }) & { "auto-plan"?: never; "delete-context"?: never; "load-game-context"?: never; "load-project"?: never; "rename-context"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never };
 
-export type SavedDocument = {
-	document: string,
-	/**  JSON text like [Request::selection]. Large IDs never pass via f64. */
-	selection: string,
-	warnings: string[],
-};
-
 /**
  *  Only the payload is opaque. The host owns and relocates all links,
  *  including those belonging to an extension not installed here.
@@ -4998,15 +4452,6 @@ export type ScopeAction_Serialize = ({ context: FactoryContextAction_Serialize }
 	action: MechanicAction_Serialize,
 } }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
 
-/**
- *  A human label and an opaque argument for this game's reader. In particular,
- *  JavaScript never has to round-trip a native 64-bit document ID as a number.
- */
-export type SelectionChoice = {
-	label: string,
-	selection: string,
-};
-
 export type SelectionEdit = SelectionEdit_Serialize | SelectionEdit_Deserialize;
 
 export type SelectionEdit_Deserialize = { role: "machine"; value: IdWithQuality } | { role: "recipe"; value: IdWithQuality } | { role: "item"; value: IdWithQuality } | { role: "accumulator"; value: IdWithQuality } | { role: "fluid"; value: string } | { role: "tile"; value: string } | { role: "resource"; value: string } |
@@ -5021,7 +4466,7 @@ export type SelectionEdit_Serialize = { role: "machine"; value: IdWithQuality } 
 export type SettingAction = SettingAction_Serialize | SettingAction_Deserialize;
 
 /**  项目和工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
-export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "process_filters"; value: ProcessFilter_Deserialize[] } | { field: "orbital_links"; value: OrbitalLink<Location_Deserialize>[] | null } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
+export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "connections"; value: Connection_Deserialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "process_filters"; value: ProcessFilter_Deserialize[] } | { field: "orbital_links"; value: OrbitalLink<Location_Deserialize>[] | null } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
 /**
  *  添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
  *  阻断依赖它的对象，模拟科技树不同分支）。
@@ -5053,7 +4498,7 @@ export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"
 } }) & { "add-milestone"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; "set-value"?: never; planning?: never } | ({ planning: PlanningAction_Deserialize }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; "set-value"?: never };
 
 /**  项目和工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
-export type SettingAction_Serialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "process_filters"; value: ProcessFilter_Serialize[] } | { field: "orbital_links"; value: OrbitalLink<Location_Serialize>[] | null } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
+export type SettingAction_Serialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "connections"; value: Connection_Serialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "process_filters"; value: ProcessFilter_Serialize[] } | { field: "orbital_links"; value: OrbitalLink<Location_Serialize>[] | null } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
 /**
  *  添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
  *  阻断依赖它的对象，模拟科技树不同分支）。
@@ -5088,7 +4533,7 @@ export type SettingAction_Serialize = ({ "set-value": { field: "major_quality"; 
  *  Only the stable name appears on the wire. Other metadata is provided
  *  by the host, never by an incoming message.
  */
-export type SettingKey = "major_quality" | "quality_limit" | "time_scale" | "solver" | "all_accessible" | "milestones" | "infinite_levels" | "ignore_productivity" | "mining_productivity" | "recipe_productivity" | "preserve_existing_mechanics" | "ignore_surface_conditions" | "alternative_count" | "machine_preferences" | "process_filters" | "orbital_links" | "enumerate_modules" | "enumerate_beacons" | "reactor_neighbours" | "orbital_transport_costs";
+export type SettingKey = "major_quality" | "quality_limit" | "time_scale" | "solver" | "all_accessible" | "milestones" | "connections" | "infinite_levels" | "ignore_productivity" | "mining_productivity" | "recipe_productivity" | "preserve_existing_mechanics" | "ignore_surface_conditions" | "alternative_count" | "machine_preferences" | "process_filters" | "orbital_links" | "enumerate_modules" | "enumerate_beacons" | "reactor_neighbours" | "orbital_transport_costs";
 
 /**
  *  Detached frozen value. The type-erased boundary is private; all writes
@@ -5100,7 +4545,7 @@ export type SettingValue = SettingValue_Serialize | SettingValue_Deserialize;
  *  Detached frozen value. The type-erased boundary is private; all writes
  *  pair the component with its own concrete payload before erasure.
  */
-export type SettingValue_Deserialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Deserialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Deserialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Deserialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "machine_preferences"; value: {
+export type SettingValue_Deserialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Deserialize[] } | { field: "connections"; value: Connection_Deserialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Deserialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Deserialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "machine_preferences"; value: {
 	id: string,
 	quality: string,
 }[] } | { field: "process_filters"; value: ProcessFilter_Deserialize[] } | { field: "orbital_links"; value: {
@@ -5115,7 +4560,7 @@ export type SettingValue_Deserialize = { field: "major_quality"; value: string }
  *  Detached frozen value. The type-erased boundary is private; all writes
  *  pair the component with its own concrete payload before erasure.
  */
-export type SettingValue_Serialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Serialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Serialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Serialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "machine_preferences"; value: {
+export type SettingValue_Serialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Serialize[] } | { field: "connections"; value: Connection_Serialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Serialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Serialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "machine_preferences"; value: {
 	id: string,
 	quality: string,
 }[] } | { field: "process_filters"; value: ProcessFilter_Serialize[] } | { field: "orbital_links"; value: {
@@ -5136,91 +4581,6 @@ export type ShadowPrice_Deserialize = {
 export type ShadowPrice_Serialize = {
 	resource: Resource_Serialize,
 	price: number | null,
-};
-
-export type SheetChoice = {
-	value: string,
-	title: string,
-};
-
-export type SheetField = {
-	id: string,
-	title: string,
-	initial: string,
-	/**  Empty text is allowed for an optional input, e.g. an uncapped limit. */
-	optional: boolean,
-	input: CellInput,
-};
-
-export type SheetGroup = SheetGroup_Serialize | SheetGroup_Deserialize;
-
-export type SheetGroup_Deserialize = {
-	id: string,
-	title: string,
-	description: string,
-	fields: SheetField[],
-	rows: SheetRow[],
-	/**  Label for inserting a record. None for a fixed set of rows. */
-	add?: string | null,
-	expanded: boolean,
-};
-
-export type SheetGroup_Serialize = {
-	id: string,
-	title: string,
-	description: string,
-	fields: SheetField[],
-	rows: SheetRow[],
-	/**  Label for inserting a record. None for a fixed set of rows. */
-	add: string | null,
-	expanded: boolean,
-};
-
-/**
- *  An explanation does not grant edit authority. An existing row may only
- *  be revealed. A suggested insertion always needs explicit confirmation.
- */
-export type SheetHint = SheetHint_Serialize | SheetHint_Deserialize;
-
-/**
- *  An explanation does not grant edit authority. An existing row may only
- *  be revealed. A suggested insertion always needs explicit confirmation.
- */
-export type SheetHint_Deserialize = {
-	label: string,
-	group: string,
-	row?: string | null,
-	initial: { [key in string]: string },
-};
-
-/**
- *  An explanation does not grant edit authority. An existing row may only
- *  be revealed. A suggested insertion always needs explicit confirmation.
- */
-export type SheetHint_Serialize = {
-	label: string,
-	group: string,
-	row: string | null,
-	initial: { [key in string]: string },
-};
-
-export type SheetProblem = SheetProblem_Serialize | SheetProblem_Deserialize;
-
-export type SheetProblem_Deserialize = {
-	message: string,
-	hints: SheetHint_Deserialize[],
-};
-
-export type SheetProblem_Serialize = {
-	message: string,
-	hints: SheetHint_Serialize[],
-};
-
-export type SheetRow = {
-	id: string,
-	title: string,
-	values: { [key in string]: string },
-	removable: boolean,
 };
 
 /**
@@ -5393,34 +4753,6 @@ export type SolveError_Serialize = {
 	revision: number,
 	context_generation?: number,
 	diagnostic: Diagnostic_Serialize,
-};
-
-export type SolvePreset = SolvePreset_Serialize | SolvePreset_Deserialize;
-
-export type SolvePreset_Deserialize = {
-	id: string,
-	title: string,
-	description: string,
-	/**  Opaque arguments for this game's native solve. No client-side merging. */
-	input: string,
-	/**
-	 *  Request explicit approval before the first solve of this preset
-	 *  for the current open project (for example a known approximation).
-	 */
-	consent?: string | null,
-};
-
-export type SolvePreset_Serialize = {
-	id: string,
-	title: string,
-	description: string,
-	/**  Opaque arguments for this game's native solve. No client-side merging. */
-	input: string,
-	/**
-	 *  Request explicit approval before the first solve of this preset
-	 *  for the current open project (for example a known approximation).
-	 */
-	consent: string | null,
 };
 
 export type SolveReport = {
@@ -5833,17 +5165,6 @@ export type TileCapabilities_Serialize = {
 
 export type TimeScale = "seconds" | "minutes" | "hours";
 
-/**
- *  Only exceptions to host discovery travel with a document. A provider
- *  which cannot serve this version stays installed for other documents.
- *  An unavailable default never silently falls back to a different provider.
- */
-export type UnavailableCommand = {
-	capability: string,
-	provider: string,
-	reason: string,
-};
-
 /**  A complete physical preview is independent of document identity. */
 export type UnitExpansion = UnitExpansion_Serialize | UnitExpansion_Deserialize;
 
@@ -5876,8 +5197,6 @@ export type UnitExpansion_Serialize = {
 	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */
 	reception?: ModuleReception,
 };
-
-export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
 export type ValueTerm = ValueTerm_Serialize | ValueTerm_Deserialize;
 
@@ -5946,72 +5265,6 @@ export type WorkingWindow_Serialize = {
 	 */
 	separate: number | null,
 };
-
-/**
- *  All rows in a group use the same fields. Lists are shared, for example
- *  by purchases and deliveries. The first solve preset is the default.
- */
-export type Worksheet = Worksheet_Serialize | Worksheet_Deserialize;
-
-/**
- *  All rows in a group use the same fields. Lists are shared, for example
- *  by purchases and deliveries. The first solve preset is the default.
- */
-export type Worksheet_Deserialize = {
-	presets: SolvePreset_Deserialize[],
-	lists: { [key in string]: SheetChoice[] },
-	groups: SheetGroup_Deserialize[],
-};
-
-/**
- *  All rows in a group use the same fields. Lists are shared, for example
- *  by purchases and deliveries. The first solve preset is the default.
- */
-export type Worksheet_Serialize = {
-	presets: SolvePreset_Serialize[],
-	lists: { [key in string]: SheetChoice[] },
-	groups: SheetGroup_Serialize[],
-};
-
-/**
- *  Desktop snapshot. Keep host-local destinations out of the document and
- *  the portable runtime. Paths change independently of document revision.
- */
-export type WorkspaceSync = WorkspaceSync_Serialize | WorkspaceSync_Deserialize;
-
-/**
- *  Desktop snapshot. Keep host-local destinations out of the document and
- *  the portable runtime. Paths change independently of document revision.
- */
-export type WorkspaceSync_Deserialize = {
-	/**  Read with project bindings, not from the independent context list. */
-	active_context?: string | null,
-	catalog_stamps: ([string, CatalogStamp_Deserialize])[],
-	project_paths: ([ProjectId, string])[],
-} & DocumentSync_Deserialize;
-
-/**
- *  Desktop snapshot. Keep host-local destinations out of the document and
- *  the portable runtime. Paths change independently of document revision.
- */
-export type WorkspaceSync_Serialize = {
-	/**  Read with project bindings, not from the independent context list. */
-	active_context: string | null,
-	catalog_stamps: ([string, CatalogStamp_Serialize])[],
-	project_paths: ([ProjectId, string])[],
-} & DocumentSync_Serialize;
-
-/**
- *  How a document can be changed. The operation, its inputs and the
- *  implementation are all supplied by the game.
- */
-export type WriteMode =
-/**  Read a document-specific form, then submit its answers. */
-"editor" |
-/**  Edit named records next to a live native solve. */
-"worksheet" |
-/**  Run once with the operation input and review the exact native draft. */
-"proposal";
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

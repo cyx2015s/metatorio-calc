@@ -15,7 +15,7 @@ fn prepare(mut document: AppDocument) -> Result<Runtime, Box<dyn std::error::Err
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     runtime.install_context(
         "test".into(),
-        metatorio_shell::app::load_store_from_dump(&dump).unwrap(),
+        metatorio_factorio_host::app::load_store_from_dump(&dump).unwrap(),
     )?;
     Ok(runtime)
 }

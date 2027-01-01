@@ -1,5 +1,5 @@
 // Optional METATORIO_WEBVIEW_QUOTES=1 stage of desktop-smoke.cjs.
-// Same physical model as metatorio-shell's quote_windows.rs. Seven distinct
+// Same physical model as metatorio-factorio-host's quote_windows.rs. Seven distinct
 // modules plus empty slots in an eight-slot machine give C(15,7) = 6435 rows.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

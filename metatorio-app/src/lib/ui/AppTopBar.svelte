@@ -286,7 +286,7 @@
           <button onclick={() => { projectMenuOpen = false; onRenameProject(); }}>重命名项目…</button>
           <button
             disabled={runtime.busy}
-            title={runtime.projectSavePath(currentProject.id) ? `保存到 ${runtime.projectSavePath(currentProject.id)}（Ctrl+S）` : "保存项目（首次保存会询问位置 · Ctrl+S）"}
+            title={runtime.projectSaveName(currentProject.id) ? `保存到 ${runtime.projectSaveName(currentProject.id)}（Ctrl+S）` : "保存项目（首次保存会询问位置 · Ctrl+S）"}
             onclick={() => {
               projectMenuOpen = false;
               if (onSaveProject) onSaveProject();

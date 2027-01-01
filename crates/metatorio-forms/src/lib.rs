@@ -45,6 +45,7 @@ fn check_cancelled() -> Result<(), Error> {
 metatorio_json::json_record! {
     #[cfg_attr(feature = "specta", derive(specta::Type))]
     #[derive(Clone, Debug, Eq, PartialEq)]
+    #[cfg_attr(feature="schema",derive(schemars::JsonSchema))]
     #[serde(rename = "FormChange")]
     pub struct Change {
         pub id: String,

@@ -60,7 +60,7 @@ pub async fn open_game_document(
     let document = document.resolve(|file| ChosenDocument::resolve(&app, file))?;
     let id = game.clone();
     metatorio_workspace::open_local_game_document(
-        documents.new_tab(),
+        &documents,
         run_id,
         game,
         document,
@@ -152,4 +152,51 @@ pub async fn query_game_document(
 #[specta::specta]
 pub fn cancel_analysis(documents: Documents<'_>, run_id: String) -> Result<(), String> {
     documents.tasks().cancel(&run_id)
+}
+
+/// Snapshot all open documents, including any live editor registrations.
+#[tauri::command]
+#[specta::specta]
+pub async fn workspace_tabs(
+    documents: Documents<'_>,
+) -> Result<metatorio_workspace::WorkspaceTabs, String> {
+    let host = documents.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || host.read_tabs())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+struct ExitReservation(#[allow(dead_code)] metatorio_workspace::WorkspaceExit);
+impl tauri::Resource for ExitReservation {}
+
+#[tauri::command]
+#[specta::specta]
+pub fn prepare_workspace_exit(
+    app: tauri::AppHandle,
+    documents: Documents<'_>,
+    expected: Vec<metatorio_workspace::TabStamp>,
+) -> Result<u32, String> {
+    let guard = documents.prepare_exit(&expected)?;
+    Ok(app.resources_table().add(ExitReservation(guard)))
+}
+
+/// PNG payloads are fetched lazily, outside the document lock. Base64 keeps
+/// the typed webview contract compact without a filesystem/URL interface.
+#[tauri::command]
+#[specta::specta]
+pub async fn document_asset(
+    documents: Documents<'_>,
+    game: String,
+    scope: String,
+    key: metatorio_games::AssetKey,
+) -> Result<Option<String>, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let host = documents.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(host
+            .asset(&game, &scope, &key)?
+            .map(|bytes| STANDARD.encode(bytes)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

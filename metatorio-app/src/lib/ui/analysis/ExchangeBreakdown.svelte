@@ -5,6 +5,8 @@
   import { runtime } from "../../runtime/store.svelte";
   import type {
     ActivityBound_Serialize as Bound, ActivityConstraint_Serialize as Row,
+  } from "../../runtime/activity-bindings";
+  import type {
     ExchangePort_Serialize as Port, FactoryExchangeOutput_Serialize as Output,
   } from "../../runtime/bindings";
   import { budgetText, fmt, qualityName, resourceLabel } from "./analysis";

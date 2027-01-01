@@ -179,6 +179,7 @@ pub(super) fn entry(
     ui: &mut Ui,
     row: Row<'_>,
     store: Option<&metatorio_data::store::PrototypeStore>,
+    icons: Option<&mut crate::assets::Icons>,
     selected: bool,
     size: Vec2,
 ) -> Response {
@@ -204,6 +205,17 @@ pub(super) fn entry(
     } else if response.hovered() || response.has_focus() {
         p.rect_filled(rect, 4., Color32::from_rgb(229, 237, 241));
     }
+    let mut left = 10.;
+    if let Some(icons) = icons
+        && let Some(key) = row_icon(row)
+    {
+        let area = egui::Rect::from_center_size(
+            pos2(rect.left() + 22., rect.center().y),
+            Vec2::splat(24.),
+        );
+        icons.paint(ui, area, &key);
+        left += 30.;
+    }
     let foreground = if !row.enabled {
         ui.visuals().weak_text_color()
     } else if selected {
@@ -217,12 +229,12 @@ pub(super) fn entry(
     ] {
         let mut job =
             LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(font), color);
-        job.wrap.max_width = (size.x - 19.).max(1.);
+        job.wrap.max_width = (size.x - left - 9.).max(1.);
         job.wrap.max_rows = 1;
         job.wrap.break_anywhere = true;
         let galley = p.layout_job(job);
         let pos = pos2(
-            rect.left() + 10.,
+            rect.left() + left,
             rect.center().y + dy - galley.size().y / 2.,
         );
         p.galley(pos, galley, color);
@@ -232,4 +244,22 @@ pub(super) fn entry(
         ui.label(detail);
         ui.weak(format!("机制 #{}", row.id.0));
     })
+}
+
+fn row_icon(row: Row<'_>) -> Option<metatorio_games::AssetKey> {
+    use metatorio_games::AssetKey;
+    use metatorio_runtime::editor::{Reference, form};
+    let fields = row.content;
+    let primary = form(fields.kind)?.selectors.first()?;
+    if let Some(reference) = primary.reference(fields) {
+        let id = match reference {
+            Reference::Name(name, _) => name,
+            Reference::Graded(id, _) => &id.id,
+        };
+        return Some(AssetKey::new(primary.group().key(), id));
+    }
+    fields
+        .machine
+        .map(|v| AssetKey::new("entity", &v.id))
+        .or_else(|| fields.item.map(|v| AssetKey::new("item", &v.id)))
 }

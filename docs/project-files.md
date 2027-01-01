@@ -167,15 +167,15 @@ fn export_copy(
 
 - 导出整个非空工作区时，可把 `frame.export_document()` 交给 `stage_document_file` 或 `write_document_file`，两者都会按实际内容重新计算文件能力。空项目列表会在写入前被拒绝。外部工具若已解码 v2 的工厂品质字段，写入时会在副本上迁移。混用旧品质字段与新覆盖设置会报错。只要单个项目的传输对象时用 `frame.export_project(id)`。
 - `write_document_file` 和 `runtime.save_document_file(project, path)` 允许替换目标，后者成功时还会标记项目已保存。直接调用这些接口不会执行宿主的路径归属、合集和外部修改检查。`runtime.mark_saved(project)` 与 `runtime.mark_unsaved(project)` 只改内存标记。自建异步写入器要在发布前复核工作区与目标文件，再核对写入的项目版本后更新保存状态。
-- [宿主文件队列](../crates/metatorio-shell/src/app/project_io.rs)串行处理打开、保存和路径切换。排队前记录工作区和项目实体的代次，到达队首后才固定要写出的内容。先在目标目录生成并刷新临时文件，核对磁盘和当前路径的归属，再替换文件并更新绑定。关闭后撤销恢复的项目有新代次，旧写入不能复活。自动保存和另存为都复核字节数和内容指纹，能发现同长度、同时间戳的改写。检查与替换之间仍有很短的并发窗口，请避免多个进程同时编辑一份文件。
-- [桌面启动请求](../metatorio-app/src-tauri/src/project_files.rs)用 `OpenRequests` 暂存文件路径，前端初始化后在 [`openProjectPath`](../metatorio-app/src/lib/runtime/store.svelte.ts) 串行处理。GUI 和 MCP 都使用宿主的 `open_project_file`，按规范路径复用已打开的项目。
+- [宿主文件队列](../crates/metatorio-factorio-host/src/app/project_io.rs)串行处理打开、保存和路径切换。排队前记录工作区和项目实体的代次，到达队首后才固定要写出的内容。先在目标目录生成并刷新临时文件，核对磁盘和当前路径的归属，再替换文件并更新绑定。关闭后撤销恢复的项目有新代次，旧写入不能复活。自动保存和另存为都复核字节数和内容指纹，能发现同长度、同时间戳的改写。检查与替换之间仍有很短的并发窗口，请避免多个进程同时编辑一份文件。
+- [桌面启动请求](../crates/metatorio-factorio-tauri/src/project_files.rs)用 `OpenRequests` 暂存文件路径，前端初始化后在 [`openProjectPath`](../metatorio-app/src/lib/runtime/store.svelte.ts) 串行处理。GUI 和 MCP 都使用宿主的 `open_project_file`，按规范路径复用已打开的项目。
 
 ## 验证入口
 
-以下命令在仓库根目录运行，覆盖[文件解析与编号](../crates/metatorio-runtime/tests/project_files.rs)、[能力声明与迁移](../crates/metatorio-runtime/tests/scoped_project_files.rs)、[外供价格](../crates/metatorio-runtime/tests/external_prices.rs)和[保存并发与冲突](../crates/metatorio-shell/src/app/project_io/tests.rs)。[旧版品质与燃料](../crates/metatorio-runtime/src/migrate/legacy_tests.rs)另有迁移测试。[界面测试](../metatorio-app/tests/project-files-browser.cjs)需安装前端依赖、Playwright 和 Chromium，使用模拟 IPC 检查批量打开、选择保持和缺失上下文提示。Windows 安装包的文件关联需单独验证。
+以下命令在仓库根目录运行，覆盖[文件解析与编号](../crates/metatorio-runtime/tests/project_files.rs)、[能力声明与迁移](../crates/metatorio-runtime/tests/scoped_project_files.rs)、[外供价格](../crates/metatorio-runtime/tests/external_prices.rs)和[保存并发与冲突](../crates/metatorio-factorio-host/src/app/project_io/tests.rs)。[旧版品质与燃料](../crates/metatorio-runtime/src/migrate/legacy_tests.rs)另有迁移测试。[界面测试](../metatorio-app/tests/project-files-browser.cjs)需安装前端依赖、Playwright 和 Chromium，使用模拟 IPC 检查批量打开、选择保持和缺失上下文提示。Windows 安装包的文件关联需单独验证。
 
 ```sh
 cargo test --locked -p metatorio-runtime --test project_files --test scoped_project_files --test external_prices
-cargo test --locked -p metatorio-shell --lib app::project_io::tests
+cargo test --locked -p metatorio-factorio-host --lib app::project_io::tests
 pnpm --dir metatorio-app test:project-files-browser
 ```

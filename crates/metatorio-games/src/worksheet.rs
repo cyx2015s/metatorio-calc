@@ -118,6 +118,8 @@ pub struct SolvePreset {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Serialize)]
 pub struct SheetChoice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<crate::AssetKey>,
     pub value: String,
     pub title: String,
 }

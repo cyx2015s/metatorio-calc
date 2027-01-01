@@ -1,0 +1,55 @@
+[package]
+name = "metatorio-factorio-host"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Live Factorio editor, catalogue, import and command providers"
+
+[features]
+mcp = ["dep:metatorio-game-mcp", "dep:rmcp"]
+specta = ["dep:specta", "metatorio-extensions/specta", "metatorio-games/specta", "metatorio-workspace/specta", "metatorio-runtime/specta", "metatorio-core/specta", "metatorio-data/specta", "metatorio-activity-io/specta"]
+default = ["all-lp"]
+all-lp = ["clarabel", "highs", "microlp", "soplex"]
+clarabel = ["metatorio-solver/clarabel", "metatorio-runtime/clarabel", "metatorio-activity-io/clarabel"]
+highs = ["metatorio-bundle/highs", "metatorio-solver/highs", "metatorio-runtime/highs", "metatorio-activity-io/highs"]
+microlp = ["metatorio-solver/microlp", "metatorio-runtime/microlp", "metatorio-activity-io/microlp"]
+soplex = ["metatorio-solver/soplex", "metatorio-runtime/soplex", "metatorio-activity-io/soplex"]
+
+[dependencies]
+metatorio-game-mcp = { path = "../metatorio-game-mcp", optional = true }
+metatorio-extensions.workspace = true
+metatorio-json.workspace = true
+metatorio-games.workspace = true
+metatorio-workspace.workspace = true
+metatorio-tasks = { workspace = true, features = ["host"] }
+specta = { workspace = true, optional = true }
+metatorio-core = { path = "../metatorio-core" }
+metatorio-data = { path = "../metatorio-data" }
+metatorio-icons = { path = "../metatorio-icons" }
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, features=["host"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+dunce = "1"
+base64 = "0.22"
+schemars = { version = "1", features = ["chrono04"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+png = "0.18"
+tempfile = "3"
+rmcp = { version = "3.2", default-features = false, features = ["server", "macros"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+ecs-app.workspace = true
+metatorio-game-mcp = { path = "../metatorio-game-mcp", features = ["activities"] }
+metatorio-workspace = { workspace = true, features = ["file-test-hook"] }
+metatorio-factorio-network = { path = "../metatorio-factorio-network", default-features = false }
+metatorio-bundle = { workspace = true, features = ["product"] }
+metatorio-factorio-browser.workspace = true
+metatorio-factorio-recommend.workspace = true
+metatorio-foundry = { path = "../metatorio-foundry", default-features = false }
+metatorio-factorio-insights = { path = "../metatorio-factorio-insights" }

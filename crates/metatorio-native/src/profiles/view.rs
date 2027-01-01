@@ -1,7 +1,7 @@
 use super::*;
 use crate::editor::ACCENT;
 use egui::{Button, Label, RichText, ScrollArea, TextEdit, Ui};
-use metatorio_shell::profiles::ProfileOption;
+use metatorio_factorio_host::profiles::ProfileOption;
 
 fn title<'a>(row: &'a ProfileOption, value: &'a str) -> &'a str {
     if let FieldKind::Choice { options } = &row.field.kind

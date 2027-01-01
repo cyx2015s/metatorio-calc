@@ -25,9 +25,6 @@ pub struct DocumentSync {
     pub inspection_catalog: Vec<crate::settings::InspectionControl>,
     pub revision: u64,
     pub history: HistoryStatus,
-    /// Projects still awaiting a confirmed save. Writes can finish without
-    /// advancing revision, so Current and every incremental reply include it.
-    pub dirty_projects: Vec<ProjectId>,
     /// Project IDs paired with their effective in-memory game version.
     /// No entry for unavailable games or a standalone document-only reader.
     pub context_generations: Vec<(ProjectId, u64)>,
@@ -131,7 +128,6 @@ impl RuntimeState {
         let world = self.world.clone();
         let revision = self.session.revision;
         let history = self.history_status();
-        let dirty_projects = self.session.dirty_projects.iter().copied().collect();
         let delta = base
             .filter(|&b| b != revision)
             .map_or(Delta::Full, |b| self.history.delta_since(b));
@@ -157,7 +153,6 @@ impl RuntimeState {
                 },
                 revision,
                 history,
-                dirty_projects,
                 context_generations: Vec::new(),
                 solve_generations,
                 update,

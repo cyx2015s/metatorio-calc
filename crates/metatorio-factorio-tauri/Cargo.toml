@@ -1,0 +1,22 @@
+[package]
+name = "metatorio-factorio-tauri"
+version = "0.1.0"
+edition = "2024"
+description = "Tauri commands and events for the Metatorio Factorio editor"
+license = "MIT"
+
+[features]
+activities = ["metatorio-game-tauri/activities"]
+
+[dependencies]
+metatorio-core = { path = "../metatorio-core", features = ["specta"] }
+metatorio-factorio-host = { path = "../metatorio-factorio-host", default-features = false, features = ["specta"] }
+metatorio-forms = { workspace = true, features = ["specta"] }
+metatorio-game-tauri = { path = "../metatorio-game-tauri" }
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false, features = ["specta"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+specta.workspace = true
+tauri = "2"
+tauri-plugin-dialog = "2"
+tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }

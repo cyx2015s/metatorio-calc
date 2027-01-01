@@ -2,7 +2,7 @@
 //! and format the requested preview in one place for both UIs.
 use crate::{Document, model::Answer};
 use ecs_app::Slot;
-use metatorio_games::{Editor, ReportIcon, ReportView, Selected, Service};
+use metatorio_games::{AssetKey, Assets, Editor, ReportView, Selected, Service};
 use std::sync::Arc;
 
 /// Native tables have independent ID spaces. Fractionation is a recipe.
@@ -14,36 +14,39 @@ pub enum IconKind {
     Technology,
 }
 
+impl IconKind {
+    pub(crate) fn namespace(self) -> &'static str {
+        match self {
+            Self::Item => "item",
+            Self::Recipe => "recipe",
+            Self::Vein => "vein",
+            Self::Technology => "technology",
+        }
+    }
+}
+
 /// Cloned snapshots share only their installation's reader. Answers and
 /// saved projects carry neither the reader nor the image bytes.
 #[derive(Clone)]
 pub(crate) enum Images {
     None,
     #[cfg(feature = "installation")]
-    Local(Arc<std::sync::Mutex<crate::installation::Icons>>),
+    Local(Assets),
     #[cfg(feature = "installation")]
     Unavailable(Arc<str>),
 }
 
 impl Images {
-    #[cfg(feature = "installation")]
-    pub(crate) fn local(reader: crate::installation::Icons) -> Self {
-        Self::Local(Arc::new(std::sync::Mutex::new(reader)))
+    pub(crate) fn assets(&self) -> Option<&Assets> {
+        match self {
+            #[cfg(feature = "installation")]
+            Self::Local(assets) => Some(assets),
+            _ => None,
+        }
     }
 
-    pub(crate) fn get(&self, kind: IconKind, id: i32) -> Result<Option<ReportIcon>, String> {
-        #[cfg(feature = "installation")]
-        if let Self::Local(reader) = self {
-            let pixels = reader
-                .lock()
-                .map_err(|_| "图标读取器不可用")?
-                .rgba80(kind, id)?
-                .ok_or_else(|| format!("原版目录缺少图标 {kind:?} {id}"))?;
-            return ReportIcon::rgba(80, 80, pixels).map(Some);
-        }
-        #[cfg(not(feature = "installation"))]
-        let _ = (kind, id);
-        Ok(None)
+    pub(crate) fn get(&self, kind: IconKind, id: i32) -> Option<AssetKey> {
+        self.assets().map(|_| AssetKey::new(kind.namespace(), id))
     }
 }
 

@@ -5,6 +5,7 @@ use crate::{
     catalog::{Extraction, Item, Miner, Vein},
     model::{Gap, Solve},
     order::{Coverage, Deposit, Draft, Line, Replay, RuleChange, Site, Supply, Target, Update},
+    report::IconKind,
 };
 use ecs_app::App;
 use metatorio_games::{
@@ -21,6 +22,19 @@ use std::{
 };
 
 mod access;
+
+fn prototype_choice(
+    doc: &Document,
+    kind: IconKind,
+    id: i32,
+    title: impl Into<String>,
+) -> SheetChoice {
+    SheetChoice {
+        value: id.to_string(),
+        title: title.into(),
+        icon: doc.images.get(kind, id),
+    }
+}
 
 pub struct Planning;
 pub trait Planner: Send + Sync {
@@ -145,6 +159,8 @@ impl Planner for Order {
         let world = doc.project().world();
         let rules = doc.project().rules();
         let item_choices = access::choices(
+            doc,
+            IconKind::Item,
             doc.catalog()
                 .world()
                 .iter::<Item>()
@@ -427,20 +443,14 @@ fn sites(doc: &Document, sheet: &mut Worksheet) -> Result<(), String> {
         .world()
         .iter::<Vein>()
         .filter(|(_, v)| v.product != 1007)
-        .map(|(_, v)| SheetChoice {
-            value: v.id.to_string(),
-            title: v.name.clone(),
-        })
+        .map(|(_, v)| prototype_choice(doc, IconKind::Vein, v.id, v.name.as_str()))
         .collect();
     sheet.lists.insert("veins".into(), choices);
     let oceans = [1000, 1116]
         .into_iter()
         .filter_map(|i| doc.catalog().item(i).ok())
         .filter(|it| it.fluid)
-        .map(|i| SheetChoice {
-            value: i.id.to_string(),
-            title: i.name.clone(),
-        })
+        .map(|i| prototype_choice(doc, IconKind::Item, i.id, i.name.as_str()))
         .collect();
     sheet.lists.insert("oceans".into(), oceans);
     let positions = || Field::number("positions", "位置上限", "台", "", true);

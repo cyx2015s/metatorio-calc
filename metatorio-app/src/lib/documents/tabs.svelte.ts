@@ -1,10 +1,9 @@
 import { getContext, setContext } from "svelte";
-import { windowExit } from "./exit.svelte";
+import { SvelteMap } from "svelte/reactivity";
 import type { InitialGame } from "$lib/runtime/game-bindings";
+import { windowExit } from "./exit.svelte";
+import { gameTabs, installedGame } from "./session.svelte";
 
-// The active editor supplies the commands, including its own draft policy.
-// Keep the toolbar and shortcuts on the same live accessors, never on a
-// cached session token or the last editor to finish a background task.
 export type Actions = {
   readonly undo?: () => void;
   readonly redo?: () => void;
@@ -23,13 +22,15 @@ export type Pane = {
   readonly busy: boolean;
 };
 
+// A mounted editor can render several tabs in the same component. It
+// supplies commands and local drafts. The host supplies the documents.
 type Editor = {
-  readonly pages: readonly (Pane & {
-    id: number;
-    selected: boolean;
-    select: () => void;
-  })[];
-  readonly actions: Actions;
+  selection: string | null;
+  select(id: string): void;
+  busy(id: string | null): boolean;
+  draft(id: string): boolean;
+  changed(revision: number): void;
+  actions: Actions;
 };
 
 export class DocumentTab {
@@ -43,12 +44,53 @@ export function documentTabs(): DocumentTabs {
 }
 
 export class DocumentTabs {
+  readonly exit = windowExit();
+  readonly editors = new SvelteMap<string, Editor>();
   items = $state.raw<DocumentTab[]>([]);
-  current = $state.raw<DocumentTab | null>(null);
-  editor = $state.raw<Editor | null>(null);
+  current = $state.raw<DocumentTab | string | null>(null);
+  #serial = 0;
+
+  constructor() {
+    setContext(key, this);
+  }
 
   get active() {
-    return this.current ? this.current.pane : this.editor?.actions;
+    const view = this.current;
+    return typeof view === "string" ? this.editors.get(view)?.actions : view?.pane;
+  }
+
+  get pages() {
+    const pages: (Pane & { key: string; selected: boolean; select(): void })[] = [];
+    for (const [game, view] of this.editors) {
+      const tabs = gameTabs(game);
+      // Keep an empty editor accessible so it can create its first document.
+      for (const tab of tabs.length ? tabs : [null]) {
+        const id = tab?.id ?? null;
+        pages.push({
+          key: JSON.stringify([game, id]),
+          title: tab?.title || "项目", game: installedGame(game)?.label ?? game,
+          modified: !!tab && (tab.modified || view.draft(tab.id)),
+          busy: view.busy(id),
+          selected: this.current === game && (id === null || view.selection === id),
+          select: () => {
+            if (id !== null) view.select(id);
+            this.current = game;
+          },
+        });
+      }
+    }
+    for (const tab of this.items) {
+      const pane = tab.pane;
+      if (pane) pages.push({
+        key: String(tab.id), title: pane.title, game: pane.game, busy: pane.busy, modified: pane.modified,
+        selected: tab === this.current, select: () => { this.current = tab; },
+      });
+    }
+    return pages;
+  }
+
+  acceptsFiles(game: string) {
+    return this.current === game && !this.exit.busy && !this.exit.question;
   }
 
   keydown(event: KeyboardEvent) {
@@ -73,17 +115,6 @@ export class DocumentTabs {
     else (key === "y" || event.shiftKey ? active.redo : active.undo)?.();
   }
 
-  readonly exit = windowExit();
-  #serial = 0;
-
-  constructor() {
-    setContext(key, this);
-  }
-
-  get acceptsWorkspaceFiles() {
-    return !this.current && !this.exit.busy && !this.exit.question;
-  }
-
   add(initial: InitialGame | null = null) {
     const tab = new DocumentTab(++this.#serial, initial);
     this.items = [...this.items, tab];
@@ -94,6 +125,7 @@ export class DocumentTabs {
     const index = this.items.indexOf(tab);
     if (index === -1) return;
     this.items = this.items.filter(item => item !== tab);
-    if (this.current === tab) this.current = this.items[index] ?? this.items[index - 1] ?? null;
+    if (this.current === tab)
+      this.current = this.items[index] ?? this.items[index - 1] ?? this.editors.keys().next().value ?? null;
   }
 }

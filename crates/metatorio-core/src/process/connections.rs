@@ -19,14 +19,14 @@ pub struct Relation {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    #[cfg_attr(feature = "specta", specta(type = ResourceId))]
+    #[cfg_attr(feature = "specta", specta(type = Option<ResourceId>))]
     pub from_class: Option<ResourceId>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    #[cfg_attr(feature = "specta", specta(type = ResourceId))]
+    #[cfg_attr(feature = "specta", specta(type = Option<ResourceId>))]
     pub to_class: Option<ResourceId>,
 }
 

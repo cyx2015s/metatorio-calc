@@ -8,7 +8,7 @@ use tauri_plugin_dialog::DialogExt;
 
 #[derive(serde::Serialize, specta::Type)]
 pub struct InitialGame {
-    pub game: String,
+    pub game: Option<String>,
     pub source: Option<ChosenDocument>,
 }
 
@@ -41,7 +41,7 @@ impl ChosenDocument {
 }
 
 struct Launch {
-    game: String,
+    game: Option<String>,
     file: Option<PathBuf>,
 }
 
@@ -49,6 +49,13 @@ struct Launch {
 pub struct StartupDocument(Mutex<Option<Launch>>);
 
 impl StartupDocument {
+    pub fn chooser() -> Self {
+        Self(Mutex::new(Some(Launch {
+            game: None,
+            file: None,
+        })))
+    }
+
     pub fn new(games: &Games, game: String, file: Option<PathBuf>) -> Result<Self, String> {
         games.companion(&game)?;
         if let Some(path) = &file
@@ -56,7 +63,10 @@ impl StartupDocument {
         {
             return Err(format!("找不到文档文件 {}", path.display()));
         }
-        Ok(Self(Mutex::new(Some(Launch { game, file }))))
+        Ok(Self(Mutex::new(Some(Launch {
+            game: Some(game),
+            file,
+        }))))
     }
 
     pub(crate) fn take(&self, app: &AppHandle) -> Result<Option<InitialGame>, String> {

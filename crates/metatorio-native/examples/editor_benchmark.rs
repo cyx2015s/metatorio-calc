@@ -3,7 +3,7 @@
 use egui::{Context, RawInput, Rect, Vec2};
 use metatorio_native::{configure, editor::Editor, project::View, scenario};
 use metatorio_runtime::Runtime;
-use metatorio_shell::app::load_store_from_dump;
+use metatorio_factorio_host::app::load_store_from_dump;
 use std::{collections::BTreeMap, error::Error, hint::black_box, path::Path, time::Instant};
 
 fn frame(ctx: &Context, editor: &mut Editor, view: &View) -> (usize, usize) {

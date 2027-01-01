@@ -5,6 +5,7 @@
 //! A path is owned by a live binding, not by a name in a UI or a game file.
 //! The queue only holds weak reservations. Undoable collections may keep
 //! theirs while a project is hidden. The host never hands a path to a game.
+use crate::{DocumentFile, Editor};
 use metatorio_games::ReplacementCheck;
 use std::{
     fs::{self, File},
@@ -16,8 +17,10 @@ use tempfile::NamedTempFile;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use xxhash_rust::xxh3::{Xxh3Default, xxh3_128};
 
+mod sources;
 #[cfg(windows)]
 mod windows;
+pub use sources::Sources;
 #[cfg(all(windows, feature = "file-test-hook"))]
 #[doc(hidden)]
 pub static BEFORE_REPLACE: std::sync::OnceLock<fn(&Path)> = std::sync::OnceLock::new();
@@ -42,16 +45,23 @@ impl FileQueue {
     }
 }
 
+/// A newly reserved path has a unique lifetime. Association checks and
+/// confirmation stamps never compare display names or disclose paths.
+struct Claim {
+    id: crate::Publication,
+    path: PathBuf,
+}
+
 #[derive(Default)]
 pub struct Directory {
-    paths: Vec<Weak<Path>>,
+    paths: Vec<Weak<Claim>>,
     checks: Arc<[ReplacementCheck]>,
 }
 
 /// Opaque authority to bind the name. An independent open cannot claim
 /// another editor's file, including via a canonical alias.
 pub struct Reservation {
-    path: Arc<Path>,
+    claim: Arc<Claim>,
     checks: Arc<[ReplacementCheck]>,
 }
 
@@ -64,10 +74,10 @@ impl Directory {
     ) -> Result<Reservation, String> {
         self.paths.retain(|owner| owner.strong_count() != 0);
         for owner in self.paths.iter().filter_map(Weak::upgrade) {
-            if *owner == *path {
-                if current.is_some_and(|binding| binding.owns(&owner)) {
+            if owner.path == path {
+                if current.is_some_and(|binding| binding.claim.id == owner.id) {
                     return Ok(Reservation {
-                        path: owner,
+                        claim: owner,
                         checks: self.checks.clone(),
                     });
                 }
@@ -77,10 +87,13 @@ impl Directory {
                 ));
             }
         }
-        let path: Arc<Path> = path.into();
-        self.paths.push(Arc::downgrade(&path));
+        let claim = Arc::new(Claim {
+            id: crate::Publication::issue()?,
+            path: path.to_owned(),
+        });
+        self.paths.push(Arc::downgrade(&claim));
         Ok(Reservation {
-            path,
+            claim,
             checks: self.checks.clone(),
         })
     }
@@ -89,16 +102,65 @@ impl Directory {
 /// Keep the original bytes' stamp even if importing remapped IDs or
 /// normalized the document. No write authority is derived from serialization.
 pub struct Binding {
-    path: Arc<Path>,
+    claim: Arc<Claim>,
     version: DiskVersion,
+    protected: bool,
+    selection: Option<String>,
+    error: Option<String>,
 }
 
 impl Binding {
-    fn owns(&self, path: &Arc<Path>) -> bool {
-        Arc::ptr_eq(&self.path, path)
+    fn new(claim: Arc<Claim>, version: DiskVersion) -> Self {
+        Self {
+            claim,
+            version,
+            protected: false,
+            selection: None,
+            error: None,
+        }
     }
+
+    pub fn info(&self) -> DocumentFile {
+        DocumentFile {
+            binding: self.claim.id.wire(),
+            name: self
+                .path()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            protected: self.protected,
+            selection: self.selection.clone(),
+            error: self.error.clone(),
+        }
+    }
+
+    pub fn linked(&self) -> bool {
+        !self.protected
+    }
+
+    pub(super) fn protect(&mut self, protected: bool) {
+        self.protected = protected;
+    }
+
+    pub(super) fn selection(&mut self, selection: String) {
+        self.selection = Some(selection);
+    }
+
+    pub(super) fn failed(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
+    /// Always use the bytes read (or last written) by this editor.
+    pub fn target(&self) -> Option<SaveTarget> {
+        self.linked().then(|| SaveTarget {
+            path: self.claim.path.clone(),
+            bound: Some(self.version),
+        })
+    }
+
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.claim.path
     }
     pub fn version(&self) -> DiskVersion {
         self.version
@@ -107,31 +169,60 @@ impl Binding {
 
 impl Reservation {
     pub fn bind(self, version: DiskVersion) -> Binding {
-        Binding {
-            path: self.path,
-            version,
-        }
+        Binding::new(self.claim, version)
+    }
+}
+
+/// A picker authorizes replacing a selected version. An in-place save
+/// instead requires the original binding, even when the file is absent.
+pub struct SaveTarget {
+    path: PathBuf,
+    bound: Option<DiskVersion>,
+}
+
+impl SaveTarget {
+    pub fn selected(path: PathBuf) -> Self {
+        Self { path, bound: None }
     }
 
-    /// Freeze the destination *before* exporting. The expensive file
-    /// checks remain off the editor lock. A verified replacement is one-use.
-    pub fn prepare(self, target: &Path, bound: Option<DiskVersion>) -> io::Result<WritePlan> {
-        let expected = match bound {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn is_bound(&self) -> bool {
+        self.bound.is_some()
+    }
+
+    /// Resolve the picker and reserve the canonical name before exporting.
+    /// The callback holds the editor lock only for ownership and capture.
+    pub fn prepare<T>(
+        &self,
+        capture: impl FnOnce(&Path) -> Result<(Reservation, T), String>,
+    ) -> Result<(WritePlan, T), String> {
+        let origin = canonical_destination(&self.path).map_err(|e| e.to_string())?;
+        let (reservation, snapshot) = capture(&origin)?;
+        if reservation.claim.path != origin {
+            return Err("保存目标与预留位置不一致".into());
+        }
+        let expected = match self.bound {
             Some(version) => Destination::Bound(version),
-            None => Destination::selected(target)?,
+            None => Destination::selected(&self.path).map_err(|e| e.to_string())?,
         };
-        Ok(WritePlan {
-            target: target.into(),
-            origin: self.path,
-            expected,
-            checks: self.checks,
-        })
+        Ok((
+            WritePlan {
+                target: self.path.clone(),
+                origin: reservation.claim,
+                expected,
+                checks: reservation.checks,
+            },
+            snapshot,
+        ))
     }
 }
 
 pub struct WritePlan {
     target: PathBuf,
-    origin: Arc<Path>,
+    origin: Arc<Claim>,
     expected: Destination,
     checks: Arc<[ReplacementCheck]>,
 }
@@ -169,48 +260,76 @@ impl Staged {
     }
 }
 
-pub struct Checked<'a> {
-    plan: &'a WritePlan,
-    #[cfg(windows)]
-    replace: Option<windows::Replacement>,
-    #[cfg(not(windows))]
-    replace: Option<File>,
-}
+#[cfg(windows)]
+type Existing = windows::Replacement;
+#[cfg(not(windows))]
+type Existing = File;
 
 impl WritePlan {
+    /// Stage next to the canonical destination, even for a picker alias.
+    pub fn path(&self) -> &Path {
+        &self.origin.path
+    }
+
     pub fn unchanged(&self) -> bool {
         matches!(self.existing(), Ok(Some(_)))
     }
 
-    pub fn check(&self) -> io::Result<Checked<'_>> {
+    /// A busy editor invalidates the disk proof. Recheck off-lock, then
+    /// let the editor validate its live owner, publish and update history
+    /// in one critical section. No serialization, hashing or flush there.
+    pub fn commit<T, R>(
+        &self,
+        editor: &Editor<T>,
+        staged: Staged,
+        commit: impl FnOnce(&mut T, Pending<'_>) -> Result<R, String>,
+    ) -> Result<R, String> {
+        editor.commit_after_check(
+            || self.check(),
+            |live, replace| {
+                commit(
+                    live,
+                    Pending {
+                        origin: &self.origin,
+                        replace,
+                        staged,
+                    },
+                )
+            },
+        )
+    }
+
+    fn check(&self) -> io::Result<Option<Existing>> {
         let replace = self.existing()?;
         #[cfg(windows)]
         let replace = replace
-            .map(|f| windows::Replacement::reserve(f, &self.origin))
+            .map(|f| windows::Replacement::reserve(f, self.path()))
             .transpose()?;
-        Ok(Checked {
-            plan: self,
-            replace,
-        })
+        Ok(replace)
     }
 
     fn existing(&self) -> io::Result<Option<File>> {
-        existing_destination(&self.target, &self.origin, self.expected, &self.checks)
+        existing_destination(&self.target, self.path(), self.expected, &self.checks)
     }
 }
 
-impl Checked<'_> {
-    pub fn publish(
-        self,
-        Staged {
+/// One-shot publication, available only inside a checked editor transaction.
+pub struct Pending<'a> {
+    origin: &'a Arc<Claim>,
+    replace: io::Result<Option<Existing>>,
+    staged: Staged,
+}
+
+impl Pending<'_> {
+    pub fn publish(self) -> io::Result<Binding> {
+        let Staged {
             file: staged,
             version,
-        }: Staged,
-    ) -> io::Result<Binding> {
+        } = self.staged;
         // If the picker reached a file through a link, replace the verified
         // target, not the link. The caller already checked this association.
-        let target = &*self.plan.origin;
-        match self.replace {
+        let target = self.origin.path.as_path();
+        match self.replace? {
             None => {
                 staged.persist_noclobber(target).map_err(|e| e.error)?;
             }
@@ -224,10 +343,7 @@ impl Checked<'_> {
         if dunce::canonicalize(target)? != target {
             return Err(io::Error::other("保存后目标位置发生改变，请重新核对文件"));
         }
-        Ok(Binding {
-            path: self.plan.origin.clone(),
-            version,
-        })
+        Ok(Binding::new(self.origin.clone(), version))
     }
 }
 

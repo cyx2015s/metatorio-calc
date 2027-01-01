@@ -1,5 +1,6 @@
 use egui::{Context, Event, FullOutput, ImeEvent, RawInput, Rect, Shape, Vec2};
 use metatorio_core::{LocalActivity, Temperature};
+use metatorio_factorio_host::app;
 use metatorio_native::{
     editor::{Editor, Intent},
     project::{Scope, View},
@@ -11,7 +12,6 @@ use metatorio_runtime::{
     state::read::{ReadScope, ReadSnapshot},
     *,
 };
-use metatorio_shell::app;
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -875,11 +875,22 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
         serde_json::from_slice::<AppDocument>(&saved).unwrap(),
         edited
     );
-    session.open_copy(path.to_string_lossy().into_owned());
+    session.complete_dialog(metatorio_native::session::Dialog::OpenCopy, path.clone());
     finish(&mut session, &ctx);
     let copy = session.editor.current().unwrap();
     assert_ne!(copy.project, ProjectId(1));
-    assert!(app::project_save_path(host.state(), copy.project).is_none());
+    let tabs = host.state().documents().tabs().unwrap();
+    let ticket = |project: ProjectId| {
+        tabs.tabs
+            .iter()
+            .find(|t| t.id == project.0.to_string())
+            .unwrap()
+    };
+    assert!(ticket(copy.project).file.is_none());
+    assert_eq!(
+        ticket(ProjectId(1)).file.as_ref().unwrap().name,
+        "factory.metatorio"
+    );
     assert_eq!(std::fs::read(&path).unwrap(), saved);
 }
 

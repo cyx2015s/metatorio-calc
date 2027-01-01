@@ -2,8 +2,8 @@
 //! verified standalone 80 px textures are supported, not arbitrary sprites.
 use super::serialized::{Archive, Cursor, Result, invalid};
 use crate::{catalog::Data, report::IconKind};
-use metatorio_games::DataRoot;
-use std::{collections::HashMap, io::ErrorKind};
+use metatorio_games::{Assets, DataRoot};
+use std::{collections::HashMap, io::ErrorKind, sync::Mutex};
 
 const TEXTURE_2D: i32 = 28;
 const ROW: usize = 80 * 4;
@@ -74,6 +74,33 @@ pub struct Icons {
 }
 
 impl Icons {
+    /// Only native table keys can address this installation. Release the
+    /// archive lock before encoding the requested texture.
+    pub(super) fn assets(self) -> Assets {
+        use IconKind::{Item, Recipe, Technology, Vein};
+        let reader = Mutex::new(self);
+        Assets::new(move |key| {
+            let Some(kind) = [Item, Recipe, Vein, Technology]
+                .into_iter()
+                .find(|k| k.namespace() == key.kind)
+            else {
+                return Ok(None);
+            };
+            let Ok(id) = key.id.parse() else {
+                return Ok(None);
+            };
+            let pixels = reader
+                .lock()
+                .map_err(|_| "图标读取器不可用")?
+                .rgba80(kind, id)?;
+            pixels
+                .as_deref()
+                .map(png80)
+                .transpose()
+                .map_err(|e| e.to_string())
+        })
+    }
+
     pub fn open(root: &DataRoot) -> std::result::Result<Self, String> {
         Self::with_data(root)
             .map(|(_, icons)| icons)
@@ -137,6 +164,18 @@ impl Icons {
             .map(Some)
             .map_err(|e| format!("无法读取图标 {kind:?} {id}，{e}"))
     }
+}
+
+fn png80(rgba: &[u8]) -> std::result::Result<Vec<u8>, png::EncodingError> {
+    let mut data = Vec::new();
+    let mut encoder = png::Encoder::new(&mut data, 80, 80);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(rgba)?;
+    writer.finish()?;
+    Ok(data)
 }
 
 fn decode(bytes: &[u8]) -> Result<Vec<u8>> {

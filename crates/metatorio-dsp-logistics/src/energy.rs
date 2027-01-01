@@ -89,6 +89,7 @@ fn controls(ctx: Context<'_>, grid: Option<Grid>) -> Result<Option<SettingsRow>,
         .map(|(value, title, _)| SheetChoice {
             value: value.into(),
             title: title.into(),
+            icon: None,
         })
         .collect();
     Ok(Some(SettingsRow {

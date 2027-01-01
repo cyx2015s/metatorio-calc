@@ -7,7 +7,6 @@ mod kiln;
 mod game_session;
 use metatorio_game_mcp::GameServer;
 use metatorio_games::Games;
-use rmcp::ServiceExt;
 use std::process::ExitCode;
 
 #[tokio::main(flavor = "current_thread")]
@@ -22,11 +21,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     };
     let games = metatorio_games::finish(app, Games::assemble)?.with_provider_env()?;
     if mode == "game-stdio" {
-        GameServer::new(games)
-            .serve(rmcp::transport::stdio())
-            .await?
-            .waiting()
-            .await?;
+        metatorio_game_mcp::stdio(GameServer::new(games)).await?;
     } else {
         game_session::run(games, args.next()).await?;
     }

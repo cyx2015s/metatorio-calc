@@ -8,7 +8,7 @@ const {withBrowser} = require('./browser-harness.cjs');
 const {gameSession, installGameSession} = require('./game-session.cjs');
 const {dsp, dspSession} = require('./rust-hosts.cjs');
 
-async function verifyStarter(browser, url, {standalone = false} = {}) {
+async function verifyStarter(browser, url) {
   assert.ok(process.env.METATORIO_DSP_ROOT, 'Set METATORIO_DSP_ROOT to a local game installation');
   const root = path.resolve(process.env.METATORIO_DSP_ROOT);
   const cli = dsp();
@@ -28,7 +28,7 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
     if (cmd === 'open_game_document') opened = args;
     if (cmd === 'query_game_document' && !args.capability) queries.push(JSON.parse(args.input));
     return result;
-  }, {standalone});
+  });
   await page.goto(url);
   const dialog = page.getByRole('region', {name:'游戏文档'});
   const button = name => page.getByRole('button', {name, exact:true});

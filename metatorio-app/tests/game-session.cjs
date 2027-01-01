@@ -12,17 +12,16 @@ function gameSession(page, binary, args, options) {
   };
 }
 
-async function installGameSession(page, invoke, {standalone = true, pauseConnect = false} = {}) {
+async function installGameSession(page, invoke, {pauseConnect = false} = {}) {
   await page.exposeFunction('gameSessionInvoke', invoke);
-  await page.addInitScript(standalone => {
+  await page.addInitScript(() => {
     window.__TAURI_INTERNALS__ = {
       async invoke(command, args = {}) {
         if (command === 'take_initial_game') return null;
-        if (command === 'workspace_mounted' && !standalone) return false;
         return window.gameSessionInvoke(command, args);
       },
     };
-  }, standalone);
+  });
   await mockGameWindow(page, {pauseConnect});
 }
 

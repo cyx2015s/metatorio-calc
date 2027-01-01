@@ -270,7 +270,7 @@ impl Picker {
         rows: Rows<'_>,
         row: Row<'_>,
         sites: &mut super::routes::Sites,
-        labels: Option<&metatorio_shell::app::CatalogLabels>,
+        labels: Option<&metatorio_factorio_host::app::CatalogLabels>,
     ) -> Option<ScopeAction> {
         ui.separator();
         let (action, location) = match &mut self.choices {

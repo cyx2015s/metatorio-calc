@@ -366,7 +366,7 @@ impl Draft {
         &mut self,
         ui: &mut Ui,
         source: Option<(&PrototypeStore, Rows<'_>, Row<'_>)>,
-        labels: Option<&metatorio_shell::app::CatalogLabels>,
+        labels: Option<&metatorio_factorio_host::app::CatalogLabels>,
     ) -> Option<AppMessage> {
         let mut action = None;
         ui.colored_label(ACCENT, RichText::new(&self.title).strong().size(17.));

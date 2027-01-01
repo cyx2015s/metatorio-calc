@@ -112,7 +112,7 @@ fn registry() -> Games {
 async fn an_unadvertised_directory_cannot_trigger_a_picker_or_use_a_file_instead() {
     let state = host();
     let result = open_local_game_document(
-        state.panel(),
+        &state,
         "open".into(),
         Note::GAME.into(),
         DocumentSource::Text("note".into()),
@@ -134,7 +134,7 @@ fn attachment() -> Option<Companion> {
 async fn open_ticket(state: &DocumentHost, text: &str) -> Result<GameDocumentTicket, String> {
     // Exercise re-use of the same task key across successes and failures.
     open_game_document(
-        state.panel(),
+        &state,
         "open".into(),
         Note::GAME.into(),
         text.into(),
@@ -161,7 +161,7 @@ async fn an_empty_file_cannot_silently_open_the_starter_in_its_place() {
     let state = host();
     let load = |text| {
         open_selected(
-            state.panel(),
+            &state,
             "open".into(),
             Note::GAME.into(),
             text,
@@ -175,12 +175,12 @@ async fn an_empty_file_cannot_silently_open_the_starter_in_its_place() {
 }
 
 #[tokio::test]
-async fn a_slow_tab_can_finish_after_another_tab_and_a_panel_replacement() {
+async fn tabs_open_concurrently_without_replacing_or_closing_another_revision() {
     let state = host();
-    let panel = open(&state, "old panel").await.unwrap();
+    let original = open(&state, "original").await.unwrap();
     let (pause, started, release) = gate();
     let first = open_game_document(
-        state.new_tab(),
+        &state,
         "first".into(),
         Note::GAME.into(),
         "A".into(),
@@ -193,7 +193,7 @@ async fn a_slow_tab_can_finish_after_another_tab_and_a_panel_replacement() {
     let meanwhile = async {
         started.await.unwrap();
         let other = open_game_document(
-            state.new_tab(),
+            &state,
             "second".into(),
             Note::GAME.into(),
             "B".into(),
@@ -204,14 +204,14 @@ async fn a_slow_tab_can_finish_after_another_tab_and_a_panel_replacement() {
         .unwrap()
         .unwrap();
         let edited = change(&state, &other.session, rename("B2")).await.unwrap();
-        let current_panel = open(&state, "new panel").await.unwrap();
+        let third = open(&state, "C").await.unwrap();
         close_game_document(&state, &other.session).unwrap();
         release.send(()).unwrap();
-        (edited, current_panel)
+        (edited, third)
     };
-    let (first, (second, new_panel)) = tokio::join!(first, meanwhile);
+    let (first, (second, third)) = tokio::join!(first, meanwhile);
     let first = first.unwrap().unwrap().session;
-    assert!(read(&state, &panel).await.is_err());
+    assert_eq!(read(&state, &original).await.unwrap(), "original");
     assert_eq!(read(&state, &first).await.unwrap(), "A");
     close_game_document(&state, &first).unwrap();
     assert!(read(&state, &first).await.is_err());
@@ -220,90 +220,11 @@ async fn a_slow_tab_can_finish_after_another_tab_and_a_panel_replacement() {
         .await
         .unwrap();
     assert_eq!(read(&state, &undone.session).await.unwrap(), "B");
-    assert_eq!(read(&state, &new_panel).await.unwrap(), "new panel");
+    assert_eq!(read(&state, &third).await.unwrap(), "C");
 }
 
 #[tokio::test]
-async fn failed_replacement_keeps_the_original_session_and_ticket() {
-    let state = host();
-    let old = open(&state, "A").await.unwrap();
-    let reader = current(&state, &old).unwrap();
-    for fail in [false, true] {
-        let result = open_game_document(
-            state.panel(),
-            "open".into(),
-            Note::GAME.into(),
-            "B".into(),
-            "{}".into(),
-            move |_| {
-                if fail {
-                    Err("picker failed".into())
-                } else {
-                    Ok(None)
-                }
-            },
-        )
-        .await;
-        if fail {
-            assert!(result.unwrap_err().contains("picker failed"));
-        } else {
-            assert!(result.unwrap().is_none());
-        }
-        assert!(Arc::ptr_eq(&reader, &current(&state, &old).unwrap()));
-    }
-    assert!(open(&state, "").await.unwrap_err().contains("empty note"));
-    assert!(Arc::ptr_eq(&reader, &current(&state, &old).unwrap()));
-    assert_eq!(read(&state, &old).await.unwrap(), "A");
-}
-
-#[tokio::test]
-async fn late_open_never_revives_a_closed_ticket_or_replaces_the_last_good_reader() {
-    let state = host();
-    let old = open(&state, "A").await.unwrap();
-    #[derive(Clone, Copy)]
-    enum Interrupt {
-        Cancel,
-        RejectNewer,
-        Close,
-    }
-    use Interrupt::*;
-    for action in [Cancel, RejectNewer, Close] {
-        let (pause, started, release) = gate();
-        let pending = open_game_document(
-            state.panel(),
-            "slow".into(),
-            Note::GAME.into(),
-            "B".into(),
-            "{}".into(),
-            move |_| {
-                pause();
-                Ok(attachment())
-            },
-        );
-        let meanwhile = async {
-            started.await.unwrap();
-            assert_eq!(read(&state, &old).await.unwrap(), "A");
-            match action {
-                Cancel => state.tasks().cancel("slow").unwrap(),
-                RejectNewer => {
-                    // A failed third request still supersedes the slow second request.
-                    assert!(open(&state, "").await.unwrap_err().contains("empty note"));
-                }
-                Close => {
-                    // Closing the old document by itself is sufficient.
-                    close_game_document(&state, &old).unwrap();
-                }
-            }
-            release.send(()).unwrap();
-        };
-        let (result, ()) = tokio::join!(pending, meanwhile);
-        assert!(result.is_err());
-        assert_eq!(current(&state, &old).is_ok(), !matches!(action, Close));
-    }
-}
-
-#[tokio::test]
-async fn in_flight_reply_expires_only_after_a_successful_replacement() {
+async fn closing_the_source_discards_its_in_flight_reply() {
     let state = host();
     let old = open(&state, "A").await.unwrap();
     for replace in [false, true] {
@@ -313,6 +234,9 @@ async fn in_flight_reply_expires_only_after_a_successful_replacement() {
         let meanwhile = async {
             started.await.unwrap();
             let replacement = open(&state, if replace { "B" } else { "" }).await;
+            if replacement.is_ok() {
+                close_game_document(&state, &old).unwrap();
+            }
             release.send(()).unwrap();
             replacement
         };
@@ -618,33 +542,6 @@ async fn stale_or_cancelled_writers_cannot_replace_a_newer_version_or_its_redo()
 }
 
 #[tokio::test]
-async fn a_picking_dialog_does_not_authorize_losing_a_concurrent_edit() {
-    let state = host();
-    let old = open(&state, "A").await.unwrap();
-    let (pause, started, release) = gate();
-    let opening = open_game_document(
-        state.panel(),
-        "open".into(),
-        Note::GAME.into(),
-        "other".into(),
-        "{}".into(),
-        move |_| {
-            pause();
-            Ok(attachment())
-        },
-    );
-    let race = async {
-        started.await.unwrap();
-        let newer = change(&state, &old, rename("B")).await.unwrap();
-        release.send(()).unwrap();
-        newer
-    };
-    let (result, newer) = tokio::join!(opening, race);
-    assert!(result.is_err());
-    assert_eq!(read(&state, &newer.session).await.unwrap(), "B");
-}
-
-#[tokio::test]
 async fn history_eviction_releases_payloads_and_does_not_forget_changes() {
     let state = host();
     let mut live = open(&state, "A").await.unwrap();
@@ -669,28 +566,6 @@ async fn history_eviction_releases_payloads_and_does_not_forget_changes() {
             .is_err()
     );
     assert_eq!(read(&state, &live).await.unwrap(), "0");
-}
-
-#[tokio::test]
-async fn stale_picker_does_not_cancel_an_unrelated_user_of_the_same_id() {
-    let state = host();
-    let ticket = open(&state, "first").await.unwrap();
-    let refused = open_game_document(
-        state.panel(),
-        "old".into(),
-        Note::GAME.into(),
-        "ignored".into(),
-        "{}".into(),
-        |_| Ok(None),
-    )
-    .await
-    .unwrap();
-    assert!(refused.is_none());
-    let other = state.tasks().begin("old").unwrap();
-    assert_eq!(read(&state, &ticket).await.unwrap(), "first");
-    let replacement = open(&state, "new").await.unwrap();
-    assert_eq!(read(&state, &replacement).await.unwrap(), "new");
-    assert!(other.check().is_ok());
 }
 
 // Both the result and the request are tiny. The private draft can be much
@@ -838,7 +713,7 @@ async fn open_note(
     path: &std::path::Path,
 ) -> Result<GameDocumentTicket, String> {
     open_selected(
-        state.new_tab(),
+        &state,
         "read-file".into(),
         Note::GAME.into(),
         DocumentSource::File {

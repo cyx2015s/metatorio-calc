@@ -3,7 +3,7 @@
 use super::{Document, ProcessPanel, Transition, Update};
 use crate::write_new;
 use egui::{Label, Ui};
-use metatorio_shell::activities::{
+use metatorio_factorio_host::activities::{
     loaders::DEFAULT_ID,
     project::{self, ActivityCompatibility, ActivityRecovery},
 };

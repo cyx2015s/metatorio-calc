@@ -16,9 +16,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn standalone_panel_and_native_orders_share_one_installation() {
+fn document_window_and_native_orders_share_one_installation() {
     use metatorio_games::Source;
-    use metatorio_native::games::GamesPanel;
+    use metatorio_native::games::Window;
 
     let games = installation().unwrap();
     let registered = games.descriptors();
@@ -26,7 +26,8 @@ fn standalone_panel_and_native_orders_share_one_installation() {
     let game = &registered[0];
     assert_eq!(game.id, "foundry");
     let runtime = desktop::workers().unwrap();
-    let mut panel = GamesPanel::new(games.clone(), runtime.handle().clone(), |_| {
+    let ctx = egui::Context::default();
+    let mut window = Window::new(&ctx, games.clone(), runtime.handle().clone(), |_| {
         panic!("rendering a frame must not open a dialog")
     })
     .unwrap();
@@ -37,12 +38,10 @@ fn standalone_panel_and_native_orders_share_one_installation() {
         )),
         ..Default::default()
     };
-    let out = egui::Context::default().run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| panel.show(ui));
-    });
+    let out = ctx.run(input, |ctx| window.frame(ctx));
     assert!(out.shapes.iter().any(|s| matches!(&s.shape,
         egui::Shape::Text(text) if text.galley.text() == game.label.as_str())));
-    assert!(!panel.pending() && !panel.unsaved());
+    assert!(!window.pending() && !window.unsaved());
 
     let source = Source {
         document: include_str!("../../metatorio-foundry/fixtures/brass-oriented.json"),

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AssetIcon from "./AssetIcon.svelte";
   import { tick } from "svelte";
   import type { SheetChoice } from "$lib/runtime/game-bindings";
   let { choices, label, value, disabled, choose }: {
@@ -64,6 +65,7 @@
 </script>
 
 {#if choices.length <= 16}
+  {#if selected?.icon}<AssetIcon asset={selected.icon} />{/if}
   <select aria-label={label} {disabled} {value} onchange={e => choose(e.currentTarget.value)}>
     {#if !selected}<option value={value} disabled>选择{label}</option>{/if}
     {#each choices as choice (choice.value)}
@@ -76,7 +78,7 @@
   }}>
     <button type="button" class="btn pick" bind:this={trigger} {disabled}
       aria-label={label + " · " + (selected?.title ?? "请选择")} aria-haspopup="listbox" aria-expanded={open} onclick={toggle}>
-      <span>{selected?.title ?? "选择" + label}</span> <small>▾</small>
+      <span>{#if selected?.icon}<AssetIcon asset={selected.icon} />{/if}{selected?.title ?? "选择" + label}</span> <small>▾</small>
     </button>
     {#if open && !disabled}
       <div class="options">
@@ -89,7 +91,7 @@
             <button type="button" role="option" aria-selected={choice.value === value}
               tabindex="-1" id={uid + "-" + i} class:active={i === index}
               onmousedown={e => e.preventDefault()} onclick={() => select(choice.value)}>
-              <span>{choice.title}</span><small>{choice.value}</small>
+              <span>{#if choice.icon}<AssetIcon asset={choice.icon} />{/if}{choice.title}</span><small>{choice.value}</small>
             </button>
           {:else}
             <small>没有匹配项</small>

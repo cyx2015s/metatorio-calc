@@ -7,7 +7,7 @@
 
 #[path = "support/offline.rs"]
 mod offline;
-use metatorio_shell::extensions::{LUA_ADAPTERS, LUA_INSPECTORS};
+use metatorio_factorio_host::extensions::{LUA_ADAPTERS, LUA_INSPECTORS};
 use serde_json::{Value, json};
 use std::path::Path;
 

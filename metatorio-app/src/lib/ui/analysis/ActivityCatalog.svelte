@@ -8,7 +8,7 @@
   import type {
     ActivityBound_Serialize as Bound, ActivityReport_Serialize as Report,
     ActivityRequest_Deserialize as Request, LpSolver,
-  } from "../../runtime/bindings";
+  } from "../../runtime/activity-bindings";
   import { createBackdropClose } from "../modal-backdrop";
   import { decodeExtension } from "../input";
   import { downloadFile } from "../download";

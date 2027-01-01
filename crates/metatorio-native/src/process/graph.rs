@@ -3,7 +3,7 @@
 
 use super::{Document, Outcome, Report, Row};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
-use metatorio_shell::activities::{Activity, Term};
+use metatorio_factorio_host::activities::{Activity, Term};
 
 pub(super) const TEAL: Color32 = Color32::from_rgb(12, 91, 104);
 pub(super) const OCHRE: Color32 = Color32::from_rgb(161, 89, 16);

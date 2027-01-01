@@ -1,4 +1,4 @@
-// Exercise the shipped, standalone JS/CSS with no workspace command. The
+// Exercise the shipped, standalone JS/CSS without a live game editor. The
 // opt-in DSP smoke uses the same CLI, window and assertions as the full app.
 const { withBrowser } = require('./browser-harness.cjs');
 const { verifyDocumentTools } = require('./game-capabilities-browser.cjs');
@@ -9,10 +9,10 @@ withBrowser({
   preview: true,
   config: 'vite.games.config.js',
 }, async (browser, url) => {
-  await verifyDocumentTools(browser, url, {standalone:true});
+  await verifyDocumentTools(browser, url);
   console.log('Standalone document discovery, editing, reports and export passed.');
   if (process.argv.includes('--dsp')) {
-    await verifyStarter(browser, url, {standalone:true});
+    await verifyStarter(browser, url);
     console.log('Installed DSP starter, solve, adoption, history and saved copy passed.');
   }
 }).catch(error => {console.error(error);process.exitCode = 1;});

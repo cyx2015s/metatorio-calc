@@ -1,38 +1,43 @@
 <script lang="ts">
-  import { onMount, type Snippet } from "svelte";
-  import { documents, loadGames, nativeGames } from "./session.svelte";
+  import { onDestroy, onMount, type Snippet } from "svelte";
+  import { documents, hasEditor, listenWorkspace, nativeGames, refreshTabs } from "./session.svelte";
   import { WindowExit } from "./exit.svelte";
   import { DocumentTabs, type Pane } from "./tabs.svelte";
   import GameDocument from "./GameDocument.svelte";
 
-  let { children, workspace, workspaceNotice }: {
-    children?: Snippet;
-    workspace?: () => Promise<boolean>;
-    workspaceNotice?: Snippet<[DocumentTabs]>;
-  } = $props();
+  let { views = [] }: { views?: {
+    game: string;
+    render: Snippet;
+    notice?: Snippet<[DocumentTabs]>;
+  }[] } = $props();
+  const installed = $derived(views.filter(view => hasEditor(view.game)));
   const exit = new WindowExit();
   const tabs = new DocumentTabs();
-  let mode = $state<"loading" | "workspace" | "independent" | "error">("loading");
+  let mode = $state<"loading" | "ready" | "error">("loading");
+  let stop: (() => void) | undefined;
+  let disposed = false;
+  onDestroy(() => { disposed = true; stop?.(); });
   let error = $state("");
 
   async function start() {
     mode = "loading";
     try {
       await exit.connect();
-      const embedded = !!children && !!workspace && await workspace();
-      try {
-        await loadGames();
-        const initial = await documents.takeInitialGame();
-        if (initial && !nativeGames().some(g => g.id === initial.game)) {
-          throw new Error(`启动文档指定的加载器 ${initial.game} 不可用`);
-        }
-        if (initial || (!embedded && nativeGames().length)) tabs.add(initial);
-      } catch (e) {
-        if (!embedded) throw e;
-        // A broken game installation must not hide existing projects.
-        exit.error = String(e);
-      }
-      mode = embedded ? "workspace" : "independent";
+      stop?.();
+      stop = await listenWorkspace(({ game, revision }) => {
+        if (revision !== null) tabs.editors.get(game)?.changed(revision);
+        void refreshTabs().catch(e => { if (!exit.busy) exit.error = String(e); });
+      });
+      if (disposed) return stop();
+      const initial = await documents.takeInitialGame();
+      if (initial?.game && hasEditor(initial.game)) {
+        tabs.current = initial.game;
+      } else if (initial?.game && !nativeGames().some(g => g.id === initial.game)) {
+        throw new Error(`启动文档指定的加载器 ${initial.game} 不可用`);
+      } else if ((initial || !installed.length) && nativeGames().length) {
+        tabs.add(initial);
+      } else tabs.current = installed[0]?.game ?? null;
+      mode = "ready";
     } catch (e) {
       error = String(e);
       mode = "error";
@@ -45,11 +50,11 @@
   }
 
   const actions = $derived(tabs.active);
-  const pages = $derived(tabs.editor?.pages ?? []);
+  const pages = $derived(tabs.pages);
   let nav = $state<HTMLElement>();
   $effect(() => {
     void tabs.current;
-    void pages.find(page => page.selected)?.id;
+    void pages.find(page => page.selected)?.key;
     // A long document list may scroll horizontally on narrow screens.
     nav?.querySelector('[aria-current="page"]')?.scrollIntoView({ block:"nearest", inline:"nearest" });
   });
@@ -67,19 +72,13 @@
 <svelte:window onkeydown={event => tabs.keydown(event)} />
 
 <div class="desk" inert={exit.busy}>
-  {#if tabs.items.length || pages.length}
+  {#if pages.length}
     <div class="strip">
       <nav aria-label="已打开的文档" bind:this={nav}>
-        {#each pages as page (page.id)}
-          <button class="tab" aria-current={!tabs.current && page.selected ? "page" : undefined}
-            title={page.title} onclick={() => { page.select(); tabs.current = null; }}>
+        {#each pages as page (page.key)}
+          <button class="tab" aria-current={page.selected ? "page" : undefined}
+            title={page.title} onclick={page.select}>
             {@render tabTitle(page)}
-          </button>
-        {/each}
-        {#each tabs.items as tab (tab.id)}
-          <button class="tab" aria-current={tab === tabs.current ? "page" : undefined}
-            title={tab.pane?.title} onclick={() => (tabs.current = tab)}>
-            {#if tab.pane}{@render tabTitle(tab.pane)}{:else}文档{/if}
           </button>
         {/each}
       </nav>
@@ -102,12 +101,15 @@
     <div role="alert">{exit.error} <button class="btn" onclick={() => (exit.error = "")}>知道了</button></div>
   {/if}
 
-  {#if mode === "workspace" && children}
-    {@render workspaceNotice?.(tabs)}
-    <div class="page" hidden={!!tabs.current} inert={!!tabs.current}>
-      {@render children()}
-    </div>
-  {:else if !tabs.items.length}
+  {#if mode === "ready"}
+    {#each installed as view (view.game)}
+      {@render view.notice?.(tabs)}
+      <div class="page" hidden={tabs.current !== view.game} inert={tabs.current !== view.game}>
+        {@render view.render()}
+      </div>
+    {/each}
+  {/if}
+  {#if !tabs.items.length && (mode !== "ready" || !installed.length)}
     <main>
       <h1>切向量化</h1>
       {#if mode === "loading"}

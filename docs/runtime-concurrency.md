@@ -1,6 +1,6 @@
 # Runtime 并发与锁纪律
 
-桌面界面和同一进程的 MCP 共用 `AppState::runtime`。一次点击和一条外部工具调用可能交错执行。独立启动的进程有各自的文档、历史和任务队列，即使它们读取同一份游戏数据。
+桌面界面和同一进程的 MCP 共用 `FactorioEditor::runtime`。一次点击和一条外部工具调用可能交错执行。独立启动的进程有各自的文档、历史和任务队列，即使它们读取同一份游戏数据。
 
 接入新编辑器时，先确定要保护的对象。显示草稿、刷新文档和发布求解结果，各有自己的有效性判断。
 
@@ -41,20 +41,20 @@
 | Rust 原生界面 | `app::dispatch_at` 传入原帧的 `InputVersion`，同时检查工作区身份、全局修订号和可达性失效代次。失效返回 `stale-document` |
 | MCP | [dispatch](mcp-design.md#提交编辑) 的 `expected` 在项目编辑时接收 `edit_guard`，撤销或重做时可传项目索引的 `history_cursor`。游标和动作标签来自同一帧。省略游标会操作执行时的栈顶。`request_id` 只用于相同请求重试 |
 
-原生帧在 `AppState::try_read` 内捕获 `RuntimeState::read_snapshot()`、匹配的凭据和原型库，锁外绘制。桌面同步先固定同一版本，再在锁外生成 [DocumentSync](../crates/metatorio-runtime/src/state/sync.rs)。只修改会话组件的多步历史可以合并成 `revision-only`，也可与同一机制行或同一标量的修改合成一次更新。结构变化、混合多个地址或找不到连续基线时返回全文。客户端检查和重取规则见 [IPC 合约](typed-ipc.md#应用同步结果)。
+原生帧在 `FactorioEditor::try_read` 内捕获 `RuntimeState::read_snapshot()`、匹配的凭据和原型库，锁外绘制。桌面同步先固定同一版本，再在锁外生成 [DocumentSync](../crates/metatorio-runtime/src/state/sync.rs)。只修改会话组件的多步历史可以合并成 `revision-only`，也可与同一机制行或同一标量的修改合成一次更新。结构变化、混合多个地址或找不到连续基线时返回全文。客户端检查和重取规则见 [IPC 合约](typed-ipc.md#应用同步结果)。
 
 回归入口包括 [edit_guard](../crates/metatorio-runtime/tests/edit_guard.rs)、[atomic_edits](../crates/metatorio-runtime/tests/atomic_edits.rs)、[quality_ceiling](../crates/metatorio-runtime/tests/quality_ceiling.rs)、[document_sync](../crates/metatorio-runtime/tests/document_sync.rs) 和[浏览器同步回放](../metatorio-app/tests/document-sync-browser.cjs)。
 
 ## 在锁外执行长任务
 
-[SnapshotTask](../crates/metatorio-runtime/src/solve/task.rs) 在 `AppState::runtime` 锁内固定只读 World、工作区版本、作用域和已安装的原型库与依赖图。工作线程调用 `resolve` 构造所需输入，随后释放任务对 World 的引用。同步与异步请求共用不可变的 `ProjectSnapshot`，版本随请求保留到结果发布。工作线程可以复制 `frame()` 返回的输入做试算，无法将试算行重新装回原快照。普通和宇宙工厂只算数值用 `factory_calculation` 和 `universe_calculation`，要编辑行表用 `factory_task` 和 `universe_task`。分析和设置读取分别用 `analysis_task` 和 `settings_task`。
+[SnapshotTask](../crates/metatorio-runtime/src/solve/task.rs) 在 `FactorioEditor::runtime` 锁内固定只读 World、工作区版本、作用域和已安装的原型库与依赖图。工作线程调用 `resolve` 构造所需输入，随后释放任务对 World 的引用。同步与异步请求共用不可变的 `ProjectSnapshot`，版本随请求保留到结果发布。工作线程可以复制 `frame()` 返回的输入做试算，无法将试算行重新装回原快照。普通和宇宙工厂只算数值用 `factory_calculation` 和 `universe_calculation`，要编辑行表用 `factory_task` 和 `universe_task`。分析和设置读取分别用 `analysis_task` 和 `settings_task`。
 
 - `ProjectSnapshot` 的克隆共享有效设置、目录、版本和一次性初始化的可达性结果。运行时按原型库实例和完整选项最多缓存八组结果。未命中时在锁外调用 `resolve_accessibility`，完成后只能把原快照传给 [cache_accessibility_if_current](../crates/metatorio-runtime/src/solve/access.rs)。它不触发冷计算，会核对工作区、修订号、可达性代次、上下文代次和原型库身份。工厂的本地科技进度不能借另一工厂的凭据填入缓存。
-- [mechanic_preview_batch](../crates/metatorio-shell/src/app/flow.rs) 读取同一版本中的普通或宇宙工厂行，每批最多 `MECHANIC_FLOW_BATCH_LIMIT` 对位置与 ID。停用行也能预览。缺行或位置已变返回 `None`，配置错误保留在该行的 `error` 中，空流量也可代表成功。`preview_local_edit` 用原凭据试算单条本地生产行的字段修改，返回换机、删插件、清空字段或保留冲突的提示。页面收到迟到的结果与错误时要再确认工作区、所选工厂和原行。
+- [mechanic_preview_batch](../crates/metatorio-factorio-host/src/app/flow.rs) 读取同一版本中的普通或宇宙工厂行，每批最多 `MECHANIC_FLOW_BATCH_LIMIT` 对位置与 ID。停用行也能预览。缺行或位置已变返回 `None`，配置错误保留在该行的 `error` 中，空流量也可代表成功。`preview_local_edit` 用原凭据试算单条本地生产行的字段修改，返回换机、删插件、清空字段或保留冲突的提示。页面收到迟到的结果与错误时要再确认工作区、所选工厂和原行。
 
 ### 求解、规划与清理
 
-[SolveJobs](../crates/metatorio-shell/src/solve_jobs.rs) 有三组队列。普通和宇宙工厂分别有独立的现状求解队列，自动规划共用带类型的作用域键。项目和工厂编号相同的两种工厂不会互相占用同一个槽。组内同键的计算串行，不同键可并行。规划与现状求解可以重叠。写入由运行时锁内的[发布检查](../crates/metatorio-runtime/src/solve/publication.rs)保护。
+[SolveJobs](../crates/metatorio-factorio-host/src/solve_jobs.rs) 有三组队列。普通和宇宙工厂分别有独立的现状求解队列，自动规划共用带类型的作用域键。项目和工厂编号相同的两种工厂不会互相占用同一个槽。组内同键的计算串行，不同键可并行。规划与现状求解可以重叠。写入由运行时锁内的[发布检查](../crates/metatorio-runtime/src/solve/publication.rs)保护。
 
 | 任务 | 快照和重试 | 调用者需要知道的结果 |
 | --- | --- | --- |
@@ -70,11 +70,11 @@
 ### 独立任务与文件操作
 
 - [最优插件搜索](../crates/metatorio-runtime/src/solve/modules.rs)在提交入口固定输入，锁外计算后重新验证并提交。该任务不经过上述求解队列。
-- [分析入口](../crates/metatorio-shell/src/app/analysis.rs)按 `run_id` 管理工厂分析、联合试算与独立活动任务。标识长度为 1 至 128 个 UTF-8 字节，MCP 在宿主内加 `mcp-` 前缀。`cancel_analysis` 请求取消并释放对应预览或报价，自动规划另有状态。已完成的前沿预览和报价各最多保留四份。
+- [分析入口](../crates/metatorio-factorio-host/src/app/analysis.rs)按 `run_id` 管理工厂分析、联合试算与独立活动任务。标识长度为 1 至 128 个 UTF-8 字节，MCP 在宿主内加 `mcp-` 前缀。`cancel_analysis` 请求取消并释放对应预览或报价，自动规划另有状态。已完成的前沿预览和报价各最多保留四份。
 - 前沿报告展示还要核对检查插件的有效设置。应用时先确认折点下标，取走预览，再在同一运行时锁内校验生产输入、调用方提供的原预算并提交。即使写入发生冲突，也要重新计算预览。
-- [配方价格窗口](../crates/metatorio-shell/src/app/analysis/quotes.rs)保留同一次求解的对偶和物理配置顺序。`RecipeQuotes` 加 `candidates=false` 按现有解对新增配置试算。`RecipeLoss` 加 `candidates=true` 按全部候选和严格供给重新求解。翻页要使用原任务标识与模式，过期后重新分析。MCP 默认从非零偏移续读，回到首页时可显式传 `resume_quotes=true`。
+- [配方价格窗口](../crates/metatorio-factorio-host/src/app/analysis/quotes.rs)保留同一次求解的对偶和物理配置顺序。`RecipeQuotes` 加 `candidates=false` 按现有解对新增配置试算。`RecipeLoss` 加 `candidates=true` 按全部候选和严格供给重新求解。翻页要使用原任务标识与模式，过期后重新分析。MCP 默认从非零偏移续读，回到首页时可显式传 `resume_quotes=true`。
 
-[工程文件操作](../crates/metatorio-shell/src/app/project_io.rs) 在宿主内排队。排队前记录工作区和项目实体，到队首才固定内容。序列化、同步磁盘、哈希和并发编辑后的内容对照都在运行时锁外。核对磁盘版本后若需要等锁，就在锁释放后重新核对。在同一临界区复查实体代次和目标归属，完成最后的重命名和路径绑定。后续编辑保留为未保存状态，保存并关闭遇到冲突会保留项目。重命名本身可能阻塞。外部写入仍可能发生在最终检查和替换之间，多个实例应避免同时保存同一份[工程文件](project-files.md)。
+[工程文件操作](../crates/metatorio-factorio-host/src/app/project_io.rs) 在宿主内排队。排队前记录工作区和项目实体，到队首才固定内容。序列化、同步磁盘、哈希和并发编辑后的内容对照都在运行时锁外。核对磁盘版本后若需要等锁，就在锁释放后重新核对。在同一临界区复查实体代次和目标归属，完成最后的重命名和路径绑定。后续编辑保留为未保存状态，保存并关闭遇到冲突会保留项目。重命名本身可能阻塞。外部写入仍可能发生在最终检查和替换之间，多个实例应避免同时保存同一份[工程文件](project-files.md)。
 
 桌面宿主会广播 `command-error`、`solve-error`、`universe-solve-error` 或 `context-error` 等事件。只订阅数值结果会漏掉文件失败。显示错误时也要对齐来源，避免另一座工厂或较早一次重算的错误盖住当前视图。
 

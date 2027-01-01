@@ -2,8 +2,8 @@
 //! fixed across edits. Only the shell can produce a projected dump.
 
 #[cfg(test)]
-use metatorio_shell::extensions::Extensions;
-use metatorio_shell::{
+use metatorio_factorio_host::extensions::Extensions;
+use metatorio_factorio_host::{
     activities::editor::{Change, FieldKind},
     profiles::{self, Compilers, ProfilePreview},
 };

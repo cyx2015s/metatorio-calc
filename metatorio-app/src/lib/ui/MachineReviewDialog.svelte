@@ -8,7 +8,8 @@
   import { SvelteSet } from "svelte/reactivity";
   import { diagnosticFrom } from "$lib/diagnostic";
   import { locationLabel } from "$lib/mechanics/located";
-  import { machineReview, projectSavePath } from "$lib/runtime/client";
+  import { machineReview } from "$lib/runtime/client";
+  import { documentTab, refreshTabs } from "$lib/documents/session.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
 
   let { owner, close, onReveal }: { owner: ReviewOwner; close: () => void; onReveal: (id: number) => void } = $props();
@@ -17,7 +18,12 @@
   // Sibling edits may advance the document revision without changing these inputs.
   const { project, target, label } = untrack(() => owner);
   const scope = { project, target };
-  let path = $state<string | null>(null);
+  async function destination() {
+    await refreshTabs();
+    const file = documentTab("factorio", project)?.file;
+    return file && !file.protected ? file : null;
+  }
+  let file = $state.raw<Awaited<ReturnType<typeof destination>>>(null);
   const game = $derived.by(() => {
     void runtime.prototypeKey;
     return runtime.captureEdit(project).context_generation;
@@ -48,8 +54,7 @@
 
   async function inspect() {
     try {
-      // Startup and external Save As can precede the UI's project-path cache.
-      const [result, destination] = await Promise.all([machineReview(project, target), projectSavePath(project)]);
+      const [result, targetFile] = await Promise.all([machineReview(project, target), destination()]);
       if (disposed || stale) return;
       const { guard } = result;
       const previous = runtime.captureEdit(project);
@@ -63,7 +68,7 @@
         || guard.revision > current.revision || guard.revision < (origin.version?.since ?? 0)) {
         throw Error("检查结果与当前工厂版本不符，请重新检查。");
       }
-      path = destination;
+      file = targetFile;
       review = result;
     } catch (cause) {
       if (!disposed) error = diagnosticFrom(cause).message;
@@ -76,7 +81,7 @@
     const mechanics = review.issues.filter(i => chosen.has(i.mechanic)).map(i => i.mechanic);
     saving = "checking";
     try {
-      if (await projectSavePath(project) !== path || disposed || stale) {
+      if ((await destination())?.binding !== file?.binding || disposed || stale) {
         throw Error("工厂、保存路径或游戏数据已变化。请关闭后重新检查。");
       }
       saving = "sent";
@@ -149,7 +154,7 @@
       </ul>
     {/key}
     <p class="warning">只禁用选中行，保留配置。提交后会复算，结果可能变化或仍无可行解。可一次撤销。
-      {#if path}更改会自动保存到 {path}。如需保留原件，请先另存为。
+      {#if file}更改会自动保存到 {file.name}。如需保留原件，请先另存为。
       {:else}本项目尚未绑定文件。{/if}
     </p>
     <footer>

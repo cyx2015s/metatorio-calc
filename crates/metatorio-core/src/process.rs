@@ -260,6 +260,7 @@ pub struct ProcessMechanic {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<Option<crate::Temperature>>))]
     pub input: Option<Option<crate::Temperature>>,
 }
 

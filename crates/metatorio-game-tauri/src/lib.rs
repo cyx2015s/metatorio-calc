@@ -5,7 +5,11 @@
 use metatorio_games::Games;
 use metatorio_workspace::DocumentHost;
 use std::{path::PathBuf, sync::Arc};
+#[cfg(feature = "activities")]
+pub mod activities;
 pub mod commands;
+#[cfg(feature = "activities")]
+pub use activities::activity_ipc;
 mod startup;
 pub use startup::{ChosenDocument, DocumentPicker, FileDialog, InitialGame, StartupDocument};
 
@@ -31,7 +35,7 @@ impl CompanionPicker {
 /// building it so embedding these commands never displaces another handler.
 #[macro_export]
 macro_rules! game_commands {
-    ($($extra:ident),* $(,)?) => {{
+    ($($extra:tt)*) => {{
         use $crate::commands as game_api;
         tauri_specta::collect_commands![
             game_api::game_capabilities,
@@ -45,7 +49,10 @@ macro_rules! game_commands {
             game_api::persist_game_document,
             game_api::close_game_document,
             game_api::cancel_analysis,
-            $($extra,)*
+            game_api::workspace_tabs,
+            game_api::prepare_workspace_exit,
+            game_api::document_asset,
+            $($extra)*
         ]
     }};
 }
@@ -57,15 +64,36 @@ pub fn ipc_builder() -> tauri_specta::Builder<tauri::Wry> {
 
 pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
     ipc_builder()
+        .events(tauri_specta::collect_events![WorkspaceChangedEvent])
         .commands(game_commands![])
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)
         .dangerously_cast_bigints_to_number()
+}
+
+#[derive(Debug, Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
+#[serde(transparent)]
+#[tauri_specta(event_name = "workspace-changed")]
+struct WorkspaceChangedEvent(metatorio_workspace::WorkspaceChange);
+
+/// Every desktop, including the standalone picker, listens to this one
+/// invalidation stream. No editor needs to know the Tauri event contract.
+pub fn mount(app: &tauri::App, documents: Arc<DocumentHost>) {
+    use tauri::{Emitter, Manager};
+    use tauri_specta::Event;
+    let sender = app.handle().clone();
+    documents.on_change(move |notice| {
+        let _ = sender.emit(WorkspaceChangedEvent::NAME, notice);
+    });
+    app.manage(documents);
 }
 
 /// A standalone desktop needs no project shell, updater or game-specific API.
 pub fn desktop(games: Games) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(Arc::new(DocumentHost::new(games)))
+        .setup(move |app| {
+            mount(app, Arc::new(DocumentHost::new(games)));
+            Ok(())
+        })
         .invoke_handler(ipc().invoke_handler())
 }

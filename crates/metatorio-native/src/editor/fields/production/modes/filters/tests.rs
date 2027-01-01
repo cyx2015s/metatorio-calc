@@ -211,7 +211,7 @@ fn single_source_creation_exposes_only_real_tuples_and_keeps_aliases() {
 #[test]
 fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
     use metatorio_core::{IdWithQuality, Temperature};
-    use metatorio_shell::app::{CatalogLabels, CatalogStamp};
+    use metatorio_factorio_host::app::{CatalogLabels, CatalogStamp};
     use std::{collections::HashMap, sync::Arc};
 
     // The shoreline is a placement condition. This device consumes brine,

@@ -10,7 +10,6 @@ specta = ["dep:specta"]
 cli = ["dep:clap"]
 
 [dependencies]
-base64 = "0.22"
 ecs-app.workspace = true
 metatorio-json.workspace = true
 serde_json.workspace = true

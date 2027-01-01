@@ -9,7 +9,7 @@ publish = false
 [features]
 marginals = ["dep:metatorio-insights"]
 default = ["highs", "installation", "tools"]
-installation = []
+installation = ["dep:png"]
 tools = ["browser", "editors", "network", "marginals"]
 network = ["dep:metatorio-network"]
 browser = ["dep:metatorio-browser"]
@@ -25,6 +25,7 @@ metatorio-reachability.workspace = true
 metatorio-browser = { workspace = true, optional = true }
 metatorio-insights = { path = "../metatorio-insights", optional = true }
 metatorio-games.workspace = true
+png = { version = "0.18", optional = true }
 metatorio-network = { path = "../metatorio-network", optional = true }
 metatorio-production = { path = "../metatorio-production", default-features = false }
 metatorio-ecs.workspace = true

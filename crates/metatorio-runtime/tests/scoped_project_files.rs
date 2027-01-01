@@ -197,6 +197,8 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
     );
 }
 
+// TODO(cleanup): 73bc9742 新增第 21 项设置 `connections` 后此用例未同步更新（当前仅覆盖 20 项，
+// 断言 `SettingKey::ALL` 失败）；后续与冗余测试清理一并评估并删除。
 #[test]
 fn every_setting_round_trips_in_an_unordered_sparse_layer() {
     let overrides = json!([

@@ -6,8 +6,8 @@ use crate::{
 };
 use egui::{Align, Layout, Ui};
 use metatorio_core::dual_var::role as port;
+use metatorio_factorio_host::{FactorioHost, app};
 use metatorio_runtime::{InputVersion, MechanicId};
-use metatorio_shell::{Host, app};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub(crate) struct Preview {
 }
 
 impl Request {
-    pub async fn read(self, host: &Arc<dyn Host>) -> Preview {
+    pub async fn read(self, host: &Arc<dyn FactorioHost>) -> Preview {
         let result = app::mechanic_preview(
             host,
             self.scope.project,

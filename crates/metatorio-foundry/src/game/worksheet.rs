@@ -123,6 +123,7 @@ impl OrderEditor for Standard {
             .machine_choices()
             .into_iter()
             .map(|c| SheetChoice {
+                icon: None,
                 value: c.value,
                 title: c.label,
             })

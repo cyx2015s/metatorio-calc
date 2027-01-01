@@ -135,6 +135,12 @@ pub trait Document: Sized + Send + Sync + 'static {
         )
     }
 
+    /// Optional catalog bound to this open document. The reader lives only
+    /// in memory and is never part of a save or remote result.
+    fn assets(&self) -> Option<crate::Assets> {
+        None
+    }
+
     fn solve(&self, request: Self::Solve) -> Result<impl crate::Response, String>;
     /// Import repairs and approximation notices must be available without
     /// a solver, installed editor, or a call to the native writer.
@@ -241,6 +247,7 @@ pub struct UnavailableCommand {
 /// diagnostics once, on the same worker that constructs it. Ticket creation
 /// under a host lock must never run a third-party callback.
 struct Native {
+    assets: Option<crate::Assets>,
     displayed: worksheet::Displayed,
     data: Box<dyn Any + Send + Sync>,
     protect_source: bool,
@@ -253,6 +260,7 @@ impl Native {
         Self {
             warnings: document.warnings(),
             protect_source: document.protect_source(),
+            assets: document.assets(),
             data: Box::new(document),
             displayed: Default::default(),
             unavailable: Vec::new(),
@@ -712,6 +720,10 @@ impl Game {
 }
 
 impl Session {
+    pub fn assets(&self) -> Option<&crate::Assets> {
+        self.document.assets.as_ref()
+    }
+
     /// Expose native reads for embedded clients without transporting or
     /// reconstructing a second document.
     pub fn read<D: Document>(&self) -> Option<&D> {

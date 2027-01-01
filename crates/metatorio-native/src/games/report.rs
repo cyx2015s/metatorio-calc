@@ -1,15 +1,14 @@
 //! The game selects a short summary. Keep raw receipts opaque
 //! until the user requests a preview or copies the exact original.
-use egui::{ColorImage, Grid, ScrollArea, TextureHandle, Ui};
-use metatorio_games::{GameQuery, ReportIcon, ReportView};
+use crate::assets::Icons;
+use egui::{Grid, ScrollArea, Ui};
+use metatorio_games::{GameQuery, ReportView};
 use metatorio_workspace::GameDocumentEdit;
-use std::collections::HashMap;
 
 pub(super) struct Answer {
     pub(super) query: GameQuery,
     raw: bool,
-    // Table and row positions are stable only within this immutable reply.
-    icons: HashMap<(usize, usize), TextureHandle>,
+    first_frame: bool,
 }
 
 impl Answer {
@@ -17,7 +16,7 @@ impl Answer {
         Self {
             query,
             raw: false,
-            icons: HashMap::new(),
+            first_frame: true,
         }
     }
 }
@@ -58,8 +57,12 @@ pub(super) fn proposals(
     choice
 }
 
-pub(super) fn show(ui: &mut Ui, answer: &mut Answer, received: bool) {
-    let Answer { query, raw, icons } = answer;
+pub(super) fn show(ui: &mut Ui, answer: &mut Answer, icons: &mut Icons) {
+    let Answer {
+        query,
+        raw,
+        first_frame,
+    } = answer;
     let view = query
         .view
         .as_ref()
@@ -72,7 +75,7 @@ pub(super) fn show(ui: &mut Ui, answer: &mut Answer, received: bool) {
         }
         copy(ui, &query.raw);
     });
-    let reset = received || previous != *raw;
+    let reset = std::mem::take(first_frame) || previous != *raw;
     let mut scroll = ScrollArea::vertical().id_salt("report");
     if reset {
         scroll = scroll.vertical_scroll_offset(0.);
@@ -83,12 +86,7 @@ pub(super) fn show(ui: &mut Ui, answer: &mut Answer, received: bool) {
     });
 }
 
-fn summary(
-    ui: &mut Ui,
-    view: &ReportView,
-    reset: bool,
-    icons: &mut HashMap<(usize, usize), TextureHandle>,
-) {
+fn summary(ui: &mut Ui, view: &ReportView, reset: bool, icons: &mut Icons) {
     if !view.facts.is_empty() {
         Grid::new("report-facts")
             .max_col_width((ui.available_width() * 0.48).max(1.))
@@ -126,13 +124,13 @@ fn summary(
                         ui.strong(label);
                     }
                     ui.end_row();
-                    for (number, row) in table.rows.iter().enumerate() {
+                    for row in &table.rows {
                         let mut cells = row.cells.iter();
                         if let Some(icon) = &row.icon
                             && let Some(first) = cells.next()
                         {
                             ui.horizontal(|ui| {
-                                thumbnail(ui, icon, icons, (index, number));
+                                icons.show(ui, icon);
                                 ui.add(egui::Label::new(first).wrap());
                             });
                         }
@@ -143,27 +141,6 @@ fn summary(
                     }
                 });
         });
-    }
-}
-
-fn thumbnail(
-    ui: &mut Ui,
-    icon: &ReportIcon,
-    icons: &mut HashMap<(usize, usize), TextureHandle>,
-    key: (usize, usize),
-) {
-    let [w, h] = icon.size().map(|n| n as f32);
-    let size = egui::vec2(w, h) * (ui.spacing().icon_width / w.max(h));
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let texture = icons.entry(key).or_insert_with(|| {
-            ui.ctx().load_texture(
-                "report icon",
-                ColorImage::from_rgba_unmultiplied(icon.size(), icon.pixels()),
-                egui::TextureOptions::LINEAR,
-            )
-        });
-        egui::Image::new((texture.id(), size)).paint_at(ui, rect);
     }
 }
 

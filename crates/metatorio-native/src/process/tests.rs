@@ -1,6 +1,6 @@
 use super::*;
 use egui::{CentralPanel, Context, Event, RawInput, Rect, pos2, vec2};
-use metatorio_shell::activities::NativeExport;
+use metatorio_factorio_host::activities::NativeExport;
 use std::time::{Duration, Instant};
 
 const WASHING: &str = include_str!("../../../../example/extensions/ore-washing/washing.json");
@@ -111,7 +111,7 @@ fn graph_and_table_treat_adapter_keys_as_opaque() {
 #[test]
 fn a_host_can_omit_the_editable_adapter_and_even_all_examples() {
     use ecs_app::{App, order::Node};
-    use metatorio_shell::activities::loaders::{self, Loader};
+    use metatorio_factorio_host::activities::loaders::{self, Loader};
     let ctx = Context::default();
     let mut panel = ProcessPanel::from_providers(
         App::new()

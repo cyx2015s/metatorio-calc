@@ -20,11 +20,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = ["product", "all-lp"]
 product = ["workspace", "metatorio-bundle/product"]
 workspace = [
-    "factorio", "metatorio-bundle/workspace", "dep:metatorio-core",
-    "dep:metatorio-runtime", "dep:metatorio-shell", "dep:specta",
-    "dep:specta-typescript", "dep:tauri-specta", "dep:serde", "dep:serde_json",
+    "factorio", "metatorio-bundle/workspace", "dep:metatorio-factorio-host",
+    "metatorio-factorio-tauri/activities", "metatorio-factorio-host/mcp",
+    "metatorio-game-mcp/activities", "metatorio-game-mcp/http",
     "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater",
-    "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tokio",
+    "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance",
 ]
 factorio = ["metatorio-bundle/factorio"]
 marginals = ["metatorio-bundle/marginals"]
@@ -42,34 +42,34 @@ dsp = ["metatorio-bundle/dsp-editors"]
 dsp-tools = ["dsp", "metatorio-bundle/dsp-tools"]
 dsp-logistics = ["dsp", "metatorio-bundle/dsp-logistics"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
-clarabel = ["metatorio-bundle/clarabel", "metatorio-shell?/clarabel"]
-highs = ["metatorio-bundle/highs", "metatorio-shell?/highs"]
-microlp = ["metatorio-bundle/microlp", "metatorio-shell?/microlp"]
-soplex = ["metatorio-bundle/soplex", "metatorio-shell?/soplex"]
+clarabel = ["metatorio-bundle/clarabel", "metatorio-factorio-host?/clarabel"]
+highs = ["metatorio-bundle/highs", "metatorio-factorio-host?/highs"]
+microlp = ["metatorio-bundle/microlp", "metatorio-factorio-host?/microlp"]
+soplex = ["metatorio-bundle/soplex", "metatorio-factorio-host?/soplex"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+serde_json.workspace = true
 metatorio-game-tauri = { path = "../../crates/metatorio-game-tauri" }
 metatorio-bundle.workspace = true
 tauri = { version = "2", features = [] }
 clap = { version = "4.6.6", features = ["derive", "env"] }
 
-# Dedicated project editor and its typed bridge.
-specta = { workspace = true, optional = true }
-specta-typescript = { version = "=0.0.13", optional = true }
-tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"], optional = true }
-serde = { version = "1", features = ["derive"], optional = true }
-metatorio-core = { path = "../../crates/metatorio-core", features = ["specta"], optional = true }
-metatorio-runtime = { path = "../../crates/metatorio-runtime", default-features = false, features = ["specta"], optional = true }
-metatorio-shell = { path = "../../crates/metatorio-shell", default-features = false, features = ["specta"], optional = true }
+metatorio-factorio-tauri = { path = "../../crates/metatorio-factorio-tauri", optional=true }
+metatorio-game-mcp = { path = "../../crates/metatorio-game-mcp", optional=true }
+metatorio-factorio-host = { path = "../../crates/metatorio-factorio-host", default-features = false, features = ["specta"], optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-updater = { version = "2", optional = true }
 tauri-plugin-process = { version = "2", optional = true }
-serde_json = { workspace = true, optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync"], optional = true }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+specta-typescript = "=0.0.13"
+tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
+metatorio-runtime = { path = "../../crates/metatorio-runtime", default-features = false }

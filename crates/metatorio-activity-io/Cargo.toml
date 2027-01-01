@@ -8,6 +8,7 @@ license = "MIT"
 [features]
 default = ["microlp"]
 game = ["dep:metatorio-games", "dep:schemars"]
+host = ["metatorio-tasks/host", "dep:schemars", "metatorio-forms/schema"]
 marginals = ["game", "dep:metatorio-insights"]
 specta = ["dep:specta", "metatorio-forms/specta", "metatorio-solver/specta"]
 clarabel = ["metatorio-solver/clarabel"]

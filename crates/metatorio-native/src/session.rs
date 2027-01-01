@@ -7,13 +7,13 @@ use crate::{
     solution::ResultView,
 };
 use egui::Context;
+use metatorio_factorio_host::{
+    FactorioHost,
+    app::{self, FactorioEditor},
+};
 use metatorio_runtime::{
     AppMessage, ApplicationAction, Diagnostic, EditGuard, HistoryFocus, MachineReview, MechanicId,
-    Runtime, ScopedSolution, solve::WorkspaceId, state::read::ReadSnapshot,
-};
-use metatorio_shell::{
-    Host,
-    app::{self, AppState},
+    ProjectId, Runtime, ScopedSolution, solve::WorkspaceId, state::read::ReadSnapshot,
 };
 use std::{
     path::PathBuf,
@@ -40,8 +40,10 @@ enum Event {
         workspace: WorkspaceId,
         source: Submission,
         created: Option<MechanicId>,
+        opened: Option<ProjectId>,
         status: Result<(u64, bool, Option<HistoryFocus>), Diagnostic>,
     },
+    Loaded(Result<String, String>),
     Opened {
         workspace: WorkspaceId,
         result: Result<app::ProjectFileOpen, String>,
@@ -53,7 +55,7 @@ enum Event {
 }
 
 struct NativeHost {
-    state: AppState,
+    state: FactorioEditor,
     temp: tempfile::TempDir,
     tx: mpsc::Sender<Event>,
     labels_changed: AtomicBool,
@@ -68,8 +70,8 @@ impl NativeHost {
     }
 }
 
-impl Host for NativeHost {
-    fn state(&self) -> &AppState {
+impl FactorioHost for NativeHost {
+    fn state(&self) -> &FactorioEditor {
         &self.state
     }
 
@@ -97,7 +99,6 @@ impl Host for NativeHost {
                 self.labels_changed.store(true, Ordering::Release);
                 self.ctx.request_repaint();
             }
-            "document-changed" => self.ctx.request_repaint(),
             _ => {}
         }
     }
@@ -105,7 +106,10 @@ impl Host for NativeHost {
 
 mod exchange;
 
+#[derive(Clone)]
 pub enum Dialog {
+    OpenProject,
+    LoadDump,
     OpenCopy,
     ExchangePorts,
     SaveAs { base: EditGuard },
@@ -120,6 +124,7 @@ pub struct Session {
     exchange: exchange::Panel,
     pub show_processes: bool,
     view: View,
+    pub(crate) opened: Option<ProjectId>,
     preview_running: bool,
     review_serial: u64,
     waiting: Vec<Event>,
@@ -133,7 +138,7 @@ impl Session {
         ctx: &Context,
         workers: tokio::runtime::Handle,
     ) -> Result<Self, String> {
-        Self::from_state(AppState::from_runtime(runtime)?, ctx, workers)
+        Self::from_state(FactorioEditor::from_runtime(runtime)?, ctx, workers)
     }
 
     /// Embed a private game/editor configuration without setting global
@@ -142,10 +147,10 @@ impl Session {
         runtime: Runtime,
         ctx: &Context,
         workers: tokio::runtime::Handle,
-        extensions: metatorio_shell::extensions::Extensions,
+        extensions: metatorio_factorio_host::extensions::Extensions,
     ) -> Result<Self, String> {
         Self::from_state(
-            AppState::with_extensions(extensions).with_workspace(runtime)?,
+            FactorioEditor::with_extensions(extensions)?.with_workspace(runtime)?,
             ctx,
             workers,
         )
@@ -154,7 +159,7 @@ impl Session {
     /// Adopt the prepared workspace, including the exact installation that
     /// built its prototype catalogs. No providers are discovered here.
     pub fn from_state(
-        state: AppState,
+        state: FactorioEditor,
         ctx: &Context,
         workers: tokio::runtime::Handle,
     ) -> Result<Self, String> {
@@ -187,13 +192,34 @@ impl Session {
             exchange: exchange::Panel::default(),
             show_processes: false,
             view,
+            opened: None,
             preview_running: false,
             review_serial: 0,
             waiting: vec![],
         })
     }
 
-    pub fn host(&self) -> Arc<dyn Host> {
+    pub(crate) fn workers(&self) -> tokio::runtime::Handle {
+        self.workers.clone()
+    }
+
+    pub(crate) fn select_project(&mut self, id: ProjectId) -> bool {
+        if self.editor.tab == Some(id) {
+            return true;
+        }
+        if self.editor.blocked() || self.view.guard(id).is_none() {
+            return false;
+        }
+        self.editor.tab = Some(id);
+        self.show_processes = false;
+        self.exchange.close();
+        if let Some(scope) = self.view.first_in(id) {
+            self.editor.select(scope);
+        }
+        true
+    }
+
+    pub fn host(&self) -> Arc<dyn FactorioHost> {
         self.host.clone()
     }
     pub fn pending(&self) -> usize {
@@ -220,9 +246,17 @@ impl Session {
             .is_some_and(|key| self.editor.preview.as_ref().is_some_and(|v| v.key == key))
     }
     pub fn unsaved(&self) -> bool {
-        !self.view.dirty_projects.is_empty()
-            || self.editor.has_draft()
-            || self.processes.as_ref().is_some_and(ProcessPanel::unsaved)
+        self.has_draft()
+            || self
+                .host
+                .state
+                .documents()
+                .tabs()
+                .map_or(true, |tabs| tabs.tabs.iter().any(|t| t.modified))
+    }
+
+    pub(crate) fn has_draft(&self) -> bool {
+        self.editor.has_draft() || self.processes.as_ref().is_some_and(ProcessPanel::unsaved)
     }
 
     pub fn send(&mut self, message: AppMessage) {
@@ -254,7 +288,7 @@ impl Session {
         self.editor.running += 1;
         self.editor.submitting |= source != Submission::Command;
         self.workers.spawn(async move {
-            let host: Arc<dyn Host> = native.clone();
+            let host: Arc<dyn FactorioHost> = native.clone();
             let receipt = match base {
                 Some(base) => app::dispatch_edit(&host, Some(base), message).await,
                 None => app::dispatch_at(&host, Some(version), message).await,
@@ -271,9 +305,19 @@ impl Session {
                 workspace: version.workspace_id(),
                 source,
                 created,
+                opened: receipt
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.created.projects.first().copied()),
                 status: receipt.map(|r| (r.revision, r.changed, r.history.focus)),
             });
         });
+    }
+
+    pub(crate) fn save_as(&self, project: ProjectId) -> Option<Dialog> {
+        Some(Dialog::SaveAs {
+            base: self.view.guard(project)?.clone(),
+        })
     }
 
     pub fn complete_dialog(&mut self, dialog: Dialog, path: PathBuf) {
@@ -284,7 +328,33 @@ impl Session {
                     self.exchange
                         .read(&self.workers, PathBuf::from(path), &self.host.ctx)
                 }
-                Dialog::OpenCopy => self.open_copy(path.to_owned()),
+                Dialog::LoadDump => {
+                    let native = self.host.clone();
+                    let host = self.host();
+                    let path = path.to_owned();
+                    self.editor.running += 1;
+                    self.workers.spawn(async move {
+                        let result = app::load_dump(&host, path)
+                            .await
+                            .map(|info| format!("已加载数据 · {}", info.name));
+                        native.notify(Event::Loaded(result));
+                    });
+                }
+                Dialog::OpenProject | Dialog::OpenCopy => {
+                    let native = self.host.clone();
+                    let host = self.host();
+                    let workspace = self.view.version.workspace_id();
+                    let path = path.to_owned();
+                    self.editor.running += 1;
+                    self.workers.spawn(async move {
+                        let result = if matches!(dialog, Dialog::OpenProject) {
+                            app::open_project_file(&host, path).await
+                        } else {
+                            app::import_project_copy(&host, path).await
+                        };
+                        native.notify(Event::Opened { workspace, result });
+                    });
+                }
                 Dialog::SaveAs { base } => self.submit(
                     AppMessage::Application(ApplicationAction::SaveProjectAs {
                         project: base.project,
@@ -295,17 +365,6 @@ impl Session {
                 ),
             },
         }
-    }
-
-    pub fn open_copy(&mut self, path: String) {
-        let native = self.host.clone();
-        let workspace = self.view.version.workspace_id();
-        self.editor.running += 1;
-        self.workers.spawn(async move {
-            let host: Arc<dyn Host> = native.clone();
-            let result = app::import_project_copy(&host, path).await;
-            native.notify(Event::Opened { workspace, result });
-        });
     }
 
     fn drain(&mut self) {
@@ -334,12 +393,16 @@ impl Session {
                     workspace,
                     source,
                     created,
+                    opened,
                     status,
                 } => {
                     self.editor.running -= 1;
                     // A successful edit in a retired workspace must not release
                     // the draft or move the history focus in the new one.
                     let current = workspace == state.version.workspace_id();
+                    if current && opened.is_some() {
+                        self.opened = opened;
+                    }
                     if source != Submission::Command {
                         self.editor.submitting = false;
                         if current && source == Submission::Panel {
@@ -362,6 +425,11 @@ impl Session {
                         _ => {}
                     }
                 }
+                Event::Loaded(result) => {
+                    self.editor.running -= 1;
+                    self.editor
+                        .report(result.unwrap_or_else(|error| error).into());
+                }
                 Event::Opened { workspace, result } => {
                     self.editor.running -= 1;
                     match result {
@@ -369,6 +437,10 @@ impl Session {
                         Ok(opened) => {
                             for notice in opened.notices {
                                 self.editor.report(notice);
+                            }
+                            self.opened = opened.projects.first().copied();
+                            if self.editor.tab.is_some() {
+                                continue;
                             }
                             let imported =
                                 opened.projects.iter().find_map(|&id| state.first_in(id));
@@ -396,10 +468,19 @@ impl Session {
     }
 
     pub fn frame(&mut self, ctx: &Context) -> Option<Dialog> {
+        if let Err(error) = self.poll(ctx) {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label(error);
+            });
+            return None;
+        }
+        self.draw(ctx)
+    }
+
+    pub(crate) fn poll(&mut self, ctx: &Context) -> Result<(), String> {
         // A user can return to the production project during an independent
         // activity file write. Drain its receipt so closing can finish.
-        if !self.show_processes
-            && let Some(panel) = &mut self.processes
+        if let Some(panel) = &mut self.processes
             && panel.writing()
         {
             panel.poll(ctx);
@@ -410,18 +491,11 @@ impl Session {
         let host = self.host.clone();
         if host.labels_changed.swap(false, Ordering::AcqRel) {
             self.view.discard_labels();
+            self.editor.icons = None;
         }
         self.waiting.extend(self.rx.try_iter());
         let available = host.state.try_read(|runtime| {
-            if self.view.version != runtime.input_version() {
-                return Some(View::capture(runtime));
-            }
-            if &self.view.dirty_projects != runtime.state().dirty_projects() {
-                self.view
-                    .dirty_projects
-                    .clone_from(runtime.state().dirty_projects());
-            }
-            None
+            (self.view.version != runtime.input_version()).then(|| View::capture(runtime))
         });
         match available {
             Ok(Some(next)) => {
@@ -434,21 +508,28 @@ impl Session {
                         // readings are still accessible through Editor::cost.
                         self.editor.retain_results(&view);
                     }
+                    if self
+                        .editor
+                        .tab
+                        .is_some_and(|project| view.guard(project).is_none())
+                    {
+                        self.editor.icons = None;
+                    }
                     self.view = view;
                 }
                 self.drain();
             }
             Ok(None) => ctx.request_repaint_after(Duration::from_millis(8)),
-            Err(e) => {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.label(e);
-                });
-                return None;
-            }
+            Err(e) => return Err(e),
         }
+        Ok(())
+    }
+
+    pub(crate) fn draw(&mut self, ctx: &Context) -> Option<Dialog> {
+        let host = self.host.clone();
         if self.show_processes {
             let panel = self.processes.get_or_insert_with(|| {
-                ProcessPanel::from_providers(host.state.activity_providers().cloned())
+                ProcessPanel::from_providers(host.state.activities().activity_providers().cloned())
             });
             let scope = self.editor.current();
             egui::TopBottomPanel::top("back").show(ctx, |ui| {
@@ -471,6 +552,17 @@ impl Session {
                 return Some(Dialog::ExchangePorts);
             }
             return None;
+        }
+        let catalog = self.editor.tab.and_then(|p| self.view.catalog_id(p));
+        if self.editor.icons.as_ref().map(crate::assets::Icons::scope) != catalog {
+            self.editor.icons = catalog.map(|id| {
+                crate::assets::Icons::new(
+                    host.state.documents(),
+                    &self.workers,
+                    metatorio_runtime::factorio::ID,
+                    id,
+                )
+            });
         }
         let intent = self.editor.show(ctx, &self.view);
         if let Some(project) = self.editor.search_project()
@@ -499,12 +591,6 @@ impl Session {
             Intent::Apply { message, base } => self.submit(message, Some(base), Submission::Row),
             Intent::Adjust { message, base } => self.submit(message, Some(base), Submission::Panel),
             Intent::Review(scope) => self.review(scope),
-            Intent::OpenCopy => return Some(Dialog::OpenCopy),
-            Intent::SaveAs(project) => {
-                return Some(Dialog::SaveAs {
-                    base: self.view.guard(project)?.clone(),
-                });
-            }
             Intent::ShowProcesses => self.show_processes = true,
         }
         ctx.request_repaint();
@@ -558,6 +644,7 @@ mod tests {
                 workspace,
                 source: Submission::Command,
                 created: None,
+                opened: None,
                 status: Ok((receipt.revision, receipt.changed, receipt.history.focus)),
             });
             session.drain();

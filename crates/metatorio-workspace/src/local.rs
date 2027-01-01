@@ -1,15 +1,12 @@
 //! The window chooses a path. Only the native document text is passed to
 //! a reader. The same file queue protects rich project editors and tabs.
 use crate::{
-    DocumentHost, Documents, GameDocumentTicket, Publication,
-    files::{self, Binding, DiskVersion, Staged},
+    DocumentHost, GameDocumentTicket,
+    files::{Binding, DiskVersion, SaveTarget, Staged},
 };
 use metatorio_games::Session;
 use metatorio_tasks::Running;
-use std::{
-    path::PathBuf,
-    sync::{Mutex, MutexGuard},
-};
+use std::path::PathBuf;
 
 /// A picker can read the current file. Opening a menu choice must read
 /// exactly the bytes from which the choices were produced. The opaque tag
@@ -52,6 +49,8 @@ impl<F> DocumentSource<F> {
 #[derive(Debug, Clone, serde::Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct DocumentFile {
+    /// Session-local identity. A Save As can change it without an edit.
+    pub binding: String,
     /// Display only. A basename is never used to authorize the next write.
     pub name: String,
     pub protected: bool,
@@ -61,38 +60,10 @@ pub struct DocumentFile {
     pub error: Option<String>,
 }
 
-pub(super) struct LocalFile {
-    binding: Binding,
-    protected: bool,
-    selection: Option<String>,
-    error: Option<String>,
-}
-
-impl LocalFile {
-    pub(super) fn opened(binding: Binding, document: &Session) -> Self {
-        Self {
-            binding,
-            protected: document.protects_source() || !document.writable(),
-            selection: None,
-            error: None,
-        }
-    }
-    pub(super) fn linked(&self) -> bool {
-        !self.protected
-    }
-    pub(super) fn info(&self) -> DocumentFile {
-        DocumentFile {
-            name: self
-                .binding
-                .path()
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            protected: self.protected,
-            selection: self.selection.clone(),
-            error: self.error.clone(),
-        }
+impl Binding {
+    pub(super) fn opened(mut self, document: &Session) -> Self {
+        self.protect(document.protects_source() || !document.writable());
+        self
     }
 }
 
@@ -116,8 +87,7 @@ pub async fn game_document_menu(
     let running = state.tasks().begin(&run_id)?;
     let (text, version) = match document {
         DocumentSource::File { file, version } => {
-            let panel = state.documents()?.panel.as_ref().map(|p| p.ticket);
-            let (text, binding) = read(state, file, version, panel, &running).await?;
+            let (text, binding) = read(state, file, version, &running).await?;
             (Some(text), FileRead::Pinned(binding.version().tag()))
         }
         DocumentSource::Text(text) => (Some(text), FileRead::Latest),
@@ -139,24 +109,13 @@ pub(super) async fn read(
     state: &DocumentHost,
     path: PathBuf,
     expected: FileRead,
-    replace: Option<Publication>,
     run: &Running<'_>,
 ) -> Result<(String, Binding), String> {
     let mut queue = state.files().lock().await;
-    let documents = state.documents.clone();
     run.compute(move || {
         let path = dunce::canonicalize(&path)
             .map_err(|e| format!("无法打开「{}」：{e}", path.display()))?;
-        let claim = {
-            let all = lock(&documents)?;
-            let own = all
-                .panel
-                .as_ref()
-                .filter(|current| Some(current.ticket) == replace)
-                .and_then(|panel| panel.file.as_ref())
-                .map(|f| &f.binding);
-            queue.reserve(&path, own)?
-        };
+        let claim = queue.reserve(&path, None)?;
         if !path.is_file() {
             return Err("文档路径不是普通文件".to_owned());
         }
@@ -174,10 +133,6 @@ pub(super) async fn read(
     .await
 }
 
-pub(super) fn lock(documents: &Mutex<Documents>) -> Result<MutexGuard<'_, Documents>, String> {
-    documents.lock().map_err(|_| "游戏文档锁已损坏".into())
-}
-
 /// Save the exact published version. None always means *the current
 /// binding*, never a path provided by a document. A picker cancellation
 /// must return to the caller without calling this function.
@@ -192,75 +147,57 @@ pub async fn persist_game_document(
 ) -> Result<GameDocumentTicket, String> {
     let mut queue = state.files().lock().await;
     let documents = state.documents.clone();
-    let (target, bound, reader) = {
-        let mut jobs = lock(&documents)?;
-        let live = jobs.current(&session)?;
-        let (path, version) = match destination {
-            Some(path) => (path, None),
-            None => {
-                let file = live
-                    .file
-                    .as_ref()
-                    .filter(|f| f.linked())
-                    .ok_or("文档尚无可写的原文件，请另存为")?;
-                (file.binding.path().to_owned(), Some(file.binding.version()))
-            }
-        };
-        (path, version, live.document().clone())
+    let target = {
+        let mut documents = documents.lock()?;
+        let live = documents.current(&session)?;
+        match destination {
+            Some(path) => SaveTarget::selected(path),
+            None => live
+                .file
+                .as_ref()
+                .and_then(Binding::target)
+                .ok_or("文档尚无可写的原文件，请另存为")?,
+        }
     };
     // Cancellation of the caller must not release the path while a
     // replacement is pending. No game code or flush runs under the lock.
-    tokio::task::spawn_blocking(move || {
+    let receipt = tokio::task::spawn_blocking(move || {
         let result = (|| {
-            let origin = files::canonical_destination(&target).map_err(|e| e.to_string())?;
-            let reservation = {
-                let mut jobs = lock(&documents)?;
-                let file = jobs.current(&session)?.file.as_ref();
-                if file.is_some_and(|f| f.protected && f.binding.path() == origin) {
+            let (plan, reader) = target.prepare(|origin| {
+                let mut jobs = documents.lock()?;
+                let live = jobs.current(&session)?;
+                let file = live.file.as_ref();
+                if file.is_some_and(|f| !f.linked() && f.path() == origin) {
                     return Err("原件受保护，请另存到不同的文件".to_owned());
                 }
-                queue.reserve(&origin, file.map(|f| &f.binding))?
-            };
-            let destination = reservation
-                .prepare(&target, bound)
-                .map_err(|e| e.to_string())?;
+                Ok((queue.reserve(origin, file)?, live.document().clone()))
+            })?;
             let copy = reader.save()?;
-            let staged = Staged::text(&origin, &copy.document).map_err(|e| e.to_string())?;
-            // Hashing an existing file can be slow. If another editor is
-            // publishing, discard the check and repeat after the wait.
-            loop {
-                let checked = destination.check().map_err(|e| e.to_string())?;
-                let Ok(mut jobs) = documents.try_lock() else {
-                    drop(checked);
-                    drop(lock(&documents)?);
-                    continue;
-                };
+            let staged = Staged::text(plan.path(), &copy.document).map_err(|e| e.to_string())?;
+            plan.commit(&documents, staged, |jobs, pending| {
                 let live = jobs.current(&session)?;
-                let binding = checked.publish(staged).map_err(|e| e.to_string())?;
-                live.file = Some(LocalFile {
-                    binding,
-                    protected: false,
-                    selection: Some(copy.selection),
-                    error: None,
-                });
+                let mut binding = pending.publish().map_err(|e| e.to_string())?;
+                binding.selection(copy.selection);
+                live.file = Some(binding);
                 live.saved = Some(live.revision().created);
-                return Ok(live.receipt());
-            }
+                Ok(live.receipt())
+            })
         })();
         result.or_else(|error| {
-            let error = format!("保存「{}」失败：{error}", target.display());
-            if bound.is_none() {
-                return Err(error);
+            if !target.is_bound() {
+                return Err(format!("保存「{}」失败：{error}", target.path().display()));
             }
-            let mut jobs = lock(&documents)?;
+            let mut jobs = documents.lock()?;
             let live = jobs.current(&session)?;
             live.saved = None;
             if let Some(file) = &mut live.file {
-                file.error = Some(error);
+                file.failed(error);
             }
             Ok(live.receipt())
         })
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    state.changed(&receipt.game, None);
+    Ok(receipt)
 }

@@ -1,6 +1,6 @@
-#[cfg(feature = "workspace")]
-use crate::mcp;
 use clap::Parser;
+#[cfg(feature = "workspace")]
+use metatorio_game_mcp as mcp;
 #[cfg(feature = "workspace")]
 use std::path::Path;
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ pub struct Cli {
     #[cfg_attr(feature = "workspace", arg(conflicts_with = "headless"))]
     pub game: Option<String>,
 
-    /// 打开独立游戏文档窗口，在窗口中选择游戏和文件。
+    /// 从游戏选择器打开文档。
     #[arg(long, conflicts_with = "files")]
     #[cfg_attr(feature = "workspace", arg(conflicts_with = "headless"))]
     pub games: bool,
@@ -112,25 +112,20 @@ fn validate_workspace(cli: &Cli) -> Result<(), String> {
         // 端点没开，绑哪儿、有没有 token 都无所谓（不校验，免得拦下无害的组合）。
         return Ok(());
     }
-    let (bind, _) = mcp::resolve_bind(&cli.mcp_bind, &cli.mcp_allow_hosts)?;
-    // 工具名必须真实存在：写错就报错，而不是「静默全开」或「静默少开一个」。
-    if cli.document_window() {
-        mcp::resolve_game_tools(&cli.mcp_tools)?;
-    } else {
-        mcp::resolve_tools(&cli.mcp_tools)?;
+    cli.server_config().validate()
+}
+
+#[cfg(feature = "workspace")]
+impl Cli {
+    pub(crate) fn server_config(&self) -> mcp::ServerConfig {
+        mcp::ServerConfig {
+            bind: self.mcp_bind.clone(),
+            port: self.mcp_port,
+            tools: self.mcp_tools.clone(),
+            token: self.mcp_token.clone().filter(|t| !t.trim().is_empty()),
+            allow_hosts: self.mcp_allow_hosts.clone(),
+        }
     }
-    let has_token = cli
-        .mcp_token
-        .as_deref()
-        .is_some_and(|token| !token.trim().is_empty());
-    if !bind.is_loopback() && !has_token {
-        return Err(format!(
-            "--mcp-bind {} 会把 MCP 端点暴露到回环之外，必须同时提供 --mcp-token\
-             （或 METATORIO_MCP_TOKEN）：这个端点能建项目、改目标、跑规划",
-            cli.mcp_bind
-        ));
-    }
-    Ok(())
 }
 
 /// 按第二个进程的工作目录解析转交过来的文件路径参数。
@@ -249,12 +244,6 @@ fn document_only_build_does_not_guess_a_game_or_advertise_an_mcp_server() {
 
 #[cfg(feature = "workspace")]
 #[test]
-fn games_window_never_accepts_workspace_files_or_dispatch() {
+fn document_launch_requires_a_window() {
     assert!(parse(&["app", "--headless", "--games"]).is_err());
-    let explicit = parse(&["app", "--game", "third", "--mcp-tools", "dispatch"]).unwrap();
-    assert!(validate(&explicit).is_err());
-    assert!(
-        validate(&parse(&["app", "--games", "--mcp-tools", "edit_game_copy"]).unwrap()).is_ok()
-    );
-    assert!(validate(&parse(&["app", "--games", "--mcp-tools", "dispatch"]).unwrap()).is_err());
 }

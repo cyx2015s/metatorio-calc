@@ -44,7 +44,7 @@ tauri-plugin-updater 在不指定 target 时会按
 ## headless 端
 
 headless **刻意不链接 tauri**（Linux 上因此不需要 GTK/xvfb），所以不能用
-`tauri-plugin-updater`。它在 `metatorio-shell::update` 里实现了一份等价逻辑，
+`tauri-plugin-updater`。它在 [`metatorio-headless/src/update.rs`](../crates/metatorio-headless/src/update.rs) 里实现了一份等价逻辑，
 行为对齐：
 
 - target：`headless-{os}-{arch}`（macOS 记作 `darwin`，与 tauri 一致）；
@@ -90,6 +90,6 @@ headless **刻意不链接 tauri**（Linux 上因此不需要 GTK/xvfb），所�
 2. CI 里构建 + 用同一把密钥签名 + 上传资产；
 3. 合并进 `latest.json` 的 `platforms`；
 4. 客户端用对应 target 去查（tauri 端用 `UpdaterBuilder::target(...)`，非 tauri
-   端用 `metatorio_shell::update::check(endpoint, Some(target), version)`）。
+   端用 [`update::check(endpoint, Some(target), version)`](../crates/metatorio-headless/src/update.rs)）。
 
 清单里各条目彼此独立，加产物不会影响既有客户端的更新判定。

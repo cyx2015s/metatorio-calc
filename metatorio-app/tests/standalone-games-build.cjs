@@ -13,7 +13,8 @@ const entry = 'vite.games.config.js';
 const sources = [
   entry, 'src/games', 'src/lib/documents', 'src/lib/app.css',
   'src/lib/runtime/desktop-commands.ts', 'src/lib/runtime/game-bindings.ts',
-  'src/lib/runtime/theme-fonts.ts', 'src/lib/ui/download.ts', 'src/lib/ui/input.ts',
+  'src/lib/runtime/icon-cache.ts', 'src/lib/runtime/theme-fonts.ts',
+  'src/lib/ui/download.ts', 'src/lib/ui/input.ts',
 ];
 const packages = ['vite', 'svelte', '@sveltejs/vite-plugin-svelte', 'typescript', '@tauri-apps/api'];
 

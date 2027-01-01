@@ -11,7 +11,7 @@ use metatorio_runtime::{
     FactoryId,
     analysis::exchange::{Direction, Port},
 };
-use metatorio_shell::app::exchange::{self, Input, Output};
+use metatorio_factorio_host::app::exchange::{self, Input, Output};
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},

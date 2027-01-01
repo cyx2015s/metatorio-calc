@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 游戏内物品图标按钮：真实图标来自后端 `icon` 命令（blob URL 缓存）；
+  // 游戏内物品图标按钮：真实图标来自后端 `document_asset` 命令（data URL 缓存）；
   // 虚拟流（电/热/燃料/火箭运力）用 /static/icons 下的合成图标；
   // 都没有时回退到首字母占位块。
   import { runtime } from "$lib/runtime/store.svelte.ts";

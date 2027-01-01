@@ -32,12 +32,14 @@ members = [
     "crates/metatorio-browser",
     "crates/metatorio-factorio-browser",
     "crates/metatorio-recommend",
+    "crates/metatorio-factorio-recommend",
     "crates/metatorio-network",
     "crates/metatorio-factorio-network",
     "crates/metatorio-extensions",
     "crates/metatorio-bundle",
     "crates/metatorio-icons",
-    "crates/metatorio-shell",
+    "crates/metatorio-factorio-host",
+    "crates/metatorio-factorio-tauri",
     "crates/metatorio-headless",
     "crates/metatorio-native",
     "metatorio-app/src-tauri",
@@ -70,6 +72,7 @@ metatorio-reachability = { path = "crates/metatorio-reachability" }
 metatorio-browser = { path = "crates/metatorio-browser" }
 metatorio-factorio-browser = { path = "crates/metatorio-factorio-browser" }
 metatorio-recommend = { path = "crates/metatorio-recommend" }
+metatorio-factorio-recommend = { path = "crates/metatorio-factorio-recommend" }
 metatorio-extensions = { path = "crates/metatorio-extensions", default-features = false }
 metatorio-bundle = { path = "crates/metatorio-bundle", default-features = false }
 metatorio-tasks = { path = "crates/metatorio-tasks" }

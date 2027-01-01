@@ -122,7 +122,7 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
     let host = DocumentHost::new(registry);
     let load = |document, selection| {
         open_game_document(
-            host.panel(),
+            &host,
             "open".into(),
             GAME.into(),
             document,

@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_shell::activities::{
+use metatorio_factorio_host::activities::{
     loaders::{self, Adapter, Loader},
     project::{pack, read},
 };
@@ -18,7 +18,7 @@ fn visible(panel: &mut ProcessPanel, ctx: &Context, text: &str) -> bool {
 
 #[test]
 fn text_adapter_controls_the_working_copy_history_and_package() {
-    use metatorio_shell::activities::{Failure, editor::Editor};
+    use metatorio_factorio_host::activities::{Failure, editor::Editor};
 
     fn power(text: &str) -> Result<f64, Failure> {
         text.strip_prefix("drive ")
@@ -103,7 +103,7 @@ fn text_adapter_controls_the_working_copy_history_and_package() {
 
 #[test]
 fn a_compact_adapter_preserves_its_zero_byte_defaults() {
-    use metatorio_shell::activities::{Failure, editor::Editor};
+    use metatorio_factorio_host::activities::{Failure, editor::Editor};
 
     // A different source format for the same two looms. Omit the default
     // order entirely, without changing the contract of the weaving example.
@@ -443,7 +443,7 @@ fn inspection_is_inert_and_even_a_matching_adapter_must_reproduce_the_preview() 
 
 #[test]
 fn an_editable_example_does_not_run_on_entry_in_an_embedded_host() {
-    use metatorio_shell::activities::editor::Editor;
+    use metatorio_factorio_host::activities::editor::Editor;
     let mut app = ecs_app::App::new().add(metatorio_bundle::bundled_catalog);
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();

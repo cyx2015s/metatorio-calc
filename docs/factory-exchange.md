@@ -62,4 +62,4 @@ cargo build --release --locked -p metatorio-native --features desktop
 
 `report.rows` 包含交换后全部外部约束的实值、残差及违反量，`max_violation` 只汇总这些行。`report.activities` 只列被选中的活动。`row_units` 和 `activity_units` 分别按报告中的行、活动顺序排列。`report.revision` 是工厂文档版本，外层 `revision` 是活动模型指纹。`context_id` 标识使用的原型。MCP 的 `analyze_exchange` 支持分页和取消，见 [MCP 指南](mcp-design.md)。
 
-[加载器](../crates/metatorio-activity-io/src/loaders.rs)直接交付校验后的稀疏程序。[宿主](../crates/metatorio-shell/src/app/analysis/exchange.rs)检查身份、单位和授权。[运行时](../crates/metatorio-runtime/src/analysis/exchange.rs)把列装进同一个求解问题，按原始流量复核。新增外部产线若能由这些端口表达，只需提供加载器和数据。新增端口种类还需要定义可验证的物理与指标口径。
+[加载器](../crates/metatorio-activity-io/src/loaders.rs)直接交付校验后的稀疏程序。[宿主](../crates/metatorio-factorio-host/src/app/analysis/exchange.rs)检查身份、单位和授权。[运行时](../crates/metatorio-runtime/src/analysis/exchange.rs)把列装进同一个求解问题，按原始流量复核。新增外部产线若能由这些端口表达，只需提供加载器和数据。新增端口种类还需要定义可验证的物理与指标口径。

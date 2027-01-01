@@ -222,6 +222,10 @@ impl metatorio_games::Document for Document {
         Self::load(games, imports, document, || installation::interactive(root))
     }
 
+    fn assets(&self) -> Option<metatorio_games::Assets> {
+        self.images.assets().cloned()
+    }
+
     fn solve(&self, input: Self::Solve) -> Result<impl metatorio_games::Response, String> {
         self.solve_report(input).map_err(|failure| failure.message)
     }

@@ -174,7 +174,16 @@ async function seed(page, count, withHeat = false, routes = []) {
     if(command==='plugin:event|unlisten') return;
     if(command==='plugin:app|version') return '1.5.33';
     if(command==='take_project_open_requests') return [];
-    if(command==='workspace_mounted') return true;
+    if(command==='workspace_tabs') {
+      const {revision, history, dirty}=window.__layoutEdits;
+      const actions=new Map(history.projects);
+      const {session}=window.__catalogFrame();
+      return {editors:['factorio'],tabs:doc.projects.map(p=>({
+        id:String(p.id),game:'factorio',title:p.name,session:session+':'+revision,
+        modified:dirty.includes(p.id),file:null,can_undo:!!actions.get(p.id)?.undo,
+        can_redo:!!actions.get(p.id)?.redo,warnings:[],data_name:null,
+      }))};
+    }
     if(command==='take_initial_game') return null;
     if(command==='game_capabilities') {
       const installed={
@@ -188,8 +197,8 @@ async function seed(page, count, withHeat = false, routes = []) {
     }
     if(command==='sync_document') {
      // One publication owns both the history cursor and the displayed rows.
-     const {revision, history, dirty}=window.__layoutEdits;
-     return {...window.__catalogFrame(),revision,history,dirty_projects:dirty,project_paths:[],offline_generations:[],context_generations:[],
+     const {revision, history}=window.__layoutEdits;
+     return {...window.__catalogFrame(),revision,history,offline_generations:[],context_generations:[],
        solve_generations:window.__scopeVersions(doc),update:{kind:'full',document:structuredClone(doc)}};
     }
     if(command==='list_contexts') return {active:'test',contexts:[ctx]};
@@ -214,8 +223,7 @@ async function seed(page, count, withHeat = false, routes = []) {
       return structuredClone({selection,...page});
     }
     if(command==='process_coverage' && !args.rules.length) return [];
-    if(command==='icon') return null;
-    if(command==='project_save_path') return null;
+    if(command==='document_asset') return null;
     if(command==='milestones_ordered' || command==='natural_sources') return [];
       if(command==='accessibility') return {};
     if(command==='productivity') return {recipes:[],mining:0,auto_mining:0,infinite_levels:[],ignore:false};

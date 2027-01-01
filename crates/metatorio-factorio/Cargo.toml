@@ -8,7 +8,7 @@ description = "Factorio game and opt-in providers for standalone and workspace h
 [features]
 browser = ["dep:metatorio-factorio-browser"]
 network = ["dep:metatorio-factorio-network"]
-recommend = ["dep:metatorio-recommend"]
+recommend = ["dep:metatorio-factorio-recommend"]
 insights = ["dep:metatorio-factorio-insights"]
 marginals = ["metatorio-factorio-insights/marginals"]
 lua = ["dep:metatorio-factorio-lua"]
@@ -21,7 +21,7 @@ soplex = ["metatorio-runtime/soplex"]
 ecs-app.workspace = true
 metatorio-factorio-lua = { path = "../metatorio-factorio-lua", optional = true }
 metatorio-factorio-browser = { workspace = true, optional = true }
-metatorio-recommend = { workspace = true, optional = true }
+metatorio-factorio-recommend = { workspace = true, optional = true }
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-factorio-network = { path = "../metatorio-factorio-network", default-features = false, optional = true }
 metatorio-factorio-insights = { path = "../metatorio-factorio-insights", default-features = false, optional = true }

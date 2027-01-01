@@ -6,7 +6,7 @@ use metatorio_core::{
     Location, ProcessKey, Processes, expand::AddressedPreview, process::FrozenProcess,
 };
 use metatorio_runtime::{SelectionEdit, editor::ProcessSite, factorio::processes::ProcessCatalog};
-use metatorio_shell::app::{CatalogLabels, CatalogStamp};
+use metatorio_factorio_host::app::{CatalogLabels, CatalogStamp};
 
 mod filters;
 use filters::Filters;

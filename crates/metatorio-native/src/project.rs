@@ -1,13 +1,13 @@
 //! Borrow the production rows directly. Equipment and peer addresses are independent.
 use metatorio_core::{Location, Processes};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_host::app::{self, CatalogLabels, FactorioEditor};
 use metatorio_runtime::factorio::labels;
 use metatorio_runtime::state::read::ReadSnapshot;
 pub(crate) use metatorio_runtime::state::read::{ReadRow as Row, ReadScope as Rows};
 use metatorio_runtime::*;
-use metatorio_shell::app::{self, AppState, CatalogLabels};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     sync::{Arc, OnceLock},
 };
 
@@ -16,7 +16,6 @@ use std::{
 pub struct View {
     pub version: InputVersion,
     pub document: ReadSnapshot,
-    pub dirty_projects: BTreeSet<ProjectId>,
     pub history: HistoryStatus,
     projects: HashMap<ProjectId, ProjectInputs>,
     // One open search at a time. Older workers may only fill their own
@@ -41,7 +40,6 @@ impl View {
         let document = state.read_snapshot();
         Self {
             version: runtime.input_version(),
-            dirty_projects: state.dirty_projects().clone(),
             history: state.history_status(),
             labels: None,
             projects: document
@@ -88,7 +86,7 @@ impl View {
     pub(crate) fn request_labels(
         &mut self,
         project: ProjectId,
-    ) -> Option<impl FnOnce(&AppState) + Send + use<>> {
+    ) -> Option<impl FnOnce(&FactorioEditor) + Send + use<>> {
         let owner = self.projects.get(&project)?;
         if self.label_slot(owner).is_some() {
             return None;
@@ -99,7 +97,7 @@ impl View {
             ready: OnceLock::new(),
         });
         self.labels = Some(slot.clone());
-        Some(move |state: &AppState| {
+        Some(move |state: &FactorioEditor| {
             let (id, installation) = &slot.catalog;
             if let Ok(labels) = app::catalog_labels(state, id, &store)
                 && labels.stamp.installation == *installation
@@ -158,6 +156,14 @@ impl View {
     pub(crate) fn first_in(&self, project: ProjectId) -> Option<Scope> {
         let (target, _) = self.document.scopes(project).next()?;
         Some(Scope { project, target })
+    }
+
+    pub(crate) fn catalog_id(&self, id: ProjectId) -> Option<&str> {
+        self.projects
+            .get(&id)?
+            .catalog
+            .as_ref()
+            .map(|(id, _)| id.as_str())
     }
 
     pub fn context_store(&self, id: ProjectId) -> Option<&PrototypeStore> {
@@ -377,7 +383,7 @@ fn label_workers_follow_the_pinned_installation_and_cannot_fill_a_new_language_s
     assert!(next.request_labels(pinned).is_none());
     let installation = rt.installation_generation("A").unwrap();
     let other = rt.installation_generation("B").unwrap();
-    let state = AppState::from_runtime(rt).unwrap();
+    let state = FactorioEditor::from_runtime(rt).unwrap();
     old(&state);
     previous_language(&state);
     assert!(next.labels(pinned).is_none());

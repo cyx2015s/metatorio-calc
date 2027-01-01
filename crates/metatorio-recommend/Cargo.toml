@@ -3,14 +3,5 @@ name = "metatorio-recommend"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Optional Factorio supply and demand suggestions from prototype ports"
-
-[dependencies]
-ecs-app.workspace = true
-metatorio-games.workspace = true
-metatorio-core = { path = "../metatorio-core" }
-metatorio-data = { path = "../metatorio-data" }
-metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
-
-[dev-dependencies]
-serde_json.workspace = true
+description = "Streaming selection of producer, consumer and recirculation recommendations"
+license = "MIT"

@@ -1,5 +1,6 @@
-//! Standalone game documents, independent of the project workspace and
-//! activity catalogs. The document host owns the reader, history and edit authority.
+//! A form is local to an open tab. The workspace owns its document, file,
+//! history and cancellation, even when another game is in the foreground.
+use crate::assets::Icons;
 use egui::{Button, ComboBox, ScrollArea, TextEdit, Ui};
 use metatorio_games::{CapabilityDescriptor, GameDescriptor, Games, SavedDocument, WriteMode};
 use metatorio_workspace::{DocumentHost, GameDocumentEdit, GameDocumentTicket};
@@ -10,19 +11,22 @@ mod arguments;
 use arguments::Arguments;
 mod report;
 mod tasks;
+mod window;
 mod worksheet;
 pub use tasks::Prompt;
 use tasks::{Command, Menu, OpenInput, Picker, Reply, Task};
+pub use window::Window;
 
 #[cfg(test)]
 mod tests;
 
-pub struct GamesPanel {
+struct GamesPanel {
     host: Arc<DocumentHost>,
     workers: Handle,
     pick: Picker,
     task: Option<Task>,
-    games: Vec<GameDescriptor>,
+    games: Arc<[GameDescriptor]>,
+    icons: Option<Icons>,
     game: usize,
     selection: Vec<Option<Arguments>>,
     menu: Option<Menu>,
@@ -43,14 +47,17 @@ pub struct GamesPanel {
 }
 
 impl GamesPanel {
-    pub fn new(
+    fn new(
         games: Games,
         workers: Handle,
         pick: impl Fn(Prompt) -> Option<PathBuf> + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        let mut descriptors = games.descriptors();
-        descriptors.retain(|g| g.document.is_some());
-        if descriptors.is_empty() {
+        Self::on_host(Arc::new(DocumentHost::new(games)), workers, Arc::new(pick))
+    }
+    fn on_host(host: Arc<DocumentHost>, workers: Handle, pick: Picker) -> Result<Self, String> {
+        let mut descriptors = host.games()?.descriptors();
+        descriptors.retain(|g| g.document.is_some() && !host.mounted(&g.id));
+        if descriptors.is_empty() && host.tabs()?.editors.is_empty() {
             return Err("没有安装带原生文档入口的游戏".into());
         }
         let selection = descriptors
@@ -60,14 +67,26 @@ impl GamesPanel {
                 (!doc.has_selection_menu).then(|| Arguments::new(&doc.selection_schema))
             })
             .collect();
-        Ok(Self {
-            host: Arc::new(DocumentHost::new(games)),
+        let mut launcher = Self::empty(host, workers, pick, descriptors.into());
+        launcher.selection = selection;
+        Ok(launcher)
+    }
+
+    fn empty(
+        host: Arc<DocumentHost>,
+        workers: Handle,
+        pick: Picker,
+        games: Arc<[GameDescriptor]>,
+    ) -> Self {
+        Self {
+            host,
             workers,
-            pick: Arc::new(pick),
+            pick,
             task: None,
-            games: descriptors,
+            games,
+            icons: None,
             game: 0,
-            selection,
+            selection: vec![],
             menu: None,
             scope_label: None,
             directory: false,
@@ -83,14 +102,14 @@ impl GamesPanel {
             message: String::new(),
             error: None,
             confirm_close: false,
-        })
+        }
     }
 
-    pub fn pending(&self) -> bool {
+    fn pending(&self) -> bool {
         self.task.is_some()
     }
 
-    pub fn unsaved(&self) -> bool {
+    fn unsaved(&self) -> bool {
         self.ticket.as_ref().is_some_and(|t| t.modified) || self.draft()
     }
 
@@ -138,6 +157,22 @@ impl GamesPanel {
         self.message.clear();
     }
 
+    fn bind(&mut self, ticket: GameDocumentTicket) {
+        if self
+            .ticket
+            .as_ref()
+            .is_none_or(|old| old.session != ticket.session)
+        {
+            self.icons = Some(Icons::new(
+                &self.host,
+                &self.workers,
+                &ticket.game,
+                &ticket.session,
+            ));
+        }
+        self.ticket = Some(ticket);
+    }
+
     fn receive(&mut self, reply: Reply) -> Option<Command> {
         match reply {
             Reply::Cancelled => self.message = "已取消选择".into(),
@@ -156,7 +191,7 @@ impl GamesPanel {
                     s.write == Some(WriteMode::Worksheet)
                         && provider_index(&ticket, s, None).is_ok()
                 });
-                self.ticket = Some(ticket);
+                self.bind(ticket);
                 self.scope_label = label;
                 self.provider = None;
                 self.reset_input();
@@ -204,7 +239,7 @@ impl GamesPanel {
                     "已恢复到打开时的版本"
                 }
                 .into();
-                self.ticket = Some(ticket);
+                self.bind(ticket);
                 if refresh && self.source().is_ok() {
                     return Some(self.query("{}".into()));
                 }
@@ -218,10 +253,11 @@ impl GamesPanel {
                 {
                     self.message = format!("已保存到「{}」", file.name);
                 }
-                self.ticket = Some(ticket);
+                self.bind(ticket);
             }
             Reply::Closed => {
                 self.ticket = None;
+                self.icons = None;
                 self.scope_label = None;
                 self.operation = None;
                 self.provider = None;
@@ -269,11 +305,9 @@ impl GamesPanel {
         })
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    fn draw(&mut self, ui: &mut Ui) {
         ui.heading("游戏文档");
-        let generation = self.answer_generation;
         self.progress(ui);
-        let received = generation != self.answer_generation;
         ui.separator();
         let mut command = None;
         ui.add_enabled_ui(!self.pending() && !self.confirm_close, |ui| {
@@ -350,7 +384,7 @@ impl GamesPanel {
                             {
                                 command = Some(Command::Edit(edit));
                             }
-                            report::show(output, answer, received);
+                            report::show(output, answer, self.icons.as_mut().unwrap());
                         }
                     } else if self.copy.is_none() {
                         output.weak("这里显示运行结果、可编辑字段或文档副本。");
@@ -661,8 +695,10 @@ impl GamesPanel {
                 let action = if switched {
                     Some(Action::Read)
                 } else {
-                    ui.push_id(self.input_generation, |ui| self.sheet.show(ui, source))
-                        .inner
+                    ui.push_id(self.input_generation, |ui| {
+                        self.sheet.show(ui, source, self.icons.as_mut().unwrap())
+                    })
+                    .inner
                 };
                 if let Some(action) = action {
                     *command = match action {

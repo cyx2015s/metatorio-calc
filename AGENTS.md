@@ -12,12 +12,17 @@ Metatorio 是一个针对《异星工厂》（Factorio 2.0+ 及 Space Age 太空
 ┌────────────────────────────────────────────────────────────────────────┐
 │                        前端与命令行外壳层 (Shells)                     │
 │   ┌──────────────────────────────────┐  ┌───────────────────────────┐  │
-│   │ metatorio-app (Tauri v2+Svelte 5)│  │ metatorio-headless (MCP)  │  │
-│   └──────────────────────────────────┘  └───────────────────────────┘  │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ 调用
-┌───────────────────────────────────▼────────────────────────────────────┐
-│                  metatorio-shell (外壳抽象、长任务、MCP)                │
+│   │ metatorio-app (Tauri v2+Svelte 5)│  │ metatorio-headless (CLI/  │  │
+│   │                                  │  │ MCP)                      │  │
+│   └──────────────────┬───────────────┘  └─────────────┬─────────────┘  │
+└──────────────────────┼────────────────────────────────┼────────────────┘
+                       │ 适配器                         │ 传输
+┌──────────────────────▼────────────────────────────────▼────────────────┐
+│  通用工作区与协议层: metatorio-workspace / metatorio-game-mcp /        │
+│                      metatorio-game-tauri / metatorio-games            │
+├────────────────────────────────────────────────────────────────────────┤
+│  Factorio 宿主层:    metatorio-factorio-host / metatorio-factorio-tauri│
+│  推荐算法拆分:       metatorio-recommend / metatorio-factorio-recommend│
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │ 调度状态与消息
 ┌───────────────────────────────────▼────────────────────────────────────┐
@@ -58,9 +63,15 @@ Metatorio 是一个针对《异星工厂》（Factorio 2.0+ 及 Space Age 太空
 | `crates/metatorio-data-codegen` | **代码生成器** | 解析官方 `schema/prototype-api.json`，在编译期生成强类型的 Rust 原型组件。 | 仅在构建期由 `metatorio-data` 调用。 |
 | `crates/metatorio-icons` | **原生图标渲染** | 无需启动 Factorio，在进程内直接读取 Mod zip 或本地目录图片，按游戏图层规则与品质像素级渲染合成 PNG。 | 内部使用直通 Alpha（Straight Alpha），与导出的预乘 Alpha 对齐。 |
 | `crates/metatorio-runtime` | **应用状态机** | `AppDocument`、`ProjectDocument`、`FactoryDocument`、`UniverseDocument` 序列化；`AppMessage` 分发；自动规划（`auto_plan`）；多星球联合求解（`universe`）。 | **核心业务枢纽**。不碰 GUI，仅产出 `CommandEffect` 与 `Diagnostic`。 |
-| `crates/metatorio-shell` | **宿主服务层** | 抽象 `Host` trait（系统事件广播、数据目录）；内置长耗时求解防抖排队（`solve_jobs`）；内置 Model Context Protocol（`mcp`）服务端。 | 支撑 GUI 与 Headless 共享同一套业务状态 `AppState`。 |
-| `crates/metatorio-headless` | **无头 MCP 进程** | 独立的命令行可执行文件，不链接 WebKit/GTK，专用于服务器与 AI Agent 接入。 | 共享相同 AppData 目录与 MCP 工具集。 |
-| `metatorio-app/src-tauri` | **桌面外壳** | Tauri 2.0 适配器。提供 `TauriHost`、窗口控制、单实例通信与 `specta` IPC 导出。 | 仅做参数转交，所有业务委托给 `metatorio-shell`。 |
+| `crates/metatorio-games` | **通用游戏 SDK** | 游戏/能力/文档协议、工作表与统一图标资产抽象（`assets.rs`，覆盖 Factorio 与 DSP 图标）。 | 与具体游戏及 GUI 解耦。 |
+| `crates/metatorio-workspace` | **通用工作区宿主** | 无 Factorio 依赖的 `DocumentHost`、会话、标签页、任务队列（`jobs`）、文件队列与替换守卫（`files`）、变更事件（`events`）。 | 禁止引入 Factorio 或 GUI 依赖。 |
+| `crates/metatorio-game-mcp` | **通用 MCP 传输层** | 共享的 Streamable HTTP / stdio 传输、分页（`paging`）、通用文档与独立活动工具。 | 业务工具由具体游戏挂载。 |
+| `crates/metatorio-game-tauri` | **通用 Tauri 适配** | 共享的文档命令、事件、`document_asset` 与独立活动 IPC 注册（导出 `game-bindings.ts` / `activity-bindings.ts`）。 | 不含 Factorio 专用逻辑。 |
+| `crates/metatorio-recommend` / `crates/metatorio-factorio-recommend` | **推荐服务** | 通用推荐契约与 Factorio 推荐实现拆分为独立 crate。 | 保持推荐算法可替换。 |
+| `crates/metatorio-factorio-host` | **Factorio 宿主服务** | `FactorioHost` trait 与 `FactorioEditor` 状态；实时编辑、原型目录、导入/导出、图标、求解任务（`solve_jobs`）及 Factorio MCP 工具提供者。 | 无 GUI 依赖；原 `metatorio-shell` 拆分后的 Factorio 业务宿主。 |
+| `crates/metatorio-factorio-tauri` | **Factorio Tauri 适配** | Factorio 专属 Tauri 命令、事件、`TauriHost`、`project_files` 与命令注册表（导出 `bindings.ts`）。 | 仅做参数转交与事件桥接，业务委托给 `metatorio-factorio-host`。 |
+| `crates/metatorio-headless` | **无头 CLI / MCP 进程** | 独立的命令行可执行文件，不链接 WebKit/GTK，集成通用文档命令、活动/分析/联合试算/规则子命令与自更新（`update.rs`）。 | 共享相同 AppData 目录与 MCP 工具集。 |
+| `metatorio-app/src-tauri` | **桌面外壳** | Tauri 2.0 装配入口。窗口控制、单实例通信、启动参数与 `specta` 三套 IPC 契约导出测试。 | 业务分别委托给 `metatorio-factorio-tauri` / `metatorio-game-tauri`。 |
 | `metatorio-app/src` | **桌面 UI 前端** | Svelte 5 (Runes 响应式) 现代化前端。渲染机制卡片、ELK 网络拓扑图、流平衡、表达式编辑器。 | 前端包管理使用 `pnpm`；严禁手动修改 `bindings.ts`。 |
 
 ---
@@ -121,9 +132,9 @@ pub fn expand<'a, C>(
 4. **非零候选回写**：提取解向量中系数非零的真实生产单元（调用 `used_candidates`），自动生成工厂机制列表。
 
 ### 管线 D：类型化 IPC 与合约同步（Type-Safe IPC）
-- Rust 侧暴露的命令集中登记在 `metatorio-app/src-tauri/src/bindings.rs`；
+- Factorio 命令与事件集中登记在 `crates/metatorio-factorio-tauri/src/bindings.rs`，通用文档与活动命令登记在 `crates/metatorio-game-tauri/src/lib.rs`，并由 `metatorio-app/src-tauri/src/bindings.rs` 统一导出与校验；
 - 所有参与 IPC 传输的 DTO 必须派生 `#[cfg_attr(feature = "specta", derive(specta::Type))]`；
-- 执行 `pnpm bindings` 后，`tauri-specta` 会自动将 Rust 类型与命令生成至 `metatorio-app/src/lib/runtime/bindings.ts`；
+- 执行 `pnpm bindings` 后，`tauri-specta` 会自动将 Rust 类型与命令生成至 `metatorio-app/src/lib/runtime/{bindings,game-bindings,activity-bindings}.ts`；
 - 详见文档：[docs/typed-ipc.md](docs/typed-ipc.md)。
 
 ---

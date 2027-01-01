@@ -1,5 +1,6 @@
 //! All pending rows belong to one published ticket. Preset selection and consent
 //! belong to the open project and survive a successful edit or history move.
+use crate::assets::Icons;
 use egui::{CollapsingHeader, ComboBox, TextEdit, Ui};
 use metatorio_games::worksheet::{
     CellInput, RowEdit, SheetField, SheetGroup, SheetHint, SheetRow, SolvePreset, Worksheet,
@@ -119,7 +120,12 @@ impl Sheet {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, source: (usize, usize)) -> Option<Action> {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        source: (usize, usize),
+        icons: &mut Icons,
+    ) -> Option<Action> {
         let Some(sheet) = &self.data else {
             return ui.button("读取工作表").clicked().then_some(Action::Read);
         };
@@ -150,7 +156,7 @@ impl Sheet {
                 action = Some(Action::Solve);
             }
         }
-        self.edits.show(ui, sheet).or(action)
+        self.edits.show(ui, sheet, icons).or(action)
     }
 }
 
@@ -164,7 +170,7 @@ impl Edits {
         });
     }
 
-    fn show(&mut self, ui: &mut Ui, sheet: &Worksheet) -> Option<Action> {
+    fn show(&mut self, ui: &mut Ui, sheet: &Worksheet, icons: &mut Icons) -> Option<Action> {
         if !self.together
             && let Some((&(g, r), draft)) = self.drafts.iter_mut().next()
         {
@@ -175,7 +181,7 @@ impl Edits {
             {
                 ui.label(&row.title);
             }
-            draft.show(ui, sheet, group);
+            draft.show(ui, sheet, group, icons);
             if ui
                 .button(if r.is_some() {
                     "应用本行"
@@ -234,7 +240,7 @@ impl Edits {
                         .chain(group.add.as_deref().map(|add| (None, add)));
                     for (i, title) in rows {
                         let key = (index, i);
-                        let response = ui.push_id(key, |ui| self.row(ui, sheet, key, title));
+                        let response = ui.push_id(key, |ui| self.row(ui, sheet, key, title, icons));
                         if let Some(command) = response.inner {
                             action = Some(command);
                         }
@@ -256,7 +262,14 @@ impl Edits {
         action
     }
 
-    fn row(&mut self, ui: &mut Ui, sheet: &Worksheet, key: Address, title: &str) -> Option<Action> {
+    fn row(
+        &mut self,
+        ui: &mut Ui,
+        sheet: &Worksheet,
+        key: Address,
+        title: &str,
+        icons: &mut Icons,
+    ) -> Option<Action> {
         let group = &sheet.groups[key.0];
         let row = key.1.map(|i| &group.rows[i]);
         if let Some(draft) = self.drafts.get_mut(&key) {
@@ -271,9 +284,9 @@ impl Edits {
             if let Some(row) = row
                 && matches!(draft.change, RowEdit::Remove { .. })
             {
-                summary(ui, sheet, group, row);
+                summary(ui, sheet, group, row, icons);
             }
-            draft.show(ui, sheet, group);
+            draft.show(ui, sheet, group, icons);
             if discard {
                 self.drafts.remove(&key);
             }
@@ -309,27 +322,40 @@ impl Edits {
                 ui.strong(title);
             }
         });
-        summary(ui, sheet, group, row);
+        summary(ui, sheet, group, row, icons);
         action
     }
 }
 
-fn title<'a>(sheet: &'a Worksheet, list: &str, raw: &'a str) -> &'a str {
-    sheet
+fn title<'a>(
+    ui: &mut Ui,
+    icons: &mut Icons,
+    sheet: &'a Worksheet,
+    list: &str,
+    raw: &'a str,
+) -> &'a str {
+    match sheet
         .lists
         .get(list)
         .and_then(|choices| choices.iter().find(|c| c.value == raw))
-        .map_or(if raw.is_empty() { "请选择" } else { raw }, |c| {
-            c.title.as_str()
-        })
+    {
+        Some(choice) => {
+            if let Some(key) = &choice.icon {
+                icons.show(ui, key);
+            }
+            &choice.title
+        }
+        None if raw.is_empty() => "请选择",
+        None => raw,
+    }
 }
 
-fn summary(ui: &mut Ui, sheet: &Worksheet, group: &SheetGroup, row: &SheetRow) {
+fn summary(ui: &mut Ui, sheet: &Worksheet, group: &SheetGroup, row: &SheetRow, icons: &mut Icons) {
     ui.horizontal_wrapped(|ui| {
         for field in &group.fields {
             let raw = row.values.get(&field.id).map_or("", String::as_str);
             let text = match &field.input {
-                CellInput::Choice { list } => title(sheet, list, raw).to_owned(),
+                CellInput::Choice { list } => title(ui, icons, sheet, list, raw).to_owned(),
                 CellInput::Number { unit } if !raw.is_empty() => format!("{raw} {unit}"),
                 _ => "未填写".into(),
             };
@@ -358,7 +384,7 @@ fn edit_row(group: &SheetGroup, row: Option<&SheetRow>) -> RowEdit {
 }
 
 impl Draft {
-    fn show(&mut self, ui: &mut Ui, sheet: &Worksheet, group: &SheetGroup) {
+    fn show(&mut self, ui: &mut Ui, sheet: &Worksheet, group: &SheetGroup, icons: &mut Icons) {
         let RowEdit::Set { values, .. } = &mut self.change else {
             ui.colored_label(ui.visuals().warn_fg_color, "待移除");
             return;
@@ -367,7 +393,7 @@ impl Draft {
             for field in &group.fields {
                 let value = values.get_mut(&field.id).unwrap();
                 ui.push_id(&field.id, |ui| {
-                    Self::field(ui, sheet, field, value, &mut self.filters)
+                    Self::field(ui, sheet, field, value, &mut self.filters, icons)
                 });
             }
         });
@@ -379,6 +405,7 @@ impl Draft {
         field: &SheetField,
         value: &mut String,
         filters: &mut BTreeMap<String, String>,
+        icons: &mut Icons,
     ) {
         ui.label(&field.title);
         match &field.input {
@@ -403,25 +430,33 @@ impl Draft {
                 if choices.len() > 20 {
                     ui.add(TextEdit::singleline(filter).hint_text("按名称或编号筛选"));
                 }
-                ComboBox::from_id_salt("choice")
-                    .width(ui.available_width())
-                    .truncate()
-                    .selected_text(title(sheet, list, value))
-                    .show_ui(ui, |ui| {
-                        for item in choices {
-                            if item.title.contains(filter.as_str())
-                                || item.value.contains(filter.as_str())
-                            {
-                                if ui
-                                    .selectable_label(*value == item.value, &item.title)
-                                    .clicked()
+                ui.horizontal(|ui| {
+                    let label = title(ui, icons, sheet, list, value);
+                    ComboBox::from_id_salt("choice")
+                        .width(ui.available_width())
+                        .truncate()
+                        .selected_text(label)
+                        .show_ui(ui, |ui| {
+                            for item in choices {
+                                if item.title.contains(filter.as_str())
+                                    || item.value.contains(filter.as_str())
                                 {
-                                    value.clone_from(&item.value);
-                                    filter.clear();
+                                    ui.horizontal(|ui| {
+                                        if let Some(icon) = &item.icon {
+                                            icons.show(ui, icon);
+                                        }
+                                        if ui
+                                            .selectable_label(*value == item.value, &item.title)
+                                            .clicked()
+                                        {
+                                            value.clone_from(&item.value);
+                                            filter.clear();
+                                        }
+                                    });
                                 }
                             }
-                        }
-                    });
+                        });
+                });
             }
         }
     }

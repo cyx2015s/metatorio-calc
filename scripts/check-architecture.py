@@ -6,6 +6,7 @@ make a shell appear to install the very plugins its consumers opt in to.
 """
 
 import argparse
+import json
 from pathlib import Path
 import re
 import shlex
@@ -17,13 +18,22 @@ def packages(names):
     return {"metatorio-" + name for name in names.split()}
 
 
-GUI = packages("app native game-tauri dsp-desktop") | {"tauri", "egui", "eframe", "webkit2gtk", "gtk", "webview2-com"}
-SHELL = packages("shell headless")
+GUI = packages("app native game-tauri factorio-tauri dsp-desktop") | {
+    "tauri", "egui", "eframe", "webkit2gtk", "gtk", "webview2-com",
+}
+EDITORS = packages("factorio-host factorio-tauri")
 MCP = packages("game-mcp") | {"rmcp"}
-HOST = GUI | SHELL | MCP
-HTTP = {"axum", "reqwest", "hyper", "ureq"}
+STDIO = packages("game-mcp/stdio") | {"rmcp/transport-io"}
+SERVER = packages("game-mcp/http") | {"axum", "rmcp/transport-streamable-http-server"}
+HTTP = SERVER | {"reqwest", "hyper", "ureq"}
+PRODUCT = EDITORS | MCP | packages("headless")
+HOST = GUI | PRODUCT | packages("workspace")
 LIBRARY = HOST | HTTP | packages("bundle")
-FACTORIO = packages("factorio data data-codegen core runtime icons factorio-output factorio-lua extensions factorio-insights factorio-browser factorio-network recommend")
+PROVIDERS = packages("factorio-browser factorio-insights factorio-network factorio-recommend")
+ALGORITHMS = packages("browser insights network recommend")
+FACTORIO = EDITORS | PROVIDERS | packages(
+    "factorio data data-codegen core runtime icons factorio-output factorio-lua extensions"
+)
 # A facade with no selected solver must not pull in a default backend.
 # In particular the portable profile works without either native toolchain.
 BACKENDS = {"good_lp", "microlp", "clarabel", "highs", "highs-sys", "soplex-rs", "soplex-sys"}
@@ -32,22 +42,28 @@ MATH = packages("solver production") | BACKENDS
 DSP = packages("dsp dsp-logistics")
 FOUNDRY = packages("foundry foundry-layout")
 ADAPTERS = packages("activity-io lua") | FOUNDRY | DSP
-STANDALONE = SHELL | MCP | FACTORIO | packages("bundle")
-PROVIDERS = packages("factorio-browser factorio-insights factorio-network recommend")
+STANDALONE = PRODUCT | FACTORIO | packages("bundle")
 SCRIPTS = packages("lua factorio-lua") | {"mlua", "mlua-sys", "metatorio-extensions/lua"}
 # Webview transports may themselves use HTTP. The independent adapter and
 # window must not install the product services or its update lifecycle.
-PRODUCT_SERVICES = SHELL | MCP | packages("native") | {
+PRODUCT_SERVICES = PRODUCT | packages("native") | {
     "tauri-plugin-updater", "tauri-plugin-opener", "tauri-plugin-single-instance",
     "tauri-plugin-process",
 }
-DESKTOP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | FOUNDRY | packages("app bundle activity-io")
+DESKTOP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | FOUNDRY | packages("app bundle")
 # The main executable may select games from the bundle without installing
 # the separate Factorio project editor and product services.
 DOCUMENT_APP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | {
     "metatorio-app/workspace", "metatorio-bundle/workspace",
 }
 DEFAULTS = DSP | FOUNDRY | packages("bundle factorio") | PROVIDERS
+# A document host has no game or LP policy. Its optional activity tools
+# may link the generic model reader, never a concrete solver backend.
+DOCUMENTS = packages("workspace games tasks/host")
+ACTIVITY_TOOLS = packages("activity-io/host")
+MCP_EXTRAS = GUI | FACTORIO | FOUNDRY | DSP | BACKENDS | SCRIPTS | packages("headless bundle")
+FACTORY_TOOLS = packages("factorio-host/mcp game-mcp/activities") | ACTIVITY_TOOLS
+HOST_EXTRAS = GUI | DEFAULTS | SCRIPTS | HTTP | STDIO | packages("headless")
 
 # Root, Cargo features (None = default, "*" = all, otherwise explicit only),
 # forbidden transitive packages or package/feature pairs. The optional last
@@ -66,7 +82,8 @@ CHECKS = [
     ("production", "*", LIBRARY | FACTORIO | ADAPTERS | packages("forms games")),
     ("core", "*", LIBRARY | MATH | ADAPTERS | packages("games")),
     ("games", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms tasks workspace")),
-    ("workspace", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | SCRIPTS | packages("forms"), packages("games tasks")),
+    ("workspace", "*", (LIBRARY - packages("workspace")) | MATH | FACTORIO | ADAPTERS |
+     SCRIPTS | packages("forms"), packages("games tasks/host")),
     ("activity-io", "*", LIBRARY | FACTORIO | packages("foundry lua")),
     ("lua", "", LIBRARY | FACTORIO | MATH | packages("activity-io foundry")),
     ("lua", "*", LIBRARY | FACTORIO | packages("foundry")),
@@ -79,15 +96,16 @@ CHECKS = [
     # one game. The physical Factorio handoff does not solve or load files.
     ("insights", "*", LIBRARY | ADAPTERS | FACTORIO | BACKENDS | packages("network forms production")),
     ("foundry", "", BACKENDS | packages("insights")),
+    ("recommend", "*", LIBRARY | ADAPTERS | FACTORIO | MATH | SCRIPTS | packages("games forms network browser insights")),
     ("network", "*", LIBRARY | ADAPTERS | FACTORIO | MATH | packages("forms games"), packages("sparse")),
     ("factorio-output", "*", LIBRARY | MATH | ADAPTERS | PROVIDERS | packages("runtime network games")),
     ("factorio-network", "*", LIBRARY | MATH | ADAPTERS | (PROVIDERS - packages("factorio-network"))
      | packages("runtime extensions"), packages("network factorio-output")),
-    ("runtime", "*", LIBRARY | ADAPTERS | PROVIDERS | packages("extensions network")),
-    # The product assembles siblings. No algorithm needs another provider
-    # to define its inputs, or to supply a convenient configuration default.
-    *((name, "*", LIBRARY | ADAPTERS | (PROVIDERS - packages(name)))
-      for name in ("factorio-insights", "recommend", "factorio-browser")),
+    ("runtime", "*", LIBRARY | ADAPTERS | PROVIDERS | packages("extensions network recommend")),
+    # Enabling an adapter should install its algorithm but no sibling.
+    *((name, "*", LIBRARY | ADAPTERS | (PROVIDERS - packages(name)), packages(algorithm))
+      for name, algorithm in (("factorio-insights", "insights"), ("factorio-browser", "browser"),
+                              ("factorio-recommend", "recommend"))),
     ("factorio-browser", None, LIBRARY | BACKENDS),
     ("browser", "*", LIBRARY | MATH | ADAPTERS | FACTORIO | packages("network insights forms")),
     ("factorio", "", LIBRARY | ADAPTERS | BACKENDS | PROVIDERS | SCRIPTS, packages("runtime")),
@@ -96,7 +114,9 @@ CHECKS = [
     ("factorio", "*", LIBRARY | DSP | FOUNDRY | packages("icons extensions activity-io lua/activities"),
      PROVIDERS | packages("factorio-lua lua")),
     ("bundle", "factorio,browser", HOST | HTTP | ADAPTERS | BACKENDS | (PROVIDERS - packages("factorio-browser")), packages("factorio-browser browser")),
-    ("bundle", "browser,network,marginals,recommend,insights", HOST | HTTP | ADAPTERS | MATH | FACTORIO | SCRIPTS | packages("browser network insights")),
+    ("bundle", "factorio,recommend", HOST | HTTP | ADAPTERS | BACKENDS | (PROVIDERS - packages("factorio-recommend")),
+     packages("factorio/recommend factorio-recommend recommend")),
+    ("bundle", "browser,network,marginals,recommend,insights", HOST | HTTP | ADAPTERS | MATH | FACTORIO | SCRIPTS | ALGORITHMS),
     ("factorio-lua", "*", LIBRARY | DEFAULTS | BACKENDS | packages("forms activity-io extensions icons")),
     ("extensions", None, LIBRARY | DEFAULTS | SCRIPTS),
     ("extensions", "*", LIBRARY | DEFAULTS),
@@ -109,9 +129,11 @@ CHECKS = [
     ("bundle", "dsp,microlp", HOST | HTTP | FACTORIO | FOUNDRY | SCRIPTS | OTHER_BACKENDS | packages("dsp-logistics browser network insights dsp/editors")),
     ("bundle", "factorio,highs", HOST | HTTP | ADAPTERS | SCRIPTS | PROVIDERS | packages("icons extensions")),
     ("bundle", "workspace,microlp", HOST | HTTP | FOUNDRY | DSP | SCRIPTS | PROVIDERS | OTHER_BACKENDS),
-    ("game-tauri", "*", DESKTOP_EXTRAS | MATH | DSP),
-    ("dsp-desktop", "", DESKTOP_EXTRAS | packages("dsp-logistics browser network insights"), packages("dsp/editors dsp/highs")),
-    ("dsp-desktop", "*", DESKTOP_EXTRAS),
+    ("game-tauri", "", DESKTOP_EXTRAS | ADAPTERS | MATH, DOCUMENTS),
+    ("game-tauri", "*", DESKTOP_EXTRAS | DSP | BACKENDS, DOCUMENTS | ACTIVITY_TOOLS),
+    ("dsp-desktop", "", DESKTOP_EXTRAS | packages("activity-io dsp-logistics") | ALGORITHMS,
+     packages("dsp/editors dsp/highs game-tauri")),
+    ("dsp-desktop", "*", DESKTOP_EXTRAS | packages("activity-io")),
     ("app", "highs", DOCUMENT_APP_EXTRAS | MATH | ADAPTERS),
     ("app", "catalog,highs", DOCUMENT_APP_EXTRAS | DSP | FOUNDRY),
     ("app", "lua-adapters,highs", PRODUCT_SERVICES | FACTORIO | DSP | FOUNDRY),
@@ -120,16 +142,17 @@ CHECKS = [
     ("app", "dsp-tools,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("activity-io dsp-logistics")),
     ("app", "foundry-layout,microlp", DOCUMENT_APP_EXTRAS | DSP | OTHER_BACKENDS),
     ("app", "factorio,highs", PRODUCT_SERVICES | SCRIPTS | PROVIDERS | ADAPTERS | packages("icons extensions")),
-    ("app", "workspace,highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS),
+    ("app", "workspace,highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS | STDIO,
+     DOCUMENTS | FACTORY_TOOLS | SERVER | packages("factorio-tauri/activities game-tauri/activities")),
     ("app", "workspace,network,highs", DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
-     packages("factorio-network network shell")),
+     packages("factorio-network network factorio-tauri factorio-host")),
     ("app", "factorio,network,highs", PRODUCT_SERVICES | DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
      packages("factorio-network network")),
     ("app", "browser,network,recommend,insights,factorio-lua,highs", PRODUCT_SERVICES | DSP | FOUNDRY | packages("extensions")),
     # The same game package can be selected through the bundle itself.
     # No alias or game-specific code in each executable is required.
     *((host, flags + "highs,metatorio-bundle/factorio-lua,metatorio-bundle/insights",
-       unrelated | packages("shell") | MCP | DSP | FOUNDRY |
+       unrelated | EDITORS | MCP | DSP | FOUNDRY |
        (PROVIDERS - packages("factorio-insights")) | packages("extensions activity-io icons"),
        packages("factorio-lua factorio-insights") | {"highs"})
       for host, flags, unrelated in (
@@ -137,32 +160,92 @@ CHECKS = [
           ("app", "", PRODUCT_SERVICES),
           ("headless", "", GUI | HTTP),
       )),
-    ("game-mcp", "*", GUI | HTTP | SHELL | MATH | FACTORIO | ADAPTERS | SCRIPTS | packages("bundle")),
-    ("shell", None, GUI | DEFAULTS | SCRIPTS),
-    *(("shell", mode, GUI | DEFAULTS | SCRIPTS | BACKENDS)
+
+    # Tools, transports and optional activity analysis can be used without
+    # any game. Neither transport brings in the other.
+    ("game-mcp", "", MCP_EXTRAS | ADAPTERS | MATH | STDIO | HTTP, DOCUMENTS | {"rmcp"}),
+    ("game-mcp", "stdio", MCP_EXTRAS | ADAPTERS | MATH | HTTP, DOCUMENTS | STDIO),
+    ("game-mcp", "http", MCP_EXTRAS | ADAPTERS | MATH | STDIO, DOCUMENTS | SERVER),
+    ("game-mcp", "activities", MCP_EXTRAS | STDIO | HTTP, DOCUMENTS | ACTIVITY_TOOLS),
+    ("game-mcp", "*", MCP_EXTRAS, DOCUMENTS | ACTIVITY_TOOLS | SERVER | STDIO),
+    # The studio provides tools, not a transport. A native editor need
+    # not link an MCP stack simply to work with the same project.
+    ("factorio-host", None, HOST_EXTRAS | MCP, DOCUMENTS | packages("runtime")),
+    *(("factorio-host", mode, HOST_EXTRAS | MCP | BACKENDS, DOCUMENTS)
       for mode in ("", "specta")),
-    ("shell", "microlp", GUI | DEFAULTS | SCRIPTS | OTHER_BACKENDS),
+    ("factorio-host", "microlp", HOST_EXTRAS | MCP | OTHER_BACKENDS, {"microlp"}),
+    ("factorio-host", "mcp", HOST_EXTRAS | BACKENDS, DOCUMENTS | MCP),
+    ("factorio-tauri", "*", MCP | DEFAULTS | BACKENDS | SCRIPTS,
+     DOCUMENTS | packages("factorio-host/specta game-tauri/activities")),
+    ("native", "workspace,microlp", MCP | SERVER | OTHER_BACKENDS, DOCUMENTS | packages("factorio-host")),
     ("native", "", STANDALONE | MATH | ADAPTERS),
     ("native", "desktop,workshop", STANDALONE | OTHER_BACKENDS | SCRIPTS),
     ("native", "desktop,workshop-highs", STANDALONE | SCRIPTS),
-    ("headless", "*", GUI),
-    ("headless", None, GUI),
-    ("headless", "product,microlp", GUI | OTHER_BACKENDS),
-    ("headless", "catalog,microlp", GUI | HTTP | packages("shell") | MCP | FACTORIO | DSP | FOUNDRY | SCRIPTS | OTHER_BACKENDS),
-    ("headless", "lua-adapters,highs,stdio", GUI | HTTP | packages("shell") | FACTORIO | DSP | FOUNDRY),
-    ("native", "desktop,lua-adapters,highs", SHELL | MCP | FACTORIO | DSP | FOUNDRY),
-    ("headless", "dsp,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | OTHER_BACKENDS | packages("shell dsp-logistics browser network insights dsp/editors")),
-    ("headless", "dsp-editors,highs", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | packages("shell dsp-logistics browser network insights"), packages("bundle/dsp-editors dsp/editors dsp/highs")),
-    ("headless", "dsp,network,highs", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | packages("shell browser insights activity-io dsp-logistics"), packages("dsp network")),
-    ("headless", "dsp-logistics,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io browser network insights"), packages("dsp-logistics")),
-    ("headless", "dsp-logistics,dsp-tools,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io"), packages("dsp-logistics browser network insights")),
-    ("headless", "factorio,dsp,browser,network,marginals,highs", GUI | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io recommend"), packages("factorio-browser factorio-network factorio-insights dsp/browser dsp/network dsp/marginals")),
-    ("headless", "foundry-layout,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | DSP | OTHER_BACKENDS | packages("shell")),
-    ("headless", "factorio-lua,highs", GUI | HTTP | MCP | DSP | FOUNDRY | PROVIDERS | packages("forms icons extensions shell activity-io")),
-    ("headless", "factorio,highs", GUI | HTTP | ADAPTERS | SCRIPTS | PROVIDERS | packages("icons extensions shell")),
-    ("native", "desktop,dsp-logistics,highs", SHELL | MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io browser network insights"), packages("dsp-logistics bundle/dsp-editors dsp/editors dsp/highs")),
-    ("native", "desktop,dsp,browser,highs", SHELL | MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io network insights"), packages("browser dsp")),
+    ("headless", "", GUI | HTTP | MCP | FACTORIO | MATH | ADAPTERS | SCRIPTS | packages("workspace"),
+     packages("games/cli bundle")),
+    ("headless", "*", GUI, FACTORY_TOOLS | STDIO | SERVER),
+    ("headless", None, GUI, FACTORY_TOOLS | STDIO | SERVER),
+    ("headless", "product,microlp", GUI | OTHER_BACKENDS, FACTORY_TOOLS | STDIO | SERVER),
+    ("headless", "workspace,microlp", GUI | MCP | SERVER | OTHER_BACKENDS, DOCUMENTS | packages("factorio-host")),
+    ("headless", "workspace,stdio,microlp", GUI | SERVER | OTHER_BACKENDS, FACTORY_TOOLS | STDIO),
+    ("headless", "catalog,microlp", GUI | HTTP | MCP | FACTORIO | DSP | FOUNDRY | SCRIPTS | OTHER_BACKENDS),
+    *(("headless", "catalog," + mode, GUI | extra | FACTORIO | DSP | FOUNDRY | SCRIPTS | BACKENDS,
+       transport | ACTIVITY_TOOLS | packages("game-mcp/activities"))
+      for mode, transport, extra in (("http", SERVER, STDIO), ("stdio", STDIO, HTTP))),
+    ("headless", "lua-adapters,highs,stdio", GUI | HTTP | FACTORIO | DSP | FOUNDRY,
+     STDIO | ACTIVITY_TOOLS | packages("game-mcp/activities")),
+    ("headless", "dsp,http,highs", GUI | STDIO | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io"),
+     SERVER | packages("dsp/highs")),
+    ("native", "desktop,lua-adapters,highs", MCP | FACTORIO | DSP | FOUNDRY),
+    ("headless", "dsp,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | OTHER_BACKENDS |
+     packages("dsp-logistics dsp/editors") | ALGORITHMS),
+    ("headless", "dsp-editors,highs", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY |
+     packages("dsp-logistics") | ALGORITHMS, packages("bundle/dsp-editors dsp/editors dsp/highs")),
+    ("headless", "dsp,network,highs", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY |
+     packages("browser insights activity-io dsp-logistics"), packages("dsp network")),
+    ("headless", "dsp-logistics,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY |
+     packages("activity-io") | ALGORITHMS, STDIO | packages("dsp-logistics")),
+    ("headless", "dsp-logistics,dsp-tools,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY |
+     packages("activity-io"), STDIO | packages("dsp-logistics browser network insights")),
+    ("headless", "factorio,dsp,browser,network,marginals,highs", GUI | HTTP | MCP | SCRIPTS | FOUNDRY |
+     EDITORS | packages("activity-io factorio-recommend recommend"),
+     packages("factorio-browser factorio-network factorio-insights dsp/browser dsp/network dsp/marginals")),
+    ("headless", "foundry-layout,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | DSP | OTHER_BACKENDS),
+    ("headless", "factorio-lua,highs", GUI | HTTP | MCP | DSP | FOUNDRY | PROVIDERS | EDITORS |
+     packages("forms icons extensions activity-io")),
+    ("headless", "factorio,highs", GUI | HTTP | MCP | ADAPTERS | SCRIPTS | PROVIDERS | EDITORS |
+     packages("icons extensions")),
+    ("native", "desktop,dsp-logistics,highs", MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io browser network insights"), packages("dsp-logistics bundle/dsp-editors dsp/editors dsp/highs")),
+    ("native", "desktop,dsp,browser,highs", MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io network insights"), packages("browser dsp")),
 ]
+
+# Inspect declared dependencies too. A feature graph only sees one target,
+# and a weak or never-enabled feature can hide a direct game dependency.
+SDK = packages("json games tasks workspace") | {"ecs-app"}
+ADAPTER = SDK | packages("activity-io")
+EXECUTABLE = ADAPTER | packages("game-mcp bundle factorio-host")
+LOCAL_DEPS = {
+    "workspace": SDK,
+    "game-tauri": ADAPTER,
+    "game-mcp": ADAPTER,
+    "headless": EXECUTABLE,
+    "app": EXECUTABLE | packages("game-tauri factorio-tauri"),
+}
+
+
+def declared_edges(root):
+    command = ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]
+    metadata = json.loads(subprocess.check_output(command, cwd=root))
+    members = {p["name"]: p for p in metadata["packages"]}
+    failed = 0
+    for short, allowed in LOCAL_DEPS.items():
+        package = members["metatorio-" + short]
+        for dep in package["dependencies"]:
+            if dep["kind"] == "dev" or not dep.get("path") or dep["name"] in allowed:
+                continue
+            failed += 1
+            print(f"  forbidden declaration: {package['name']} -> {dep['name']}", file=sys.stderr)
+    return failed
 
 
 def command(package, features):
@@ -229,13 +312,14 @@ def self_test():
 
 def standalone(root):
     """Build the game SDK without any of the product's files. Python 3.11+."""
-    import json
     import shutil
     import tempfile
     import tomllib
 
+    # Transport adapters are checked in the host matrix. Even with tools
+    # disabled, Cargo resolves their optional activity-io path dependency.
     members = ["vendor/ecs-app"] + [
-        "crates/metatorio-" + name for name in ("json", "tasks", "forms", "games", "workspace", "game-mcp")
+        "crates/metatorio-" + name for name in ("json", "tasks", "forms", "games", "workspace", "recommend")
     ]
     # Preserve the actual inherited versions and features. Unused path
     # entries stay unresolved. Using one would require an absent directory.
@@ -269,7 +353,7 @@ def standalone(root):
         if added:
             raise ValueError(f"isolated resolution left the workspace lock: {added}")
         subprocess.run(["cargo", "test", *options, "--locked"], cwd=target, check=True)
-    print("Standalone game SDK passed with only seven workspace packages")
+    print(f"Standalone game SDK passed with {len(members)} workspace packages")
 
 
 def installations(root):
@@ -316,6 +400,7 @@ def main():
         installations(root)
     if args.standalone or args.installations:
         return 0
+    violations = declared_edges(root)
     failed = 0
     for short, features, forbidden, *positive in CHECKS:
         required = positive[0] if positive else set()
@@ -341,8 +426,8 @@ def main():
                 print(f"  forbidden: {paths[key]}", file=sys.stderr)
             for key in sorted(missing):
                 print(f"  missing: {key}", file=sys.stderr)
-    print(f"Architecture: {len(CHECKS)} profiles, {failed} failed")
-    return int(bool(failed))
+    print(f"Architecture: {len(CHECKS)} profiles, {failed} failed, {violations} invalid direct dependencies")
+    return int(bool(failed or violations))
 
 
 if __name__ == "__main__":

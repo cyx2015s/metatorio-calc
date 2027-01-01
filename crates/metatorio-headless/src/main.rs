@@ -1,5 +1,4 @@
-//! Detached games and optional MCP over stdio share a single installer.
-//! The product also supplies workspace commands and the HTTP service.
+//! Detached games and optional MCP transports share the same installer.
 
 #[cfg(feature = "catalog")]
 mod activities;
@@ -7,9 +6,13 @@ mod activities;
 mod analysis;
 #[cfg(feature = "workspace")]
 mod exchange;
+#[cfg(any(feature = "stdio", feature = "http"))]
+mod mcp;
 #[cfg(feature = "workspace")]
 mod profile;
 #[cfg(feature = "workspace")]
+mod update;
+#[cfg(all(feature = "workspace", any(feature = "stdio", feature = "http")))]
 mod workspace;
 
 use clap::{CommandFactory, FromArgMatches, Parser};
@@ -21,7 +24,7 @@ use metatorio_games::cli::files;
 enum Command {
     #[command(flatten)]
     Games(cli::Command),
-    /// 通过标准输入输出提供独立游戏 MCP，不访问当前工作区。
+    /// 通过标准输入输出提供本次安装启用的 MCP 工具。
     #[cfg(feature = "stdio")]
     GameStdio,
     /// 离线使用已安装的加载器调整、预览或求解独立生产模型。
@@ -52,7 +55,11 @@ struct Cli {
 
     #[cfg(feature = "workspace")]
     #[command(flatten)]
-    workspace: workspace::Options,
+    update: update::Options,
+
+    #[cfg(feature = "http")]
+    #[command(flatten)]
+    http: mcp::Http,
 }
 
 fn parse_cli() -> Cli {
@@ -75,7 +82,8 @@ fn main() {
         let result = match command {
             Command::Games(command) => command.execute(metatorio_bundle::configured_games()),
             #[cfg(feature = "stdio")]
-            Command::GameStdio => stdio(),
+            Command::GameStdio => mcp::run(metatorio_game_mcp::stdio)
+                .map_err(|e| serde_json::json!({"code":"stdio","message":e})),
             #[cfg(feature = "catalog")]
             Command::Activities(args) => activities::run(args),
             #[cfg(feature = "workspace")]
@@ -92,37 +100,22 @@ fn main() {
         return;
     }
     #[cfg(feature = "workspace")]
-    workspace::run(cli.workspace);
-    #[cfg(not(feature = "workspace"))]
+    if let Some(code) = update::handle(&cli.update) {
+        std::process::exit(code);
+    }
+    #[cfg(feature = "http")]
+    if let Err(error) = cli.http.serve() {
+        eprintln!("MCP 服务启动失败或已中断。{error}");
+        std::process::exit(1);
+    }
+    #[cfg(not(feature = "http"))]
     Cli::command().print_help().unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
     });
 }
 
-#[cfg(feature = "stdio")]
-fn stdio() -> Result<(), serde_json::Value> {
-    use rmcp::ServiceExt;
-    let games = metatorio_bundle::configured_games()
-        .map_err(|e| serde_json::json!({"code":"configuration","message":e}))?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| serde_json::json!({"code":"stdio","message":e.to_string()}))?;
-    runtime.block_on(async {
-        let service = metatorio_game_mcp::GameServer::new(games)
-            .serve(rmcp::transport::stdio())
-            .await
-            .map_err(|e| serde_json::json!({"code":"stdio","message":e.to_string()}))?;
-        service
-            .waiting()
-            .await
-            .map_err(|e| serde_json::json!({"code":"stdio","message":e.to_string()}))?;
-        Ok(())
-    })
-}
-
-#[cfg(all(test, feature = "workspace"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -153,11 +146,20 @@ mod tests {
         assert!(Cli::try_parse_from(edit.chain(["--self-update"])).is_err());
     }
 
+    #[cfg(feature = "http")]
     #[test]
-    fn old_modes_stay_independent_of_offline_commands() {
+    fn http_stays_independent_of_offline_commands() {
         let server = Cli::try_parse_from(["headless", "--mcp-port", "9123"]).unwrap();
         assert!(server.command.is_none());
-        assert_eq!(server.workspace.mcp_port, 9123);
+        assert_eq!(server.http.mcp_port, 9123);
+        assert!(
+            Cli::try_parse_from(["headless", "--mcp-port", "9123", "game", "kiln", "-"]).is_err()
+        );
+    }
+
+    #[cfg(feature = "workspace")]
+    #[test]
+    fn update_stays_independent_of_offline_commands() {
         assert!(
             Cli::try_parse_from([
                 "headless",
@@ -172,7 +174,7 @@ mod tests {
         for update in ["--check-update", "--self-update"] {
             let cli = Cli::try_parse_from(["headless", update]).unwrap();
             assert!(cli.command.is_none());
-            assert!(cli.workspace.check_update || cli.workspace.self_update);
+            assert!(cli.update.check_update || cli.update.self_update);
             assert!(Cli::try_parse_from(["headless", update, "activities", "-"]).is_err());
         }
     }

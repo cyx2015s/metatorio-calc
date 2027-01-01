@@ -201,7 +201,7 @@ pnpm tauri build
 - [**扩展开发指南**](docs/extension-development.md) 说明如何选择脚本、原生加载器、参数编辑器和只读分析接口。
 - [**求解与自动规划路线图**](docs/solver-roadmap.md) 记录已实现的预算与双指标前沿、后续可配置约束及目标设计方向。
 - [**AGENTS.md**](AGENTS.md)：仓库拓扑、核心领域抽象与关键不变量速查。
-- [**分层与核心/外壳不变量**](docs/shell-architecture.md)：Tauri / Headless 共用 `metatorio-shell` 的边界约束。
+- [**分层与核心/外壳不变量**](docs/shell-architecture.md)：`metatorio-workspace`、`metatorio-game-mcp` / `metatorio-game-tauri` 与 `metatorio-factorio-host` / `metatorio-factorio-tauri` 的边界约束。
 - [**Runtime 并发与锁纪律**](docs/runtime-concurrency.md)：`Mutex<Runtime>` 锁边界、快照与异步作业调度。
 - [**宇宙工厂设计与数学模型**](docs/universe-factory.md)：多星球坐标、火箭重量与轨道空投模型。
 - [**类型化 IPC 架构**](docs/typed-ipc.md)：基于 `tauri-specta` 的 Rust / TypeScript 契约同步。

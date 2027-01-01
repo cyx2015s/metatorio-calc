@@ -47,7 +47,7 @@
 
 ```powershell
 cargo test -p metatorio-runtime --no-default-features --features highs,microlp --lib --test universe_parity --test universe_workspace
-cargo test -p metatorio-shell --no-default-features --features highs,microlp --lib -- --skip mcp::auto_plan_assets_tests::
+cargo test -p metatorio-factorio-host --no-default-features --features highs,microlp --lib -- --skip mcp::auto_plan_assets_tests::
 cd metatorio-app
 node --test tests/*.test.mjs
 pnpm check

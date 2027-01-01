@@ -32,8 +32,8 @@ impl State {
 
 /// A single cancellation namespace shared by interactive tools. Keeping a
 /// result blocks unrelated re-use of its ID, but not a typed continuation.
-#[derive(Default)]
-pub struct Tasks(Mutex<State>);
+#[derive(Default, Clone)]
+pub struct Tasks(Arc<Mutex<State>>);
 
 #[must_use]
 pub struct Running<'a> {
@@ -52,6 +52,9 @@ impl Drop for Running<'_> {
 }
 
 impl Tasks {
+    pub fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     fn lock(&self) -> Result<MutexGuard<'_, State>, String> {
         self.0.lock().map_err(|_| "任务锁已损坏".into())
     }

@@ -23,11 +23,11 @@ window.addEventListener("load", async () => {
     check();
   });
   const click = async selector => (await wait(selector, () => find(selector))).click();
-  const choose = async (label, value) => {
-    const selector = 'select[aria-label="' + label + '"]';
-    const select = await wait(label, () => find(selector));
-    select.value = value;
-    if (select.value !== value) throw new Error("missing " + value + " for " + label);
+  const choose = async (label, text) => {
+    const option = await wait(label + " " + text, () =>
+      all('select[aria-label="' + label + '"] option').find(o => o.textContent.trim() === text));
+    const select = option.closest("select");
+    select.selectedIndex = option.index;
     select.dispatchEvent(new Event("change", {bubbles:true}));
   };
   const card = mode => wait(mode, () => {
@@ -35,27 +35,31 @@ window.addEventListener("load", async () => {
     return node?.getAttribute("aria-label")?.includes(mode) &&
       node.querySelector(".flow-strip .flow-chip") && node;
   });
-  async function add() {
+  async function sorterModes() {
+    await choose("来源", "sorter @3");
+    await wait("sorter working points", () => {
+      const choices = all(".picker .choice");
+      return choices.length === 3 && choices.every(b => b.textContent.includes("矿料分拣"));
+    });
+  }
+  async function addSorter() {
     await click('[data-guide="manual"]:enabled');
-    const option = await wait("3 working points", () => all(".mech-add-menu button")
-      .find(b => /生产方式\s*·\s*3/.test(b.textContent)));
-    option.click();
-    await wait("complete catalog", () => all(".picker .choice").length === 3);
+    (await wait("process menu", () => all(".mech-add-menu button")
+      .find(b => b.textContent.includes("生产方式")))).click();
+    await sorterModes();
   }
   const single = () => wait("single result", () =>
     all(".picker .choice").length === 1 && find(".picker .choice:enabled"));
 
-  async function replace() {
+  async function selectRecipe() {
     await click('.mech-card button[aria-label^="更多机制操作"]');
     (await wait("replace command", () => all(".quick-menu button")
       .find(b => b.textContent.includes("更换类型")))).click();
-    return wait("template dialog", () => find('[aria-label="更换机制类型"] .mech-add-menu'));
+    const menu = await wait("template dialog", () => find('[aria-label="更换机制类型"] .mech-add-menu'));
+    [...menu.querySelectorAll("button:enabled")].find(b => b.textContent.trim() === "配方").click();
+    return selectGear("配方");
   }
-  async function selectTemplate(name) {
-    const menu = await replace();
-    const option = [...menu.querySelectorAll("button:enabled")].find(b => b.textContent.trim() === name);
-    if (!option) throw new Error("missing template " + name);
-    option.click();
+  async function selectGear(name) {
     const input = await wait("prototype search", () => find('input[aria-label="搜索原型"]'));
     input.value = "gear";
     input.dispatchEvent(new Event("input", {bubbles:true}));
@@ -66,17 +70,15 @@ window.addEventListener("load", async () => {
       throw new Error("missing concrete selection");
     return confirm;
   }
-  const changed = async (name, id) => {
-    const row = await wait("replaced " + name, () =>
-      find('.mech-card[aria-label^="' + name + '"]'));
+  async function changed(name, id) {
+    const row = await card(name);
     if (row.dataset.mechanicId !== id) throw new Error("row identity changed on replacement");
-    return row;
-  };
+  }
   try {
     report("factory");
-    await add();
-    await choose("驱动", "fast");
-    await choose("筛网", "fine");
+    await addSorter();
+    await choose("驱动", "高速");
+    await choose("筛网", "细筛");
     const reset = await wait("known conflict", () => all(".picker button")
       .find(b => b.textContent.includes("保留筛网")));
     if (find(".picker .choice") || find(".mech-card")) throw new Error("partial selection was accepted");
@@ -99,20 +101,21 @@ window.addEventListener("load", async () => {
         !has("die", "-1.5/s") || !has("die", "+1.5/s")) throw new Error("incomplete sorter ports " + ports);
     report("change and history");
     await click('button[aria-label="更换生产方式"]');
-    await choose("筛网", "coarse");
-    await choose("驱动", "fast");
+    await wait("current sorter", () => find(".picker .choice:disabled"));
+    await choose("筛网", "粗筛");
+    await choose("驱动", "高速");
     (await single()).click();
     await card("高速");
     await click('button[aria-label="撤销"]:enabled');
     await card("细筛");
     await click('button[aria-label="重做"]:enabled');
-    if ((await card("高速")).dataset.mechanicId !== row) throw new Error("row identity changed");
+    await changed("高速", row);
 
     report("replace scripted equipment with a recipe");
-    const cancel = await selectTemplate("配方");
+    const cancel = await selectRecipe();
     cancel.querySelector(".mini-actions .ghost").click();
     await card("高速");
-    const yes = await selectTemplate("配方");
+    const yes = await selectRecipe();
     await wait("trial of inferred device", () => yes.querySelector('[aria-label="试配结果"]')?.textContent.includes("press"));
     yes.querySelector(".mini-actions .primary").click();
     await changed("配方", row);
@@ -125,34 +128,46 @@ window.addEventListener("load", async () => {
     await click('button[aria-label="撤销"]:enabled');
     await card("高速");
 
-    report("universe");
-    if (find(".factory-picker")) await choose("切换工厂", "universe:3");
-    else await click(".ftab.universe");
-    await wait("located workspace", () => find(".ftab.universe.active") && !find(".mech-card"));
-    await add();
-    await choose("驱动", "quiet");
-    await choose("筛网", "coarse");
+    report("explicit location");
+    const factory = "带地点的相同需求";
+    if (find(".factory-picker")) await choose("切换工厂", factory);
+    else all(".ftab").find(b => b.textContent.trim() === factory).click();
+    await wait("other factory", () => !find(".mech-card"));
+    await click('button[aria-label="新增机制与目标地点"]');
+    await click('.location-choice[aria-label="nauvis"]');
+    await addSorter();
+    await choose("驱动", "静音");
+    await choose("筛网", "粗筛");
     (await single()).click();
     const other = (await card("静音")).dataset.mechanicId;
     report("replace located equipment with cargo");
-    const shipment = await selectTemplate("轨道投送");
-    await wait("cargo with two ends", () => shipment.querySelectorAll('[aria-label="试配结果"] .flow-ref').length >= 2);
+    await click('button[aria-label="更换生产方式"]');
+    await wait("current sorter", () => find(".picker .choice:disabled"));
+    await choose("来源", "全部");
+    (await wait("orbital drop", () => all(".picker .choice").find(b => b.textContent.includes("轨道投送")))).click();
+    (await wait("choose payload", () => all(".picker button:enabled")
+      .find(b => b.textContent.includes("选择物品并试配")))).click();
+    const shipment = await selectGear("轨道投送");
+    await wait("cargo with two ends", () => {
+      const trial = shipment.querySelector('[aria-label="试配结果"]')?.textContent;
+      return trial?.includes("nauvis") && trial.includes("太空") && trial.includes("-1/s") && trial.includes("+1/s");
+    });
     shipment.querySelector(".mini-actions .primary").click();
     await changed("轨道投送", other);
-    await wait("located payload", () => find('button[aria-label^="更换轨道投送"]') &&
-      !find('[aria-label="更换生产方式"]'));
+    await wait("located payload", () => find('button[aria-label^="更换运输物品：gear"]'));
     report("replace cargo with a script");
-    const menu = await replace();
-    [...menu.querySelectorAll("button")].find(b => b.textContent.includes("生产方式")).click();
-    await choose("驱动", "quiet");
-    await choose("筛网", "coarse");
+    await click('button[aria-label="更换生产方式"]');
+    await wait("current shipment", () => all(".picker .choice").some(b => b.textContent.includes("当前")));
+    await sorterModes();
+    await choose("驱动", "静音");
+    await choose("筛网", "粗筛");
     (await single()).click();
     const process = await wait("operating point confirmation", () => find('[aria-label="确认替换机制"]'));
     if (!process.textContent.includes("静音") || !process.textContent.includes("粗筛"))
       throw new Error("lost process facets in confirmation");
     await wait("located script", () => process.querySelector('[aria-label="试配结果"]')?.textContent.includes("输入 2/s · 返还 2/s"));
     process.querySelector(".mini-actions .primary").click();
-    if ((await card("静音")).dataset.mechanicId !== other) throw new Error("lost location identity");
+    await changed("静音", other);
     await wait("ready for exit", () => find('button[aria-label="撤销"]:enabled'));
     const question = () => find('dialog[aria-label="确认退出"][open]');
     const confirmExit = async (step, label) => {

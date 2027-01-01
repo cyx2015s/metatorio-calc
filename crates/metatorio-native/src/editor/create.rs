@@ -239,7 +239,7 @@ impl Panel {
         ui: &mut Ui,
         rows: Rows<'_>,
         store: Option<&PrototypeStore>,
-        labels: Option<&metatorio_shell::app::CatalogLabels>,
+        labels: Option<&metatorio_factorio_host::app::CatalogLabels>,
     ) -> Option<NewMechanic> {
         let Some((form, choices)) = &mut self.selected else {
             let form = menu(ui, store, self.replacing.is_some())?;

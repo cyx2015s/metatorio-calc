@@ -1,7 +1,7 @@
 //! Standalone activity workbench. The document, form, compiled coefficients
 //! and solution come from the same providers as the other shells.
 
-use metatorio_shell::activities::{
+use metatorio_factorio_host::activities::{
     Evaluation, Fidelity, Mode, Outcome, Report,
     editor::{Change, Field},
     loaders::{LoaderDescriptor, Loaders},
@@ -262,7 +262,7 @@ impl ProcessPanel {
                 "扩展初始化失败，仍可取回原文并用内置活动目录试算。{e}"
             ));
             panel.import = Some((
-                metatorio_shell::activities::loaders::DEFAULT_ID.into(),
+                metatorio_factorio_host::activities::loaders::DEFAULT_ID.into(),
                 String::new(),
             ));
             return panel;

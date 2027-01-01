@@ -15,7 +15,7 @@ metatorio-games.workspace = true
 metatorio-tasks = { workspace = true, features = ["host"] }
 serde = { version = "1", features = ["derive"] }
 specta = { workspace = true, optional = true }
-tokio = { version = "1", features = ["rt", "sync"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 
 tempfile = "3"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
@@ -27,4 +27,4 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 [dev-dependencies]
 ecs-app.workspace = true
 serde_json.workspace = true
-tokio = { version = "1", features = ["macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

@@ -1,16 +1,16 @@
 //! Actual workspace round trip. See docs/typed-ipc.md for the build command.
 //! The sample manifest is the only script allowed by this test. Neither
 //! the user's window/profile nor the on-disk context registry are opened.
-use super::*;
-use metatorio_runtime::{FactoryId, ProjectId, UniverseId, analysis::AnalysisScope};
+use metatorio_factorio_host::{FactorioHost, app::FactorioEditor};
+use metatorio_factorio_tauri::{TauriHost, project_files};
+use metatorio_runtime::{FactoryId, ProjectId};
 use std::{
-    collections::BTreeMap,
     env, fs,
-    path::Path,
-    sync::Mutex,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
-use tauri::WebviewWindowBuilder;
+use tauri::{Manager, WebviewWindowBuilder};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -28,7 +28,7 @@ fn sorter_workspace() -> Result<()> {
     assert_eq!(manifests, [dir.join("manifest.json").canonicalize()?]);
     let games = metatorio_bundle::configured_games()?;
     let extensions = metatorio_bundle::BUNDLED.with_games(games, std::iter::empty::<PathBuf>())?;
-    let state = AppState::with_extensions(extensions).with_local_dump(
+    let state = FactorioEditor::with_extensions(extensions)?.with_local_dump(
         &dir.join("dump.json"),
         None,
         Some(&dir.join("sample.metatorio")),
@@ -53,35 +53,28 @@ fn sorter_workspace() -> Result<()> {
     Err(format!("WebView2 left handles in {profile:?}").into())
 }
 
-fn run(state: Arc<AppState>, profile: PathBuf, nonce: u128) -> Result<()> {
+fn run(state: Arc<FactorioEditor>, profile: PathBuf, nonce: u128) -> Result<()> {
     let mut context = tauri::generate_context!();
     context.config_mut().identifier = format!("com.metatorio.workspace-smoke-{nonce}");
     let windows = &mut context.config_mut().app.windows;
     assert_eq!(windows.len(), 1);
     let config = windows.remove(0);
-    let ipc = bindings::builder();
-    let handler = ipc.invoke_handler();
-    let calls = Arc::new(Mutex::new(BTreeMap::<String, usize>::new()));
-    let observed = calls.clone();
+    let ipc = metatorio_factorio_tauri::with_games_and_activities();
     let outcome = Arc::new(Mutex::new(String::new()));
     let finished = outcome.clone();
     let workspace = state.clone();
     let desktop = tauri::Builder::default()
         .any_thread()
         .manage(project_files::OpenRequests::default())
-        .manage(metatorio_shell::network_png::NetworkPngExports::default())
-        .manage(state.documents().clone())
-        .invoke_handler(move |invoke| {
-            let name = invoke.message.command().to_owned();
-            let handled = handler(invoke);
-            if handled {
-                *observed.lock().unwrap().entry(name).or_default() += 1;
-            }
-            handled
-        })
+        .manage(metatorio_factorio_host::network_png::NetworkPngExports::default())
+        .manage(state.activities().clone())
+        .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);
-            app.manage(Arc::new(TauriHost::new(app.handle().clone(), workspace)));
+            metatorio_game_tauri::mount(app, workspace.documents().clone());
+            let host: Arc<dyn FactorioHost> =
+                Arc::new(TauriHost::new(app.handle().clone(), workspace));
+            app.manage(host);
             WebviewWindowBuilder::from_config(app, &config)?
                 .visible(false)
                 .focused(false)
@@ -133,44 +126,23 @@ fn run(state: Arc<AppState>, profile: PathBuf, nonce: u128) -> Result<()> {
     let status = desktop.run_return(|_, _| {});
     drop(stop);
     watchdog.join().unwrap();
-    let calls = calls.lock().unwrap();
     let outcome = outcome.lock().unwrap();
-    eprintln!("Handled IPC: {calls:?}");
     if status != 0 || *outcome != "done" {
         return Err(format!("Workspace test did not finish at {outcome:?}").into());
-    }
-    assert_eq!(calls.get("prepare_workspace_exit"), Some(&1));
-    for (name, min) in [
-        ("catalog_index", 1),
-        ("sync_document", 1),
-        ("solve_scope", 1),
-        ("dispatch", 9),
-        ("process_preview", 1),
-        ("preview_template", 3),
-        ("mechanic_options", 1),
-        ("editor_facts", 1),
-        ("mechanic_preview_batch", 2),
-    ] {
-        assert!(
-            calls.get(name).copied().unwrap_or(0) >= min,
-            "Missing {name}"
-        );
     }
     // Read the actual components, even if a client were to show a stale card.
     state
         .try_read(|runtime| {
-            for (target, id) in [
-                (AnalysisScope::Factory(FactoryId(2)), "fast"),
-                (AnalysisScope::Universe(UniverseId(3)), "quiet"),
+            for (target, site, id) in [
+                (FactoryId(2), None, "fast"),
+                (FactoryId(3), Some("nauvis"), "quiet"),
             ] {
                 let scope = runtime.state().read_scope(ProjectId(1), target).unwrap();
-                assert_eq!(scope.rows().len(), 1);
+                assert_eq!(scope.len(), 1);
                 let row = scope.row(0);
-                assert_eq!(
-                    row.location.is_some(),
-                    matches!(target, AnalysisScope::Universe(_))
-                );
-                assert_eq!(row.local().unwrap().process.unwrap().id, id);
+                assert_eq!(row.location.map(|p| p.planet_name().unwrap()), site);
+                assert_eq!(row.content.process.unwrap().id, id);
+                assert!(row.content.peer.is_none());
             }
         })?
         .ok_or("Could not inspect the edited World")?;

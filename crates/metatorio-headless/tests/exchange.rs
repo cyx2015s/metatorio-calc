@@ -9,7 +9,7 @@
 mod offline;
 use std::path::Path;
 
-use metatorio_shell::extensions::LUA_ADAPTERS;
+use metatorio_factorio_host::extensions::LUA_ADAPTERS;
 use serde_json::{Value, json};
 
 const DIR: &str = concat!(

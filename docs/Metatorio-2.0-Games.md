@@ -295,13 +295,13 @@ fn install() -> Result<Games, String> {
 }
 ```
 
-在通用游戏入口中，Factorio 的 `recommend` 接受含 `flow` 的 JSON 对象。可选 `search` 为关键字，`offset` 为跳过的匹配数。结果中 `total` 是该提供者的推荐总数，`matched` 是符合查询的数量。`entries` 每页最多 40 条，每项保留 `ordinal` 和可执行的 `suggestion`。`processes` 只附带本页用到的工作点。下一页按本页实际条数推进，不能用原始序号替代匹配偏移。通用入口没有桌面本地化包。参见[同一扩展的两路对照](../crates/metatorio-shell/tests/process_pages.rs)。
+在通用游戏入口中，Factorio 的 `recommend` 接受含 `flow` 的 JSON 对象。可选 `search` 为关键字，`offset` 为跳过的匹配数。结果中 `total` 是该提供者的推荐总数，`matched` 是符合查询的数量。`entries` 每页最多 40 条，每项保留 `ordinal` 和可执行的 `suggestion`。`processes` 只附带本页用到的工作点。下一页按本页实际条数推进，不能用原始序号替代匹配偏移。通用入口没有桌面本地化包。参见[同一扩展的两路对照](../crates/metatorio-factorio-host/tests/process_pages.rs)。
 
 替换推荐器时，把最后一个 `add` 换成 `.add(metatorio_runtime::suggestion::install_service).add(my_recommender)`，参照[第三方推荐回归](../crates/metatorio-runtime/tests/recommendations.rs)注册 `Provider::new::<Recommendations>`。其他扩展可从以下边界接入。
 
 - `factorio/browse` 的原型详情契约由 `metatorio_runtime::factorio::browse::install_service` 注册。`factorio/catalog` 是关联检索，使用 `metatorio_browser::Browser::<C>::service` 或 `install`。`install_browser` 同时安装这两项。
 - `factorio/network` 求解当前普通工厂并进行分区。宿主用 `metatorio_runtime::factorio::network::install_service` 注册契约，`metatorio_factorio_network::install_providers::<Network>` 添加内置实现。算法作者只需依赖 [`Partition`](../crates/metatorio-factorio-output/src/network.rs) 和 [`Solution`](../crates/metatorio-factorio-output/src/lib.rs)。两类工厂的物理分析可参考 `startup`，在取得求解结果的快照上调用 `delivery`，序列化过的回复不能作为发布凭据。
-- 完整工作区用 [`metatorio_bundle::BUNDLED`](../crates/metatorio-bundle/src/workspace.rs)。`BUNDLED.install()?` 使用编译时清单，`AppState::configured(BUNDLED)` 读取宿主配置。独立游戏文档用 `configured_games()` 即可。自建工作区可将 `metatorio_extensions::Extensions::assemble(app)?` 传给 `AppState::with_extensions`。同名插件的不同安装不一定能共用原型数据，见[安装身份回归](../crates/metatorio-runtime/tests/game_installation.rs)。
+- 完整工作区用 [`metatorio_bundle::BUNDLED`](../crates/metatorio-bundle/src/workspace.rs)。`BUNDLED.install()?` 使用编译时清单，`FactorioEditor::configured(BUNDLED)` 读取宿主配置。独立游戏文档用 `configured_games()` 即可。自建工作区可将 `metatorio_extensions::Extensions::assemble(app)?` 传给 `FactorioEditor::with_extensions`。同名插件的不同安装不一定能共用原型数据，见[安装身份回归](../crates/metatorio-runtime/tests/game_installation.rs)。
 
 ## 编写和组合插件
 

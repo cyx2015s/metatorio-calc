@@ -1,7 +1,6 @@
 <script lang="ts">
   import "$lib/app.css";
   import { onMount, type Snippet } from "svelte";
-  import { discoverDesktop } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
   import type { DocumentTabs } from "$lib/documents/tabs.svelte";
   import DocumentWindow from "$lib/documents/DocumentWindow.svelte";
@@ -22,15 +21,15 @@
         收到 {paths.length} 个文件，尚未导入。{paths[0]}{paths.length > 1 ? " 等" : ""}
       </span>
       <button class="btn" onclick={() => {
-        tabs.current = null;
-        void runtime.answerFileRequests(() => tabs.acceptsWorkspaceFiles);
+        tabs.current = "factorio";
+        void runtime.answerFileRequests(() => tabs.acceptsFiles("factorio"));
       }}>在项目工作区打开</button>
       <button class="btn" onclick={() => runtime.answerFileRequests()}>忽略打开请求</button>
     </div>
   {/if}
 {/snippet}
 
-<DocumentWindow workspace={discoverDesktop} {children} {workspaceNotice} />
+<DocumentWindow views={[{game:"factorio", render:children, notice:workspaceNotice}]} />
 
 <style>
   .inbox { display: flex; gap: 8px; align-items: center; padding: 6px 10px;

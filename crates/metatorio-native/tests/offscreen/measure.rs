@@ -3,7 +3,7 @@
 //! No OS window, OS input method, compositor, VSync or display is timed.
 use super::*;
 use metatorio_runtime::AppMessage;
-use metatorio_shell::app::load_store_from_dump;
+use metatorio_factorio_host::app::load_store_from_dump;
 use std::collections::BTreeMap;
 
 const WIDTH: u32 = 1280;

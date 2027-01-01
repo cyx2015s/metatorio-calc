@@ -11,7 +11,7 @@ use metatorio_data::{
 };
 use metatorio_runtime::PlanningAction as Plan;
 use metatorio_runtime::settings::{SettingField as _, fields};
-use metatorio_shell::app::{technology_base_level, technology_max_level_value};
+use metatorio_factorio_host::app::{technology_base_level, technology_max_level_value};
 
 pub(super) struct Picker {
     key: Key,

@@ -154,6 +154,19 @@ impl<K: Eq + Hash + Clone, F> Program<K, F> {
         grants: impl Fn(&F) -> bool,
         seeds: impl FnOnce(&mut dyn FnMut(K)),
     ) -> Nodes<K> {
+        self.resolve_with(blocked, grants, seeds, |_| {})
+    }
+
+    /// Add run-local alternatives between known nodes. Each alternative
+    /// requires all its inputs. Its output joins the same queue as the
+    /// compiled rules, so neither kind can bootstrap an unseeded cycle.
+    pub fn resolve_with(
+        &self,
+        blocked: &Nodes<K>,
+        grants: impl Fn(&F) -> bool,
+        seeds: impl FnOnce(&mut dyn FnMut(K)),
+        alternatives: impl FnOnce(&mut dyn FnMut(K, &[K])),
+    ) -> Nodes<K> {
         let mut run = Run {
             program: self,
             remaining: self.remaining.clone(),
@@ -185,6 +198,25 @@ impl<K: Eq + Hash + Clone, F> Program<K, F> {
         for &root in &self.roots {
             run.enqueue(root);
         }
+        let mut extra = HashMap::<usize, Vec<usize>>::new();
+        let mut clauses = Vec::new();
+        alternatives(&mut |target, inputs| {
+            let Some(output) = self.names.get_index_of(&target) else {
+                return;
+            };
+            if inputs.is_empty() {
+                run.enqueue(output);
+            } else {
+                let clause = clauses.len();
+                clauses.push((output, inputs.len()));
+                for name in inputs {
+                    // An unknown dependency never contributes to this count.
+                    if let Some(input) = self.names.get_index_of(name) {
+                        extra.entry(input).or_default().push(clause);
+                    }
+                }
+            }
+        });
         let mut head = 0;
         while head < run.queue.len() {
             let input = run.queue[head];
@@ -192,6 +224,17 @@ impl<K: Eq + Hash + Clone, F> Program<K, F> {
             for &Watch { output, .. } in &self.links[input].watches {
                 if run.remaining[output] == 0 {
                     run.enqueue(output);
+                }
+            }
+            if !extra.is_empty()
+                && let Some(watches) = extra.get(&input)
+            {
+                for &clause in watches {
+                    let (output, remaining) = &mut clauses[clause];
+                    *remaining -= 1;
+                    if *remaining == 0 {
+                        run.enqueue(*output);
+                    }
                 }
             }
         }

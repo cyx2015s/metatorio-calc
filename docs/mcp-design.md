@@ -1,6 +1,6 @@
 # MCP 服务端设计
 
-桌面端与独立无头程序都通过 [metatorio-shell 的 MCP 服务](../crates/metatorio-shell/src/mcp.rs)提供 Streamable HTTP，默认地址为 `http://127.0.0.1:8765/mcp`。若要在打开的工程里协作，请连接那个桌面进程。它的 MCP 与 GUI 共用文档、历史和工程文件绑定。另起 `metatorio-headless` 会得到独立的工作区。
+桌面端与独立无头程序都通过 [metatorio-game-mcp 的共享 MCP 传输](../crates/metatorio-game-mcp/src/lib.rs)与 [metatorio-factorio-host 的 Factorio MCP 工具](../crates/metatorio-factorio-host/src/mcp.rs)提供 Streamable HTTP，默认地址为 `http://127.0.0.1:8765/mcp`。若要在打开的工程里协作，请连接那个桌面进程。它的 MCP 与 GUI 共用文档、历史和工程文件绑定。另起 `metatorio-headless` 会得到独立的工作区。
 
 ## 启动参数与安全边界
 
@@ -48,7 +48,7 @@ cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_con
 
 读多页时核对 `revision` 和随项目返回的 `edit_guard`。期间发生切换或编辑就从头读取。不要把一页机制、里程碑或价格误当成完整列表写回。两种工厂都检查 `page.totals["scope.mechanics"]`、`page.totals["scope.budgets"]` 等完整路径，预算随 `scope.budgets` 分页。空预算可能省略。
 
-例如 `{"project":1,"target":{"universe":6},"mechanic":7,"picker":{"prototype":"machine"},"offset":0,"limit":20}`。普通工厂改用 `"target":{"factory":2}`。`prototype` 与 `select` 使用相同的组件角色，可查询 `machine`、`resource`、`item`、`tile`、`fluid` 等。`picker` 也支持 `module`、`{"beacon-module":{"beacon":0}}`、`fuel` 和 `launch-silo`。不得同时传 `recompute` 或 `check_machines` 为真。`options` 为 `null` 时没有附加筛选。`options.names` 按 `page.totals["options.names"]` 翻页，空列表和未筛选含义不同。择定后带这次的 `edit_guard` 提交。见[选项分页和过期提交](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
+例如 `{"project":1,"target":{"universe":6},"mechanic":7,"picker":{"prototype":"machine"},"offset":0,"limit":20}`。普通工厂改用 `"target":{"factory":2}`。`prototype` 与 `select` 使用相同的组件角色，可查询 `machine`、`resource`、`item`、`tile`、`fluid` 等。`picker` 也支持 `module`、`{"beacon-module":{"beacon":0}}`、`fuel` 和 `launch-silo`。不得同时传 `recompute` 或 `check_machines` 为真。`options` 为 `null` 时没有附加筛选。`options.names` 按 `page.totals["options.names"]` 翻页，空列表和未筛选含义不同。择定后带这次的 `edit_guard` 提交。见[选项分页和过期提交](../crates/metatorio-factorio-host/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
 
 在种植机制上，查 `{"project":1,"target":{"factory":2},"mechanic":7,"picker":{"prototype":"item"}}` 可取得种子名，用 `select` 的 `item` 角色提交名称和品质。`item` 也适用于变质、物品燃料、发射产物、虚拟科研。运输和地格销毁行允许任意物品。`{"prototype":"fluid"}` 用于锅炉、流体发电机、流体燃料和提热行。若 `options.inherited_name` 存在，可用 `{"inherit":"fluid"}` 跟随设备，显式选择该名称则会固定它。提热行保留了入口温度时，候选也要能在该温度提热。要选机器供能口的具体燃料，请查 `fuel`，结果用 `options.inlet` 说明是物品还是流体。这些查询可以在停用或未填完的行上执行，只核对字段自身的条件。科技、温度、发射井和整厂供需仍须分别检查。
 
@@ -146,7 +146,7 @@ await call("dispatch", {
 })
 ```
 
-若任一步返回 `stale-edit`，重新读取并试算。不同作用域内的相同编号可能指向不同的行。参见[试算和提交对照](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
+若任一步返回 `stale-edit`，重新读取并试算。不同作用域内的相同编号可能指向不同的行。参见[试算和提交对照](../crates/metatorio-factorio-host/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
 
 下面的 `dispatch` 示例为宇宙工厂在 Nauvis 新建一个空配方行。普通工厂改用 `"target":{"factory":2}` 并省略 `location`。推荐返回的 `preset` 可原样作为 `add-mechanic.mechanic`，其中的设备和温度等设置会一起提交或一起回滚。
 
@@ -329,7 +329,7 @@ await call("dispatch", {
 }
 ```
 
-普通或宇宙工厂若在方案写入后、重解完成前被再次修改，直接 `dispatch` 的 `diagnostics` 可能给出 `stale-plan`，同时保留当前数值解。后台 `auto_plan` 在这种情况下返回 `failed` 和同一诊断。它表示方案已应用但已被后续输入取代，不能把这次重解当成原方案的报告。参见[规划发布回归](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/plan_publication.rs)。
+普通或宇宙工厂若在方案写入后、重解完成前被再次修改，直接 `dispatch` 的 `diagnostics` 可能给出 `stale-plan`，同时保留当前数值解。后台 `auto_plan` 在这种情况下返回 `failed` 和同一诊断。它表示方案已应用但已被后续输入取代，不能把这次重解当成原方案的报告。参见[规划发布回归](../crates/metatorio-factorio-host/src/mcp/auto_plan_assets_tests/plan_publication.rs)。
 
 ## 请求重放与异常恢复
 
@@ -337,9 +337,9 @@ await call("dispatch", {
 
 - 同键调用会等待正在处理的那次请求，约 120 秒仍未完成则提示稍后重试。重放带 `idempotent_replay: true`，保留原回执的工具错误标志。`auto_plan` 缓存的是受理回执，任务结束后重放仍可能显示 `running`。
 - 成功回执和已经变更状态的失败回执都可以重放。例如编辑提交后保存失败，重试会重放这份错误，不会再添加一行。未改变状态的失败释放占位，下一次请求可重试。
-- [缓存](../crates/metatorio-shell/src/app/requests.rs)按完成顺序保留最近 256 份回执，处理中的请求另计。进程重启会失去全部记录。中断、超时或过期后，若无法确认提交状态，先查当前文档和新建对象，再判断能否重发。
+- [缓存](../crates/metatorio-factorio-host/src/app/requests.rs)按完成顺序保留最近 256 份回执，处理中的请求另计。进程重启会失去全部记录。中断、超时或过期后，若无法确认提交状态，先查当前文档和新建对象，再判断能否重发。
 
-[并发与重放测试](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests.rs)覆盖同键请求和任务完成后的回放。[代际测试](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)覆盖共享编辑中的冲突判断。
+[并发与重放测试](../crates/metatorio-factorio-host/src/mcp/auto_plan_assets_tests.rs)覆盖同键请求和任务完成后的回放。[代际测试](../crates/metatorio-factorio-host/src/mcp/auto_plan_assets_tests/edit_generation.rs)覆盖共享编辑中的冲突判断。
 
 ## 分析与前沿确认
 
@@ -458,9 +458,9 @@ await call("dispatch", {
 在仓库根目录用 HiGHS 运行以下回归。这些测试覆盖工具说明里的 `dispatch` 示例、旧格式拒绝、编辑守卫、两种候选报价的续读与过期、前沿确认和跨端撤销。最后一条检查直接目标、表达式、外供去重和机制重排。
 
 ```sh
-cargo test --locked -p metatorio-shell --no-default-features --features highs --lib dispatch_
-cargo test --locked -p metatorio-shell --no-default-features --features highs --lib mcp::auto_plan_assets_tests::edit_generation::
-cargo test --locked -p metatorio-shell --no-default-features --features highs --lib mcp::auto_plan_assets_tests::quote_windows::
-cargo test --locked -p metatorio-shell --no-default-features --features highs --lib scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo
+cargo test --locked -p metatorio-factorio-host --no-default-features --features highs --lib dispatch_
+cargo test --locked -p metatorio-factorio-host --no-default-features --features highs --lib mcp::auto_plan_assets_tests::edit_generation::
+cargo test --locked -p metatorio-factorio-host --no-default-features --features highs --lib mcp::auto_plan_assets_tests::quote_windows::
+cargo test --locked -p metatorio-factorio-host --no-default-features --features highs --lib scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo
 cargo test --locked -p metatorio-runtime --no-default-features --features highs --test flow_tables --test expression_import --test external_prices --test mechanic_order
 ```

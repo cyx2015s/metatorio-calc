@@ -76,4 +76,4 @@ end
 - 每点每脚本至多 256 个数值、32 条说明，总文本和输出记账上限为 64 KiB。沿用生产脚本的 64 MiB Lua 内存和每 4096 条指令检查一次、总计约 6,700 万条的预算。原生函数和 Rust 侧转换不受等价的总时长或进程内存限制。**仍然只安装可信脚本**。
 - 这条路径在得出实际解之后执行。它的成本会随前沿点数、插件数和脚本读取行数增加。每点的新 Lua VM、编译、元数据和请求的行转换都计入分析时间。没有将这些开销计入矩阵报价基准。大规模重复统计先测实际瓶颈，再考虑 Rust 实现。
 
-[进程回归](../crates/metatorio-headless/tests/analysis.rs)覆盖上面的两个输入、预算替换和错误输入。[服务层对照](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/inspection_tests.rs)比较桌面与 MCP、缺失与冲突安装、脚本失败以及真实 SE 数据。[Lua 边界](../crates/metatorio-lua/tests/inspection.rs)检查惰性读取、跨点隔离、指令限制和错误结果整体丢弃。
+[进程回归](../crates/metatorio-headless/tests/analysis.rs)覆盖上面的两个输入、预算替换和错误输入。[服务层对照](../crates/metatorio-factorio-host/src/mcp/auto_plan_assets_tests/inspection_tests.rs)比较桌面与 MCP、缺失与冲突安装、脚本失败以及真实 SE 数据。[Lua 边界](../crates/metatorio-lua/tests/inspection.rs)检查惰性读取、跨点隔离、指令限制和错误结果整体丢弃。

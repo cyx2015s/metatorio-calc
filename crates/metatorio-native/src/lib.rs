@@ -1,5 +1,6 @@
 //! Native project editor with a headless egui frame driver for regression tests.
 
+mod assets;
 #[cfg(feature = "desktop")]
 pub mod desktop;
 #[cfg(feature = "workspace")]

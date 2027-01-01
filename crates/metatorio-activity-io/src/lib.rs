@@ -15,6 +15,8 @@ pub use compiled::{Compiled, ProgramData};
 pub mod editor;
 #[cfg(feature = "game")]
 pub mod game;
+#[cfg(feature = "host")]
+pub mod host;
 #[cfg(feature = "game")]
 pub mod installation;
 pub use metatorio_json::{json_record, json_string_enum, parse_number};

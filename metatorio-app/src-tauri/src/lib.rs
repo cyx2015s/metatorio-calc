@@ -1,883 +1,55 @@
-#![cfg(feature = "workspace")]
-//! Tauri 桌面端适配层：将平台中立的 `metatorio-shell` 桥接至 Tauri 2.0 运行时。
-//!
-//! 核心业务与状态管理完全驻留于 `metatorio-shell`，本层专注负责桌面原生外壳职责：
-//! - [`TauriHost`]：基于 Tauri `AppHandle` 实现 [`Host`] 契约（原生事件广播与系统数据目录解析）；
-//! - 应用启动与生命周期（[`run`]）：窗口创建、插件集成、MCP 服务启动与上下文缓存恢复；
-//! - 类型化 IPC 桥梁：提供与前端通过 `tauri-specta` 绑定的命令与事件处理薄包装；
-//! - 平台专属原生集成：跨平台文件选择对话框（`pick_*`）与单实例进程关联调起。
-
-use std::path::PathBuf;
-use std::sync::Arc;
-
-use metatorio_core::Resource;
-use metatorio_runtime::id::{FactoryId, MechanicId, ProjectId};
-use metatorio_runtime::message::AppMessage;
-use metatorio_runtime::state::DispatchResult;
-use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_dialog::DialogExt;
-
-use metatorio_shell::app::{AppState, ContextInfo, ContextList, PrototypeDetail, PublishedCatalog};
-use metatorio_shell::host::Host;
-
-pub use metatorio_shell::Options;
-pub use metatorio_shell::mcp;
-mod bindings;
+//! Product assembly. Only installed editors contribute commands or MCP tools.
 pub mod launch;
-mod project_files;
 
-/// 用 `AppHandle` 实现 shell 的 `Host`：GUI 副作用（emit / 应用数据目录）在这里落地。
-///
-/// 与 shell 共享同一个 `Arc<AppState>`——两者生命周期/线程都不保证一致，所以
-/// 一律经 `Arc` 共享，不假设谁先谁后。
-pub struct TauriHost {
-    app: AppHandle,
-    state: Arc<AppState>,
-}
+#[cfg(all(test, feature = "workspace"))]
+mod bindings;
 
-impl TauriHost {
-    fn new(app: AppHandle, state: Arc<AppState>) -> Self {
-        Self { app, state }
+#[cfg(not(feature = "workspace"))]
+pub fn run(cli: launch::Cli) -> Result<(), String> {
+    let games = metatorio_bundle::configured_games()?;
+    let initial = cli
+        .game
+        .map(|id| {
+            metatorio_game_tauri::StartupDocument::new(&games, id, cli.files.into_iter().next())
+        })
+        .transpose()?;
+    let mut builder = metatorio_game_tauri::desktop(games);
+    if let Some(initial) = initial {
+        builder = builder.manage(initial);
     }
-}
-
-impl Host for TauriHost {
-    fn state(&self) -> &AppState {
-        &self.state
-    }
-
-    fn app_data_dir(&self) -> PathBuf {
-        self.app
-            .path()
-            .app_data_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-    }
-
-    fn emit(&self, event: &str, payload: serde_json::Value) {
-        let _ = self.app.emit(event, payload);
-    }
-}
-
-type HostState<'a> = State<'a, Arc<TauriHost>>;
-
-/// 从 Tauri 管理的 `Arc<TauriHost>` 取一个 `Arc<dyn Host>` 交给 shell。
-fn host_of(state: &HostState<'_>) -> Arc<dyn Host> {
-    state.inner().clone()
-}
-
-// ── 命令薄包装（原逻辑在 metatorio-shell::app）──────────────────────
-
-#[tauri::command]
-#[specta::specta]
-async fn load_bundled_dump(host: HostState<'_>) -> Result<ContextInfo, String> {
-    metatorio_shell::app::load_bundled_dump(&host_of(&host)).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn load_game_context(
-    host: HostState<'_>,
-    executable_path: String,
-    mod_dir: Option<String>,
-) -> Result<ContextInfo, String> {
-    metatorio_shell::app::load_game_context(&host_of(&host), executable_path, mod_dir).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn load_dump(host: HostState<'_>, path: String) -> Result<ContextInfo, String> {
-    metatorio_shell::app::load_dump(&host_of(&host), path).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn install_profile(
-    host: HostState<'_>,
-    base: String,
-    rules: String,
-) -> Result<ContextInfo, String> {
-    metatorio_shell::app::install_profile(&host_of(&host), base, rules).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn preview_profile(
-    host: HostState<'_>,
-    base: String,
-    input: String,
-    changes: Vec<metatorio_shell::activities::editor::Change>,
-) -> Result<metatorio_shell::profiles::ProfilePreview, String> {
-    let host = host_of(&host);
-    tokio::task::spawn_blocking(move || {
-        metatorio_shell::app::preview_profile(host.state(), &base, &input, changes)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn profile_rules(host: HostState<'_>, context: String) -> Result<String, String> {
-    let host = host_of(&host);
-    tokio::task::spawn_blocking(move || metatorio_shell::app::profile_rules(host.state(), &context))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-#[specta::specta]
-fn list_contexts(host: HostState<'_>) -> ContextList {
-    let host = host_of(&host);
-    metatorio_shell::app::list_contexts(host.state())
-}
-
-#[tauri::command]
-#[specta::specta]
-fn icon(host: HostState<'_>, ty: String, name: String, context_id: String) -> Option<Vec<u8>> {
-    let host = host_of(&host);
-    metatorio_shell::app::icon(host.state(), ty, name, context_id)
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn catalog_index(
-    host: HostState<'_>,
-    context_id: String,
-) -> Result<PublishedCatalog, String> {
-    metatorio_shell::app::catalog_index(&host_of(&host), context_id).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn natural_sources(
-    host: HostState<'_>,
-    request: metatorio_shell::app::PreviewRequest,
-) -> Result<Vec<metatorio_runtime::flow::Resource>, String> {
-    metatorio_shell::app::natural_sources(&host_of(&host), request).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn suggest(
-    host: HostState<'_>,
-    pin: metatorio_shell::app::CatalogPin,
-    resource: Resource,
-    provider: Option<String>,
-    search: String,
-    offset: usize,
-) -> Result<metatorio_shell::app::SuggestionPage, String> {
-    metatorio_shell::app::suggest_page(
-        host_of(&host).state(),
-        pin,
-        resource,
-        provider.as_deref(),
-        search,
-        offset,
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn mechanic_preview_batch(
-    host: HostState<'_>,
-    request: metatorio_shell::app::PreviewRequest,
-    rows: Vec<(usize, MechanicId)>,
-) -> Result<Vec<Option<metatorio_shell::app::MechanicPreview>>, String> {
-    metatorio_shell::app::mechanic_preview_batch(&host_of(&host), request, rows).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn preview_template(
-    host: HostState<'_>,
-    request: metatorio_shell::app::PreviewRequest,
-    template: metatorio_runtime::NewMechanic,
-    location: Option<metatorio_core::Location>,
-) -> Result<metatorio_shell::app::ProductionPreview, String> {
-    metatorio_shell::app::preview_template(&host_of(&host), request, template, location).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn process_page(
-    host: HostState<'_>,
-    pin: metatorio_shell::app::CatalogPin,
-    query: metatorio_shell::app::ProcessQuery,
-) -> Result<metatorio_shell::app::ProcessPage, String> {
-    metatorio_shell::app::process_page(host_of(&host).state(), pin, query).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn process_lookup(
-    host: HostState<'_>,
-    pin: metatorio_shell::app::CatalogPin,
-    keys: Vec<metatorio_core::ProcessKey>,
-) -> Result<Vec<metatorio_core::process::ProcessOption>, String> {
-    metatorio_shell::app::process_lookup(host_of(&host).state(), pin, keys).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn process_values(
-    host: HostState<'_>,
-    pin: metatorio_shell::app::CatalogPin,
-    axis: usize,
-    search: String,
-    offset: usize,
-) -> Result<metatorio_shell::app::ProcessValues, String> {
-    metatorio_shell::app::process_values(host_of(&host).state(), pin, axis, search, offset).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn process_coverage(
-    host: HostState<'_>,
-    pin: metatorio_shell::app::CatalogPin,
-    rules: Vec<metatorio_runtime::ProcessFilter>,
-) -> Result<Vec<Option<metatorio_shell::app::ProcessCoverage>>, String> {
-    metatorio_shell::app::process_coverage(host_of(&host).state(), pin, rules).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn process_preview(
-    host: HostState<'_>,
-    request: metatorio_shell::app::PreviewRequest,
-    process: metatorio_core::ProcessKey,
-    location: Option<metatorio_core::Location>,
-) -> Result<metatorio_shell::app::ProcessPreview, String> {
-    metatorio_shell::app::process_preview(&host_of(&host), request, process, location).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn preview_local_edit(
-    host: HostState<'_>,
-    message: metatorio_runtime::AppMessage,
-    expected: metatorio_runtime::EditGuard,
-) -> Result<metatorio_runtime::state::read::LocalEditPreview, metatorio_runtime::Diagnostic> {
-    metatorio_shell::app::preview_local_edit(&host_of(&host), message, expected).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn mechanic_options(
-    host: HostState<'_>,
-    request: metatorio_shell::app::PreviewRequest,
-    mechanic: metatorio_shell::app::PickerTarget,
-    field: metatorio_runtime::validate::MechanicPicker,
-) -> Result<Option<metatorio_runtime::validate::MechanicOptions>, String> {
-    metatorio_shell::app::mechanic_options(&host_of(&host), request, mechanic, field).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn editor_facts(
-    host: HostState<'_>,
-    context_id: String,
-    kind: metatorio_runtime::prototype::EditorTarget,
-    name: String,
-) -> Result<Option<metatorio_runtime::prototype::EditorFacts>, String> {
-    metatorio_shell::app::editor_facts(host.state(), context_id, kind, name).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn prototype_detail(
-    host: HostState<'_>,
-    context_id: String,
-    kind: String,
-    name: String,
-    provider: Option<String>,
-) -> Result<Option<PrototypeDetail>, String> {
-    let host = host_of(&host);
-    tokio::task::spawn_blocking(move || {
-        metatorio_shell::app::prototype_detail(
-            host.state(),
-            context_id,
-            kind,
-            name,
-            provider.as_deref(),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn dispatch(
-    host: HostState<'_>,
-    message: AppMessage,
-    expected: Option<metatorio_shell::app::DispatchGuard>,
-    run_id: Option<String>,
-) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
-    metatorio_shell::app::dispatch_desktop(&host_of(&host), expected, message, run_id.as_deref())
-        .await
-}
-
-#[tauri::command]
-#[specta::specta]
-fn parse_linear_indicator(
-    json: String,
-) -> Result<metatorio_runtime::analysis::LinearIndicator, String> {
-    metatorio_runtime::analysis::LinearIndicator::parse(&json).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-#[specta::specta]
-fn workspace_mounted(host: HostState<'_>) -> bool {
-    host.state().has_workspace()
-}
-
-// The resource owns the pause until process exit. A failed close or
-// installation releases this exact handle via the standard resource API.
-struct WorkspaceExit {
-    _hold: metatorio_shell::app::WorkspaceExit,
-}
-impl tauri::Resource for WorkspaceExit {}
-
-#[tauri::command]
-#[specta::specta]
-fn prepare_workspace_exit(
-    app: AppHandle,
-    host: HostState<'_>,
-    expected: metatorio_shell::app::DocumentCursor,
-    dirty: Vec<ProjectId>,
-) -> Result<u32, String> {
-    let hold = host.state().prepare_workspace_exit(&expected, &dirty)?;
-    Ok(app.resources_table().add(WorkspaceExit { _hold: hold }))
-}
-
-#[tauri::command]
-#[specta::specta]
-fn activity_loaders(
-    host: HostState<'_>,
-) -> Result<Vec<metatorio_shell::activities::loaders::LoaderDescriptor>, String> {
-    metatorio_shell::app::activity_loaders(host.state())
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn evaluate_activity_catalog(
-    host: HostState<'_>,
-    run_id: String,
-    json: String,
-    request: metatorio_shell::app::ActivityRequest,
-    loader: String,
-    expected_revision: Option<String>,
-) -> Result<metatorio_shell::activities::Report, String> {
-    metatorio_shell::app::evaluate_activity_catalog_at(
-        host.state(),
-        run_id,
-        json,
-        request,
-        loader,
-        expected_revision,
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn prepare_activity_file(
-    host: HostState<'_>,
-    run_id: String,
-    loader: String,
-    document: String,
-    expected_revision: String,
-    output: metatorio_shell::activities::project::ActivityFile,
-) -> Result<String, String> {
-    metatorio_shell::app::prepare_activity_file(
-        host.state(),
-        run_id,
-        loader,
-        document,
-        expected_revision,
-        output,
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn inspect_activity_project(
-    host: HostState<'_>,
-    run_id: String,
-    json: String,
-) -> Result<metatorio_shell::activities::project::ActivityRecovery, String> {
-    metatorio_shell::app::inspect_activity_project(host.state(), run_id, json).await
-}
-
-#[tauri::command]
-#[specta::specta]
-fn parse_exchange_ports(
-    text: String,
-) -> Result<Vec<metatorio_runtime::analysis::exchange::Port>, String> {
-    metatorio_shell::app::exchange::parse_ports(&text)
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn analyze_exchange(
-    host: HostState<'_>,
-    run_id: String,
-    project: metatorio_runtime::ProjectId,
-    factory: metatorio_runtime::FactoryId,
-    input: metatorio_shell::app::exchange::Input,
-    expected: metatorio_runtime::EditGuard,
-) -> Result<metatorio_shell::app::exchange::Output, String> {
-    metatorio_shell::app::exchange::analyze(
-        host.state(),
-        run_id,
-        project,
-        factory,
-        input,
-        Some(expected),
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn configure_activity(
-    host: HostState<'_>,
-    run_id: String,
-    loader: String,
-    json: String,
-    changes: Vec<metatorio_shell::activities::editor::Change>,
-) -> Result<metatorio_shell::activities::editor::Configuration, String> {
-    metatorio_shell::app::configure_activity(host.state(), run_id, loader, json, changes).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn analyze_factory(
-    host: HostState<'_>,
-    run_id: String,
-    request: metatorio_runtime::analysis::AnalysisRequest,
-) -> Result<metatorio_shell::app::AnalysisPublication, String> {
-    metatorio_shell::app::analyze_factory(&host_of(&host), run_id, request).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn recipe_quote_window(
-    host: HostState<'_>,
-    run_id: String,
-    offset: usize,
-    limit: Option<usize>,
-    recipe: Option<String>,
-) -> Result<metatorio_runtime::analysis::AnalysisReport, String> {
-    metatorio_shell::app::recipe_quote_window(&host_of(&host), run_id, offset, limit, recipe).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn apply_frontier(
-    host: HostState<'_>,
-    run_id: String,
-    frontier_ticket: String,
-    index: usize,
-    expected: Option<Vec<metatorio_runtime::analysis::Budget>>,
-) -> Result<DispatchResult, String> {
-    metatorio_shell::app::apply_frontier(
-        &host_of(&host),
-        &run_id,
-        &frontier_ticket,
-        index,
-        expected,
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn solve_scope(
-    host: HostState<'_>,
-    project: ProjectId,
-    target: metatorio_runtime::analysis::AnalysisScope,
-) -> Result<metatorio_shell::events::SolutionEvent<metatorio_runtime::ScopedSolution>, String> {
-    let host = host_of(&host);
-    metatorio_shell::app::solve_offlock(&host, host.state(), project, target).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn analyze_factory_clusters(
-    host: HostState<'_>,
-    project: ProjectId,
-    factory: FactoryId,
-    provider: Option<String>,
-    expected: Option<metatorio_runtime::EditGuard>,
-) -> Result<metatorio_shell::app::FactoryClusterAnalysis, String> {
-    metatorio_shell::app::analyze_factory_clusters(
-        &host_of(&host),
-        project,
-        factory,
-        provider,
-        expected,
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn sync_document(
-    host: HostState<'_>,
-    base: Option<u64>,
-) -> Result<metatorio_shell::app::WorkspaceSync, String> {
-    metatorio_shell::app::sync_document(&host_of(&host), base).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn effective_quality_limit(
-    host: HostState<'_>,
-    expected: metatorio_runtime::EditGuard,
-    target: Option<metatorio_runtime::analysis::AnalysisScope>,
-) -> Result<Option<String>, String> {
-    metatorio_shell::app::effective_quality_limit(&host_of(&host), expected, target).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn machine_review(
-    host: HostState<'_>,
-    project: ProjectId,
-    target: metatorio_runtime::analysis::AnalysisScope,
-) -> Result<metatorio_runtime::MachineReview, String> {
-    metatorio_shell::app::machine_review(host_of(&host).state(), project, target).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn accessibility(
-    host: HostState<'_>,
-    project: ProjectId,
-    target: Option<metatorio_runtime::analysis::AnalysisScope>,
-) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
-    metatorio_shell::app::accessibility(&host_of(&host), project, target).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn milestones_ordered(
-    host: HostState<'_>,
-    project: ProjectId,
-    target: Option<metatorio_runtime::analysis::AnalysisScope>,
-) -> Result<Vec<metatorio_runtime::Milestone>, String> {
-    metatorio_shell::app::milestones_ordered(&host_of(&host), project, target).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn productivity(
-    host: HostState<'_>,
-    project: ProjectId,
-    target: Option<metatorio_runtime::analysis::AnalysisScope>,
-) -> Result<metatorio_runtime::ProductivityView, String> {
-    metatorio_shell::app::productivity(&host_of(&host), project, target).await
-}
-
-/// 项目记忆的保存路径（未保存过返回 null），供界面显示"保存位置"。
-#[tauri::command]
-#[specta::specta]
-fn project_save_path(host: HostState<'_>, project: ProjectId) -> Option<String> {
-    let host = host_of(&host);
-    metatorio_shell::app::project_save_path(host.state(), project)
-}
-
-// ── 纯 GUI：文件对话框（留在 Tauri 外壳）────────────────────────────
-
-/// 打开系统文件对话框，选择 Factorio 可执行文件（用于导出游戏上下文）。
-#[tauri::command]
-#[specta::specta]
-async fn pick_game_executable(app: AppHandle) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(windows)]
-        let picked = app
-            .dialog()
-            .file()
-            .add_filter("Factorio 可执行文件", &["exe"])
-            .blocking_pick_file();
-        #[cfg(not(windows))]
-        let picked = app.dialog().file().blocking_pick_file();
-        Ok(picked
-            .and_then(|picked| picked.into_path().ok())
-            .map(|path| path.to_string_lossy().to_string()))
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 打开系统文件对话框，选择预生成的 `data-raw-dump.json`。
-#[tauri::command]
-#[specta::specta]
-async fn pick_dump_file(app: AppHandle) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let picked = app
-            .dialog()
-            .file()
-            .add_filter("Factorio 数据 dump", &["json"])
-            .blocking_pick_file();
-        Ok(picked
-            .and_then(|picked| picked.into_path().ok())
-            .map(|path| path.to_string_lossy().to_string()))
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 打开系统目录对话框，选择 Factorio 模组目录。
-#[tauri::command]
-#[specta::specta]
-async fn pick_mod_dir(app: AppHandle) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let picked = app.dialog().file().blocking_pick_folder();
-        Ok(picked
-            .and_then(|picked| picked.into_path().ok())
-            .map(|path| path.to_string_lossy().to_string()))
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// OS 文件对话框：选一个工程文件路径。真正的导入走
-/// `ApplicationAction::OpenProject` 消息（`RuntimeCommand::LoadProject`），
-/// 这样 GUI 与 MCP agent 共用同一条导入路径。
-#[tauri::command]
-#[specta::specta]
-async fn pick_project_file(app: AppHandle) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let picked = app
-            .dialog()
-            .file()
-            .add_filter("Metatorio 工程", &["metatorio", "json", "fpp"])
-            .blocking_pick_file();
-        picked
-            .map(|file| {
-                let path = file.into_path().map_err(|e| e.to_string())?;
-                metatorio_shell::app::project_path_text(&path)
-                    .map(str::to_owned)
-                    .map_err(|e| e.to_string())
-            })
-            .transpose()
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// OS 文件对话框：选「另存为」的路径。写盘走
-/// `ApplicationAction::SaveProjectAs` 消息（`RuntimeCommand::Persist`）。
-#[tauri::command]
-#[specta::specta]
-async fn pick_project_save_path(app: AppHandle) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let picked = app
-            .dialog()
-            .file()
-            .set_file_name("metatorio-project.metatorio")
-            .add_filter("Metatorio 工程", &["metatorio"])
-            .add_filter("JSON 工程（兼容）", &["json"])
-            .blocking_save_file();
-        picked
-            .map(|file| {
-                let path = file.into_path().map_err(|e| e.to_string())?;
-                metatorio_shell::app::project_path_text(&path)
-                    .map(str::to_owned)
-                    .map_err(|e| e.to_string())
-            })
-            .transpose()
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-/// 打开一次保存对话框；后续画布分块流式写入原生 PNG 编码器。
-#[tauri::command]
-#[specta::specta]
-async fn begin_network_png(
-    app: AppHandle,
-    file_name: String,
-    width: u32,
-    height: u32,
-) -> Result<Option<metatorio_shell::network_png::ExportInfo>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(picked) = app
-            .dialog()
-            .file()
-            .set_file_name(&file_name)
-            .add_filter("PNG 图片", &["png"])
-            .blocking_save_file()
-        else {
-            return Ok(None);
-        };
-        let path = picked.into_path().map_err(|e| e.to_string())?;
-        app.state::<metatorio_shell::network_png::NetworkPngExports>()
-            .begin(path, width, height)
-            .map(Some)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-#[tauri::command]
-#[specta::specta]
-async fn write_network_png_tile(
-    app: AppHandle,
-    export_id: u64,
-    x: u32,
-    y: u32,
-    image_base64: String,
-) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<metatorio_shell::network_png::NetworkPngExports>()
-            .tile(export_id, x, y, &image_base64)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-#[tauri::command]
-#[specta::specta]
-async fn finish_network_png(app: AppHandle, export_id: u64) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<metatorio_shell::network_png::NetworkPngExports>()
-            .finish(export_id)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-#[tauri::command]
-#[specta::specta]
-async fn abort_network_png(app: AppHandle, export_id: u64) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<metatorio_shell::network_png::NetworkPngExports>()
-            .abort(export_id)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-#[specta::specta]
-fn take_project_open_requests(app: AppHandle) -> Result<Vec<String>, String> {
-    app.state::<project_files::OpenRequests>().take()
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn open_project_file(
-    host: HostState<'_>,
-    path: String,
-) -> Result<metatorio_shell::app::ProjectFileOpen, String> {
-    metatorio_shell::app::open_project_file(&host_of(&host), path).await
-}
-
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run(options: Options) {
-    run_with_project_files(options, Vec::new());
-}
-
-pub fn run_with_project_files(options: Options, files: Vec<PathBuf>) {
-    launch_host(options, files, None, None).expect("error while running tauri application")
-}
-
-/// Start the regular project editor and MCP with one caller-owned installation.
-/// Choose providers before assembling adapters. No plugin discovery runs here.
-/// A custom desktop instance opens its files itself, since a running bundled
-/// window may have different providers even when both use the same app ID.
-pub fn run_with_extensions(
-    options: Options,
-    files: Vec<PathBuf>,
-    extensions: metatorio_shell::extensions::Extensions,
-) -> Result<(), String> {
-    let state = prepare_workspace(extensions)?;
-    launch_host(options, files, Some(state), None).map_err(|e| e.to_string())
-}
-
-fn prepare_workspace(
-    extensions: metatorio_shell::extensions::Extensions,
-) -> Result<AppState, String> {
-    let state = AppState::with_extensions(extensions);
-    if !state.has_workspace() {
-        return Err("完整编辑器要求 Factorio 工程读取器和分析插件来自同一份安装。独立游戏请使用 run_games。".into());
-    }
-    Ok(state)
-}
-
-/// A third-party composition root can provide just its registered games.
-/// Do not start a Factorio editor or forward native documents to another
-/// single-instance process that expects a list of Factorio projects.
-pub fn run_games(options: Options, games: metatorio_shell::games::Games) {
-    launch_host(options, Vec::new(), Some(AppState::games_only(games)), None)
-        .expect("error while running tauri application")
-}
-
-/// Open a native tab alongside the installed project editor. This process
-/// consumes the launch file itself, never as a project-open request. Keep
-/// the same MCP tool scope as a games-only launch.
-pub fn run_with_game(
-    mut options: Options,
-    game: String,
-    file: Option<PathBuf>,
-) -> Result<(), String> {
-    if options.mcp {
-        options.mcp_tools = mcp::resolve_game_tools(&options.mcp_tools)?;
-    }
-    let state = AppState::configured(metatorio_bundle::BUNDLED);
-    let startup = metatorio_game_tauri::StartupDocument::new(&state.games()?, game, file)?;
-    launch_host(options, Vec::new(), Some(state), Some(startup)).map_err(|e| e.to_string())
-}
-
-// Defer bundled discovery until Tauri setup, after single-instance forwarding.
-// An explicit installation is authoritative even for a headless tool subset.
-fn prepare_host(
-    options: Options,
-    installed: Option<AppState>,
-) -> Result<(AppState, Option<mcp::ServerConfig>), String> {
-    let config = mcp::ServerConfig {
-        bind: options.mcp_bind,
-        port: options.mcp_port,
-        token: options.mcp_token,
-        allow_hosts: options.mcp_allow_hosts,
-        tools: options.mcp_tools,
-    };
-    let state = match installed {
-        Some(state) => state,
-        None if options.headless => config.headless_state(metatorio_bundle::BUNDLED)?,
-        None => AppState::configured(metatorio_bundle::BUNDLED),
-    };
-    Ok((
-        state.with_solve_timeout(options.solve_timeout_ms),
-        (cfg!(not(mobile)) && options.mcp).then_some(config),
-    ))
-}
-
-fn launch_host(
-    options: Options,
-    files: Vec<PathBuf>,
-    installed: Option<AppState>,
-    startup: Option<metatorio_game_tauri::StartupDocument>,
-) -> tauri::Result<()> {
-    let project_window =
-        !options.headless && installed.as_ref().is_none_or(AppState::has_workspace);
-    // The headless mode still starts MCP, but creates no windows.
+    builder
+        .run(tauri::generate_context!("documents/tauri.conf.json"))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "workspace")]
+pub fn run(cli: launch::Cli) -> Result<(), String> {
+    use metatorio_factorio_host::{FactorioHost, app::FactorioEditor};
+    use metatorio_factorio_tauri::{TauriHost, project_files};
+    use metatorio_game_mcp::{self as mcp, GameServer};
+    use metatorio_game_tauri::StartupDocument;
+    use std::sync::Arc;
+    use tauri::{Emitter, Manager};
+
+    let state = Arc::new(
+        FactorioEditor::configured(metatorio_bundle::BUNDLED)?
+            .with_solve_timeout(cli.solve_timeout_ms),
+    );
+    let project_window = !cli.headless;
+    let single_instance = !cli.document_window();
+    let server = (!cli.no_mcp && !cfg!(mobile)).then(|| cli.server_config());
     let mut context = tauri::generate_context!();
-    if options.headless {
+    if cli.headless {
         context.config_mut().app.windows.clear();
-        if options.mcp {
-            println!(
-                "切向量化 headless：不创建窗口，MCP 端点在 http://{}:{}{}",
-                options.mcp_bind,
-                options.mcp_port,
-                metatorio_shell::MCP_PATH
-            );
-        } else {
-            println!("切向量化 headless：不创建窗口，且已关闭 MCP（没有任何接口）");
-        }
     }
+    let mut files = cli.files;
+    let startup = match cli.game {
+        Some(game) if !state.documents().mounted(&game) => {
+            Some(StartupDocument::new(&state.games()?, game, files.pop())?)
+        }
+        _ if cli.games => Some(StartupDocument::chooser()),
+        _ => None,
+    };
     let requests = project_files::OpenRequests::default();
     let cwd = std::env::current_dir().unwrap_or_default();
     requests.push(files.into_iter().map(|path| {
@@ -887,16 +59,16 @@ fn launch_host(
             cwd.join(path)
         }
     }));
-    let ipc = bindings::builder();
+    let ipc = metatorio_factorio_tauri::with_games_and_activities();
     let setup_ipc = ipc.clone();
     let mut builder = tauri::Builder::default()
         .manage(requests)
-        .manage(metatorio_shell::network_png::NetworkPngExports::default());
+        .manage(metatorio_factorio_host::network_png::NetworkPngExports::default());
     if let Some(startup) = startup {
         builder = builder.manage(startup);
     }
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-    if project_window && installed.is_none() {
+    if project_window && single_instance {
         // 首要注册单实例插件：再次启动 GUI 时只把文件路径转交给已有窗口。
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             match launch::requested_paths(args, std::path::Path::new(&cwd)) {
@@ -927,21 +99,31 @@ fn launch_host(
         })
         .setup(move |app| {
             setup_ipc.mount_events(app);
-            let (state, server) =
-                prepare_host(options, installed).map_err(std::io::Error::other)?;
-            let host = Arc::new(TauriHost::new(app.handle().clone(), Arc::new(state)));
-            app.manage(host.state().documents().clone());
+            let host: Arc<dyn FactorioHost> =
+                Arc::new(TauriHost::new(app.handle().clone(), state.clone()));
+            metatorio_game_tauri::mount(app, state.documents().clone());
+            app.manage(state.activities().clone());
             app.manage(host.clone());
-            let shell_host: Arc<dyn Host> = host;
-            metatorio_shell::app::start_host(&shell_host, server);
+            metatorio_factorio_host::app::restore_contexts(&host);
+            if let Some(config) = server {
+                let router = GameServer::with_host(state.documents().clone())
+                    .with_activities(state.activities().clone())?;
+                let router = metatorio_factorio_host::mcp::mount(router, host)?;
+                mcp::spawn_server(router, config)?;
+            }
             Ok(())
         })
         .invoke_handler(ipc.invoke_handler())
         .run(context)
+        .map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
-mod mount_tests;
-
-#[cfg(all(test, windows, not(dev), feature = "factorio-lua", feature = "highs"))]
+#[cfg(all(
+    test,
+    windows,
+    not(dev),
+    feature = "factorio-lua",
+    feature = "workspace",
+    feature = "highs"
+))]
 mod workspace_smoke;

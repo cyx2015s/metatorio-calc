@@ -19,13 +19,12 @@
 
 use clap::Parser;
 
-#[cfg(not(feature = "workspace"))]
-mod launch;
-use launch::{Cli, validate};
+use metatorio_app_lib::{
+    launch::{Cli, validate},
+    run,
+};
 #[cfg(all(test, feature = "workspace"))]
-use metatorio_app_lib::mcp;
-#[cfg(feature = "workspace")]
-use metatorio_app_lib::{Options, launch};
+use metatorio_game_mcp as mcp;
 
 fn main() {
     let cli = Cli::parse();
@@ -33,52 +32,10 @@ fn main() {
         eprintln!("参数错误：{message}");
         std::process::exit(2);
     }
-    if let Err(message) = start(cli) {
+    if let Err(message) = run(cli) {
         eprintln!("无法打开游戏文档窗口：{message}");
         std::process::exit(2);
     }
-}
-
-fn start(cli: Cli) -> Result<(), String> {
-    #[cfg(feature = "workspace")]
-    {
-        let options = Options {
-            mcp_bind: cli.mcp_bind,
-            mcp_port: cli.mcp_port,
-            mcp_allow_hosts: cli.mcp_allow_hosts,
-            mcp_tools: cli.mcp_tools,
-            mcp_token: cli.mcp_token.filter(|token| !token.trim().is_empty()),
-            solve_timeout_ms: cli.solve_timeout_ms,
-            headless: cli.headless,
-            mcp: !cli.no_mcp,
-        };
-        if let Some(game) = cli.game {
-            return metatorio_app_lib::run_with_game(options, game, cli.files.into_iter().next());
-        }
-        if cli.games {
-            metatorio_app_lib::run_games(options, metatorio_bundle::configured_games()?);
-        } else {
-            metatorio_app_lib::run_with_project_files(options, cli.files);
-        }
-    }
-    #[cfg(not(feature = "workspace"))]
-    {
-        let games = metatorio_bundle::configured_games()?;
-        let startup = cli
-            .game
-            .map(|id| {
-                metatorio_game_tauri::StartupDocument::new(&games, id, cli.files.into_iter().next())
-            })
-            .transpose()?;
-        let mut builder = metatorio_game_tauri::desktop(games);
-        if let Some(initial) = startup {
-            builder = builder.manage(initial);
-        }
-        builder
-            .run(tauri::generate_context!("documents/tauri.conf.json"))
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 #[cfg(all(test, feature = "workspace"))]
@@ -94,40 +51,6 @@ mod tests {
         assert!(Cli::try_parse_from(["metatorio-app", "--solve-timeout-ms", "-1"]).is_err());
     }
 
-    /// `--mcp-tools`：写错工具名必须**拒绝启动**（而不是静默全开或静默少开一个）。
-    #[test]
-    fn mcp_tools_selection_is_validated() {
-        let cli = |tools: Vec<&str>| Cli {
-            files: Vec::new(),
-            game: None,
-            games: false,
-            headless: true,
-            mcp_bind: mcp::DEFAULT_MCP_BIND.to_string(),
-            mcp_port: mcp::DEFAULT_MCP_PORT,
-            mcp_allow_hosts: Vec::new(),
-            mcp_tools: tools.into_iter().map(str::to_string).collect(),
-            mcp_token: None,
-            solve_timeout_ms: None,
-            no_mcp: false,
-        };
-
-        // 留空 = 全部；群内 agent 推荐的三个核心；`all` 也是全部。
-        assert!(validate(&cli(vec![])).is_ok());
-        assert!(validate(&cli(vec!["all"])).is_ok());
-        assert!(validate(&cli(vec!["auto_plan", "dispatch", "get_planning_state"])).is_ok());
-        // 写错 → 报错，并列出可用工具。
-        let err = validate(&cli(vec!["auto_plan", "nope"])).unwrap_err();
-        assert!(err.contains("nope"), "{err}");
-        assert!(err.contains("auto_plan"), "{err}");
-    }
-
-    /// `--headless --no-mcp` = 既没有窗口也没有接口：必须显式拒绝。
-    ///
-    /// 这里**直接构造 `Cli`**而不是 `try_parse_from`：clap 的 `env` 回退会把
-    /// `METATORIO_HEADLESS` 读进来，而环境变量是进程级的——`cargo test` 同二进制内
-    /// 并行跑时，另一个测试刚设上的 `METATORIO_HEADLESS=true` 会让这里的
-    /// `--no-mcp` 子用例莫名变成「headless + no-mcp」。本断言只关心**组合规则**，
-    /// 来源解析交给 `cli_overrides_env_over_defaults` 单独验证。
     #[test]
     fn headless_without_mcp_is_rejected() {
         let cli = |headless, no_mcp| Cli {

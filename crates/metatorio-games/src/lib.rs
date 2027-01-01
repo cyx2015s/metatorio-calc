@@ -32,8 +32,10 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod assets;
 #[cfg(feature = "cli")]
 pub mod cli;
+pub use assets::{AssetKey, Assets};
 mod document;
 mod preferences;
 mod report;
@@ -46,8 +48,8 @@ pub use document::{
 };
 pub use preferences::{PROVIDERS, select_providers};
 pub use report::{
-    GameQuery, PreparedEdit, ProposedEdit, ReportFact, ReportIcon, ReportRow, ReportTable,
-    ReportView, Response, present,
+    GameQuery, PreparedEdit, ProposedEdit, ReportFact, ReportRow, ReportTable, ReportView,
+    Response, present,
 };
 
 pub use ecs_app::Slots;
@@ -55,7 +57,15 @@ use ecs_app::{App, Slot};
 use serde::Serialize;
 use std::any::{Any, TypeId};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
+
+// Monotonic in-process IDs avoid comparing vtable pointers of trait objects.
+fn next_registration_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.try_update(Relaxed, Relaxed, |id| id.checked_add(1))
+        .expect("registration IDs exhausted")
+}
 
 /// A public marker from the game or an extension SDK. Use a trait object
 /// or `dyn Fn` for multiple implementations with the same calling convention.
@@ -196,6 +206,21 @@ pub fn finish<T>(
 
 type Bind = dyn Fn(&Games, &mut Slots<'_>, &mut Slots<'_>) -> Result<(), String> + Send + Sync;
 type Prepare = dyn Fn(&mut Slots<'_>) -> Result<(), String> + Send + Sync;
+
+#[derive(Clone)]
+struct PrepareHook {
+    id: u64,
+    run: Arc<Prepare>,
+}
+
+impl PrepareHook {
+    fn new(install: impl Fn(&mut Slots<'_>) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        Self {
+            id: next_registration_id(),
+            run: Arc::new(install),
+        }
+    }
+}
 
 /// A game can be present even when none of its optional services are installed.
 #[derive(Clone)]
@@ -354,7 +379,7 @@ pub struct Service {
     preference: Preference,
     providers: Vec<Provider>,
     operation: Option<document::Handler>,
-    prepare: Vec<Arc<Prepare>>,
+    prepare: Vec<PrepareHook>,
 }
 
 impl Slot for Service {
@@ -388,7 +413,7 @@ impl Service {
         mut self,
         install: impl Fn(&mut Slots<'_>) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
-        self.prepare.push(Arc::new(install));
+        self.prepare.push(PrepareHook::new(install));
         self
     }
 
@@ -499,7 +524,8 @@ pub struct Provider {
     info: ProviderDescriptor,
     preferred: bool,
     offers_example: bool,
-    prepare: Vec<Arc<Prepare>>,
+    prepare: Vec<PrepareHook>,
+    registration: u64,
     implementation: Arc<dyn Any + Send + Sync>,
 }
 
@@ -524,6 +550,7 @@ impl Provider {
             preferred: false,
             offers_example: false,
             prepare: Vec::new(),
+            registration: next_registration_id(),
             // Any requires a sized payload even when the provider is a trait object.
             implementation: Arc::new(implementation),
         }
@@ -563,7 +590,7 @@ impl Provider {
         mut self,
         install: impl Fn(&mut Slots<'_>) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
-        self.prepare.push(Arc::new(install));
+        self.prepare.push(PrepareHook::new(install));
         self
     }
 }
@@ -582,16 +609,14 @@ struct Binding<'a> {
 #[derive(Debug)]
 struct BindingIdentity {
     services: Weak<Vec<Service>>,
-    registration: Weak<dyn Any + Send + Sync>,
+    registration: u64,
 }
 
 impl BindingIdentity {
     fn matches(&self, selected: Binding<'_>) -> bool {
         self.services
             .ptr_eq(&Arc::downgrade(&selected.game.services))
-            && self
-                .registration
-                .ptr_eq(&Arc::downgrade(&selected.provider.implementation))
+            && self.registration == selected.provider.registration
     }
 }
 
@@ -599,7 +624,7 @@ impl<'a> Binding<'a> {
     fn identity(self) -> BindingIdentity {
         BindingIdentity {
             services: Arc::downgrade(&self.game.services),
-            registration: Arc::downgrade(&self.provider.implementation),
+            registration: self.provider.registration,
         }
     }
 
@@ -620,7 +645,7 @@ impl<'a> Binding<'a> {
 impl Game {
     // Compare exactly what we execute. A new provider can add an import
     // to an already prepared service without changing prepare_order.
-    fn imports(&self) -> impl Iterator<Item = (&'static str, Option<&str>, &Arc<Prepare>)> {
+    fn imports(&self) -> impl Iterator<Item = (&'static str, Option<&str>, &PrepareHook)> {
         self.prepare_order.iter().flat_map(move |&i| {
             let service = &self.services[i];
             let id = service.contract.id;
@@ -652,16 +677,16 @@ impl Game {
         }
         let mut theirs = other.imports();
         self.imports().all(|(id, provider, hook)| {
-            theirs.next().is_some_and(|(key, name, other)| {
-                id == key && provider == name && Arc::ptr_eq(hook, other)
-            })
+            theirs
+                .next()
+                .is_some_and(|(key, name, other)| id == key && provider == name && hook.id == other.id)
         }) && theirs.next().is_none()
     }
 
     fn prepare(&self, slots: &mut Slots<'_>) -> Result<(), String> {
         let game = &self.id;
         for (capability, provider, install) in self.imports() {
-            install(slots).map_err(|e| match provider {
+            (install.run)(slots).map_err(|e| match provider {
                 Some(id) => format!("{game}/{capability}/{id} — {e}"),
                 None => format!("{game}/{capability} — {e}"),
             })?;
@@ -768,7 +793,7 @@ impl<'a, C: Capability> Selected<'a, C> {
     /// Is this the same implementation object, including if it was registered
     /// under another ID? This says nothing about its selected dependencies.
     pub fn is_implementation(&self, implementation: &Arc<C::Provider>) -> bool {
-        Arc::ptr_eq(self.shared, implementation)
+        std::ptr::addr_eq(Arc::as_ptr(self.shared), Arc::as_ptr(implementation))
     }
 }
 

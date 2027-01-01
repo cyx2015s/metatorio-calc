@@ -1,8 +1,8 @@
 //! Progress and equipment restrictions are optional lists. An explicit
 //! empty list and an unrestricted order have different effects.
 use super::{
-    Document, Field, RuleChange, SheetChoice, SheetGroup, Update, Values, Worksheet, number,
-    record_id, row,
+    Document, Field, IconKind, RuleChange, SheetChoice, SheetGroup, Update, Values, Worksheet,
+    number, prototype_choice, record_id, row,
 };
 use crate::catalog::{BuiltBy, Catalog, Fractionation, Item, Recipe, Technology};
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ fn technologies(catalog: &Catalog) -> impl Iterator<Item = &Technology> {
         .filter(|t| t.can_record())
 }
 
-fn technology_choice(t: &Technology) -> SheetChoice {
+fn technology_choice(doc: &Document, t: &Technology) -> SheetChoice {
     let mut title = match (t.level, t.max_level) {
         (0, 0) => t.name.clone(),
         (low, high) if low == high => format!("{} · {low} 级", t.name),
@@ -32,21 +32,19 @@ fn technology_choice(t: &Technology) -> SheetChoice {
     if !t.unlocks.is_empty() {
         title.push_str(&format!(" · 解锁 {} 项工艺", t.unlocks.len()));
     }
-    SheetChoice {
-        value: t.id.to_string(),
-        title,
-    }
+    prototype_choice(doc, IconKind::Technology, t.id, title)
 }
 
-pub(super) fn choices<'a>(entries: impl Iterator<Item = (i32, &'a str)>) -> Vec<SheetChoice> {
+pub(super) fn choices<'a>(
+    doc: &Document,
+    kind: IconKind,
+    entries: impl Iterator<Item = (i32, &'a str)>,
+) -> Vec<SheetChoice> {
     let mut entries: Vec<_> = entries.collect();
     entries.sort_unstable_by_key(|&(id, _)| id);
     entries
         .into_iter()
-        .map(|(id, name)| SheetChoice {
-            value: id.to_string(),
-            title: name.into(),
-        })
+        .map(|(id, name)| prototype_choice(doc, kind, id, name))
         .collect()
 }
 
@@ -77,6 +75,7 @@ pub(super) fn append(doc: &Document, sheet: &mut Worksheet) {
         .map(|(value, title)| SheetChoice {
             value: value.into(),
             title: title.into(),
+            icon: None,
         })
         .collect(),
     );
@@ -116,7 +115,7 @@ pub(super) fn append(doc: &Document, sheet: &mut Worksheet) {
                 "machine",
                 "机型",
                 ids,
-                choices(machines(catalog)),
+                choices(doc, IconKind::Item, machines(catalog)),
             )
         });
     }
@@ -128,7 +127,7 @@ pub(super) fn append(doc: &Document, sheet: &mut Worksheet) {
             description:
                 "空清单表示尚未研究。原版按所列科技解锁工艺和设备，不自动补前置科技或调整采集倍率。多级科技按目录编号记录，等级范围仅供辨认。"
                     .into(),
-            ..list("researched", "technology", "科技", ids, techs.into_iter().map(technology_choice).collect())
+            ..list("researched", "technology", "科技", ids, techs.into_iter().map(|t| technology_choice(doc, t)).collect())
         });
     }
     let methods = world
@@ -139,7 +138,7 @@ pub(super) fn append(doc: &Document, sheet: &mut Worksheet) {
                 .iter::<Fractionation>()
                 .map(|(_, f)| (f.id, f.name.as_str())),
         );
-    let methods = choices(methods);
+    let methods = choices(doc, IconKind::Recipe, methods);
     if !methods.is_empty() {
         sheet.groups.push(SheetGroup {
             title: "排除工艺".into(),

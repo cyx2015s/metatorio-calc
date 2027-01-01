@@ -2,14 +2,22 @@
 name = "metatorio-game-mcp"
 version = "0.1.0"
 edition = "2024"
-description = "Composable MCP tools for detached native game documents"
+description = "Shared MCP server and composable tools for native game documents"
 license = "MIT"
+
+[features]
+activities = ["dep:metatorio-activity-io"]
+stdio = ["rmcp/transport-io"]
+http = ["dep:axum", "dep:tokio", "rmcp/transport-streamable-http-server"]
 
 [dependencies]
 metatorio-games.workspace = true
 metatorio-workspace.workspace = true
+metatorio-activity-io = { path = "../metatorio-activity-io", optional = true, default-features = false, features = ["host"] }
 base64 = "0.22"
 rmcp = { version = "3.2", default-features = false, features = ["server", "macros"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net"], optional = true }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
@@ -18,5 +26,8 @@ serde_json.workspace = true
 ecs-app.workspace = true
 metatorio-games = { workspace = true, features = ["cli"] }
 metatorio-tasks.workspace = true
-rmcp = { version = "3.2", default-features = false, features = ["transport-io"] }
 tokio = { version = "1", features = ["rt", "macros", "io-util", "sync", "time"] }
+
+[[example]]
+name = "kiln"
+required-features = ["stdio"]

@@ -4,6 +4,8 @@
   import { runtime } from "../../runtime/store.svelte";
   import type {
     ActivityBound_Serialize as Bound, ActivityReport_Serialize as Report,
+  } from "../../runtime/activity-bindings";
+  import type {
     ExchangePort_Serialize as Port, FactoryExchangeOutput_Serialize as Output,
   } from "../../runtime/bindings";
   import { decodeExtension } from "../input";

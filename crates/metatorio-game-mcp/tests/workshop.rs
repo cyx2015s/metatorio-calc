@@ -4,7 +4,7 @@
 mod kiln;
 
 use kiln::{Order, Resize};
-use metatorio_game_mcp::{GameServer, GameTools};
+use metatorio_game_mcp::GameServer;
 use metatorio_games::{Capability, Document, Games, Preference};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -145,7 +145,7 @@ async fn cancellation_crosses_handler_clones_and_discards_a_finished_draft() {
     let (server, _client) = tokio::io::duplex(4096);
     let session = serve_directly::<RoleServer, _, _, _, _>(service.clone(), server, None);
     let context = RequestContext::new(NumberOrString::Number(1), session.peer().clone());
-    let interactive = service.game_host().tasks().begin("batch").unwrap();
+    let interactive = service.documents().tasks().begin("batch").unwrap();
     let other = service.clone();
     let stop = async {
         tokio::time::timeout(limit, ready.notified()).await.unwrap();

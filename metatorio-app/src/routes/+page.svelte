@@ -115,7 +115,7 @@
   }
 
   async function initialize() {
-    await runtime.init(() => tabs.acceptsWorkspaceFiles);
+    await runtime.init(() => tabs.acceptsFiles("factorio"));
     let status = null;
     try { status = localStorage.getItem(guideKey); } catch { /* 依据工作区判断 */ }
     if (status === null) setGuide(!runtime.contexts.length && !runtime.document?.projects.length);
@@ -295,7 +295,7 @@
       // Cancellation is a decision to keep the previous plan, not a failed
       // solve. Only its own tab may acknowledge the host's actual outcome.
       const diagnostic = diagnosticFrom(error);
-      if (diagnostic.code === "cancelled" && inputs === planningInputs && !tabs.current)
+      if (diagnostic.code === "cancelled" && inputs === planningInputs && tabs.current === "factorio")
         showNotice(diagnostic.message);
     }
   }
@@ -374,10 +374,10 @@
     saving = true;
     try {
       if (inputs && !(await inputs.flush())) return;
-      if (inputs !== planningInputs || owner !== runtime.settingsOwner || tabs.current ||
+      if (inputs !== planningInputs || owner !== runtime.settingsOwner || tabs.current !== "factorio" ||
           tabs.exit.question || tabs.exit.busy || runtime.busy) return;
       const ok = await (saveAs ? runtime.saveProjectAs() : runtime.saveCurrentProject());
-      if (!ok || owner !== runtime.settingsOwner || tabs.current) return;
+      if (!ok || owner !== runtime.settingsOwner || tabs.current !== "factorio") return;
       if (modified(id)) {
         showNotice("已写入保存时的版本，仍有未保存的更改。", "warn");
       } else {
@@ -394,20 +394,18 @@
 
   // Multiple projects share this renderer. The window owns activation and
   // shortcuts; selecting a page only changes this renderer's World address.
-  tabs.editor = {
-    get pages() {
-      const pages = runtime.document?.projects ?? [];
-      return pages.length ? pages.map(({id, name}) => ({
-        id, title: name, game: "异星工厂",
-        modified: modified(id),
-        busy: runtime.planningProject(id) || (id === runtime.selectedProjectId && (runtime.isSolvingCurrent || runtime.busy)),
-        selected: id === runtime.selectedProjectId,
-        select: () => { if (id !== runtime.selectedProjectId) void runtime.selectProject(id); },
-      })) : [{
-        id: 0, title: "项目", game: "异星工厂", modified: false,
-        busy: runtime.busy, selected: true, select: () => {},
-      }];
+  tabs.editors.set("factorio", {
+    get selection() { return runtime.selectedProjectId == null ? null : String(runtime.selectedProjectId); },
+    select(key) {
+      const id = Number(key);
+      if (id !== runtime.selectedProjectId) void runtime.selectProject(id);
     },
+    busy(key) {
+      return key === null ? runtime.busy : runtime.planningProject(Number(key))
+        || (Number(key) === runtime.selectedProjectId && (runtime.isSolvingCurrent || runtime.busy));
+    },
+    draft: key => Number(key) === draftProject,
+    changed: revision => runtime.invalidate(revision),
     actions: {
       get blocked() { return saveBusy || hasOpenModal(); },
       get save() { return project ? saveCurrentProjectAction : undefined; },
@@ -417,8 +415,8 @@
       get undoLabel() { return runtime.activeHistory?.undo; },
       get redoLabel() { return runtime.activeHistory?.redo; },
     },
-  };
-  onDestroy(() => { tabs.editor = null; });
+  });
+  onDestroy(() => { tabs.editors.delete("factorio"); });
 
   // ── 栏宽拖拽与折展 ────────────────────────────────────────────
   function toggleLeftRail() {
@@ -1013,7 +1011,7 @@
 
   // Project-specific shortcuts. The window handles history and persistence.
   function handleGlobalKeydown(event: KeyboardEvent): void {
-    if (tabs.current || tabs.exit.question || tabs.exit.busy || event.isComposing) return;
+    if (tabs.current !== "factorio" || tabs.exit.question || tabs.exit.busy || event.isComposing) return;
     if (event.key === "Escape" && mechMenuOpen) {
       closeMenus();
       return;

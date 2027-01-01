@@ -24,15 +24,37 @@ fn local_document(dir: &tempfile::TempDir, name: &str, text: &str) -> PathBuf {
     path
 }
 
-fn frame(panel: &mut GamesPanel, ctx: &Context, events: Vec<Event>) -> egui::FullOutput {
+trait Surface {
+    fn render(&mut self, ctx: &Context);
+    fn busy(&self) -> bool;
+}
+
+impl Surface for GamesPanel {
+    fn render(&mut self, ctx: &Context) {
+        self.poll(ctx);
+        CentralPanel::default().show(ctx, |ui| self.draw(ui));
+    }
+    fn busy(&self) -> bool {
+        self.pending()
+    }
+}
+
+impl Surface for Window {
+    fn render(&mut self, ctx: &Context) {
+        self.frame(ctx);
+    }
+    fn busy(&self) -> bool {
+        self.pending()
+    }
+}
+
+fn frame(panel: &mut impl Surface, ctx: &Context, events: Vec<Event>) -> egui::FullOutput {
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1024., 650.))),
         events,
         ..Default::default()
     };
-    ctx.run(input, |ctx| {
-        CentralPanel::default().show(ctx, |ui| panel.show(ui));
-    })
+    ctx.run(input, |ctx| panel.render(ctx))
 }
 
 fn visible(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
@@ -45,9 +67,9 @@ fn visible(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
     })
 }
 
-fn press(panel: &mut GamesPanel, ctx: &Context, label: &str) -> egui::FullOutput {
-    let pos = visible(&frame(panel, ctx, vec![]), label)
-        .unwrap_or_else(|| panic!("missing {label}, error: {:?}", panel.error));
+fn press(panel: &mut impl Surface, ctx: &Context, label: &str) -> egui::FullOutput {
+    let pos =
+        visible(&frame(panel, ctx, vec![]), label).unwrap_or_else(|| panic!("missing {label}"));
     let button = |pressed| Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -58,10 +80,10 @@ fn press(panel: &mut GamesPanel, ctx: &Context, label: &str) -> egui::FullOutput
     frame(panel, ctx, vec![button(false)])
 }
 
-fn click(panel: &mut GamesPanel, ctx: &Context, label: &str) {
+fn click(panel: &mut impl Surface, ctx: &Context, label: &str) {
     press(panel, ctx, label);
     let deadline = Instant::now() + Duration::from_secs(30);
-    while panel.pending() {
+    while panel.busy() {
         assert!(Instant::now() < deadline, "pending {label}");
         std::thread::sleep(Duration::from_millis(3));
         frame(panel, ctx, vec![]);
@@ -84,7 +106,7 @@ fn choose_scope(panel: &mut GamesPanel, ctx: &Context, name: &str) {
     click(panel, ctx, label);
 }
 
-fn replace(panel: &mut GamesPanel, ctx: &Context, before: &str, text: &str) {
+fn replace(panel: &mut impl Surface, ctx: &Context, before: &str, text: &str) {
     click(panel, ctx, before);
     frame(
         panel,
@@ -148,6 +170,100 @@ impl Writable for Note {
     fn selection(&self) -> u64 {
         self.1
     }
+}
+
+#[cfg(feature = "workspace")]
+#[test]
+fn mixed_tabs_keep_history_and_file_bindings_when_the_other_game_closes() {
+    use crate::{
+        scenario,
+        session::{Dialog, Session},
+    };
+    use metatorio_runtime::{AppDocument, Runtime, factorio};
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data.bin");
+    fs::write(&data, [0xff, 0x00]).unwrap();
+    let project = temp.path().join("smelting.metatorio");
+    let note = temp.path().join("reading.txt");
+
+    let rt = runtime();
+    let ctx = Context::default();
+    let mut app = App::new().add(factorio::install);
+    app.provide::<Game>(Game::writable::<Note>("Note", "plain text"));
+    let original = scenario::document(7);
+    let mut runtime = Runtime::from_document(original.clone()).unwrap();
+    runtime
+        .install_games(app.try_finish(Games::assemble).unwrap())
+        .unwrap();
+    runtime
+        .dispatch(scenario::cycle(7, 0)[0].1.clone())
+        .unwrap();
+    let session = Session::new(runtime, &ctx, rt.handle().clone()).unwrap();
+    let host = session.host().state().documents().clone();
+    let mut window = Window::with_projects(&ctx, session, {
+        let (project, note) = (project.clone(), note.clone());
+        move |prompt| {
+            Some(match prompt {
+                Prompt::Project(Dialog::SaveAs { .. }) => project.clone(),
+                Prompt::Companion(_) => data.clone(),
+                Prompt::Save => note.clone(),
+                _ => panic!("unexpected file operation"),
+            })
+        }
+    })
+    .unwrap();
+    click(&mut window, &ctx, "＋ 打开");
+    replace(&mut window, &ctx, "{}", "7");
+    click(&mut window, &ctx, "打开示例");
+    click(&mut window, &ctx, "另存为…");
+    assert_eq!(fs::read_to_string(&note).unwrap(), Note::EXAMPLE.unwrap());
+    assert_eq!(host.tabs().unwrap().tabs.len(), 2);
+
+    // A clean foreground document must not hide the other tab's dirty work.
+    let request_exit = |window: &mut Window| {
+        let mut input = RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let output = ctx.run(input, |ctx| window.frame(ctx));
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::CancelClose))
+    };
+    assert!(request_exit(&mut window));
+    click(&mut window, &ctx, "返回编辑");
+    click(&mut window, &ctx, "factorio · 冶炼试验线 *");
+    click(&mut window, &ctx, "撤销");
+    click(&mut window, &ctx, "另存项目 #1…");
+    assert_eq!(
+        serde_json::from_slice::<AppDocument>(&fs::read(&project).unwrap()).unwrap(),
+        original
+    );
+    click(&mut window, &ctx, "关闭项目");
+
+    click(&mut window, &ctx, "note · reading.txt");
+    click(&mut window, &ctx, "运行");
+    let result = frame(&mut window, &ctx, vec![]);
+    assert!(result.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(text) if text.galley.text().contains("9007199254740993"))));
+    let tabs = host.tabs().unwrap();
+    let [remaining] = tabs.tabs.as_slice() else {
+        panic!("expected only the note")
+    };
+    assert_eq!(
+        remaining.file.as_ref().unwrap().selection.as_deref(),
+        Some("7")
+    );
+    click(&mut window, &ctx, "关闭文档");
+    assert!(host.tabs().unwrap().tabs.is_empty());
+    assert!(!request_exit(&mut window));
+    assert!(
+        host.tabs().is_err(),
+        "documents should be frozen until the viewport closes"
+    );
 }
 
 #[test]
@@ -710,7 +826,7 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
 
 #[test]
 fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
-    use metatorio_games::{ReportIcon, ReportView, Response, present};
+    use metatorio_games::{AssetKey, Assets, ReportView, Response, present};
     struct Series;
     impl Document for Series {
         const GAME: &'static str = "series";
@@ -725,6 +841,24 @@ fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
         ) -> Result<Self, String> {
             Ok(Self)
         }
+        fn assets(&self) -> Option<Assets> {
+            Some(Assets::new(|key| {
+                if *key != AssetKey::new("meter", u64::MAX - 1) {
+                    return Ok(None);
+                }
+                let mut bytes = vec![];
+                {
+                    let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+                    encoder.set_color(png::ColorType::Rgba);
+                    encoder
+                        .write_header()
+                        .unwrap()
+                        .write_image_data(&[255, 0, 0, 128, 0, 0, 255, 255])
+                        .unwrap();
+                }
+                Ok(Some(bytes))
+            }))
+        }
         fn solve(&self, _: Empty) -> Result<impl Response, String> {
             let values = (0..25).map(|i| u64::MAX - i).collect::<Vec<_>>();
             Ok(present((values, "温度".repeat(6000)), |(values, _)| {
@@ -736,13 +870,7 @@ fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
                     ["编号", "单位"],
                     values,
                     |v| [v.to_string(), "°C".into()],
-                    |&v| {
-                        if v == u64::MAX - 1 {
-                            ReportIcon::rgba(2, 1, vec![255, 0, 0, 128, 0, 0, 255, 255]).map(Some)
-                        } else {
-                            Ok(None)
-                        }
-                    },
+                    |&v| (v == u64::MAX - 1).then(|| AssetKey::new("meter", v)),
                 );
                 view
             }))
@@ -760,7 +888,19 @@ fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
     .unwrap();
     click(&mut panel, &ctx, "打开示例");
     click(&mut panel, &ctx, "运行");
-    let summary = frame(&mut panel, &ctx, vec![]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let summary = loop {
+        let frame = frame(&mut panel, &ctx, vec![]);
+        if frame
+            .shapes
+            .iter()
+            .any(|s| s.shape.texture_id() != egui::TextureId::default())
+        {
+            break frame;
+        }
+        assert!(Instant::now() < deadline, "missing report icon");
+        std::thread::sleep(Duration::from_millis(2));
+    };
     for text in [
         "概览",
         "首项",
@@ -823,11 +963,11 @@ fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
     click(&mut panel, &ctx, "运行");
     let replaced = frame(&mut panel, &ctx, vec![]);
     assert!(visible(&replaced, "首项").is_some());
-    assert!(ctx.tex_manager().read().meta(id).is_none());
-    let (new_id, _) = image(&replaced);
+    // Repeating a report on the same session reuses the published asset.
+    assert_eq!(image(&replaced).0, id);
     click(&mut panel, &ctx, "关闭文档");
     assert!(panel.answer.is_none());
-    assert!(ctx.tex_manager().read().meta(new_id).is_none());
+    assert!(ctx.tex_manager().read().meta(id).is_none());
 }
 
 // Run with the same game-only feature set and opt-in process manifest as
@@ -955,7 +1095,7 @@ mod installed_game {
                 Prompt::Open => source.clone(),
                 Prompt::Directory(_) => root.clone(),
                 Prompt::Companion(_) => file.clone(),
-                Prompt::Save => panic!("unexpected save"),
+                _ => panic!("unexpected save"),
             })
         })
         .unwrap();
@@ -1414,7 +1554,7 @@ mod bundled_plugins {
                 Prompt::Open => file.clone(),
                 Prompt::Companion(_) => dump.clone(),
                 Prompt::Directory(_) => panic!("this reader has no directory import"),
-                Prompt::Save => panic!("never save automatically"),
+                _ => panic!("never save automatically"),
             })
         })
         .unwrap();

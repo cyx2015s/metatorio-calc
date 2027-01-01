@@ -1,14 +1,15 @@
 import { getContext, onDestroy, setContext } from "svelte";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { Resource } from "@tauri-apps/api/core";
+import { documents, refreshTabs, installedGame } from "./session.svelte";
 
-// Capture the exact decision the user is about to see, including panes
-// which are mounted but hidden. Only a shared writer needs a final hold.
+// Only unsubmitted drafts or pending UI actions belong to a view.
+// Saved status and the single close reservation belong to the host.
 type Review = {
   unsaved?: readonly string[];
   writing?: boolean;
   confirming?: boolean;
-  hold?: () => Promise<{ close(): Promise<void> }>;
 };
 
 type Question = {
@@ -70,8 +71,8 @@ export class WindowExit {
     }
   }
 
-  // An update can exit the process without a close-request event. Take
-  // the snapshot *after* download, immediately before installing.
+  /** Capture the exact tabs behind the prompt. An edit, a binding
+   * change or a write from another client invalidates that approval. */
   async request(install?: () => Promise<void>) {
     if (this.#disposed || this.busy || this.question) return;
     this.error = "";
@@ -81,36 +82,37 @@ export class WindowExit {
       this.error = "正在处理修改或保存，请在完成后重试。";
       return;
     }
-    const unsaved = reviews.flatMap(s => s.unsaved ?? []);
-    if (unsaved.length) {
-      const proceed = await new Promise<boolean>(answer => {
-        this.question = { unsaved, updating: !!install, answer };
-      });
-      this.question = null;
-      if (!proceed || this.#disposed) return;
-    }
 
     this.busy = true;
-    const holds = [];
+    let hold: Resource | undefined;
     try {
-      for (const review of reviews) {
-        if (review.hold) holds.push(await review.hold());
+      const {tabs} = await refreshTabs();
+      if (this.#disposed) return;
+      const unsaved = tabs.filter(t => t.modified).map(t =>
+        `${installedGame(t.game)?.label ?? t.game} · ${t.title} (#${t.id})`);
+      unsaved.push(...reviews.flatMap(s => s.unsaved ?? []));
+      if (unsaved.length) {
+        const proceed = await new Promise<boolean>(answer => {
+          this.question = { unsaved, updating: !!install, answer };
+        });
+        this.question = null;
+        if (!proceed || this.#disposed) {
+          this.busy = false;
+          return;
+        }
       }
-      if (install) {
-        await install();
-      } else {
-        // Replaying close with our own listener attached would recurse.
+      hold = new Resource(await documents.prepareWorkspaceExit(
+        tabs.map(({ game, id, session, modified, file }) =>
+          ({game, id, session, modified, binding: file?.binding ?? null}))));
+      if (install) await install();
+      else {
         await this.#disconnect();
         await getCurrentWindow().close();
       }
-      // On success the host owns the holds until the process terminates.
-      // Do not allow new edits while waiting for the OS to remove the view.
     } catch (error) {
       let message = (install ? "更新失败。" : "无法关闭窗口。") + String(error);
-      for (const hold of holds) {
-        try { await hold.close(); }
-        catch (failure) { message += " " + String(failure); }
-      }
+      try { await hold?.close(); }
+      catch (failure) { message += " " + String(failure); }
       try { await this.connect(); }
       catch (failure) { message += " 关闭保护未能重新启用。" + String(failure); }
       this.error = message;
