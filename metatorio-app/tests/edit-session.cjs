@@ -33,7 +33,7 @@ async function editSession(page, projects, {
     if (solve) commands.add('solve_scope');
     if (catalog) for (const command of [
       'document_asset','list_contexts','catalog_index','process_page','process_coverage',
-      'process_lookup','process_values','process_preview','suggest','mechanic_preview_batch',
+      'process_lookup','process_values','suggest','mechanic_preview_batch',
       'preview_template','preview_local_edit','mechanic_options','editor_facts','prototype_detail',
     ]) commands.add(command);
     window.__layoutDocument.projects = initial.update.document.projects;
@@ -75,10 +75,10 @@ async function peerEdit(page, ...messages) {
   }, messages);
 }
 
-async function openExample(browser,url,name,prepare,provider) {
+async function openExample(browser,url,name,prepare,provider,file='sample.metatorio') {
   const extension = require('node:path').resolve(__dirname, '../../example/extensions',name);
   const read = file => JSON.parse(require('node:fs').readFileSync(require('node:path').join(extension, file), 'utf8'));
-  const {projects} = read('sample.metatorio');
+  const {projects} = read(file);
   projects[0].settings.time_scale = 'seconds';
   const factory = projects[0].scopes[0];
   const prototypes=read('dump.json');

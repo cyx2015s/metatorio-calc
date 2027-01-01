@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { indexProcesses, matchesProcess, processKey, processLabel, type ProcessOption } from "$lib/mechanics/processes";
   import { locationKey, locationLabel } from "$lib/mechanics/located";
-  import { menuChoices, processFields, type QuickFilter } from "$lib/mechanics/process-picker";
+  import { processFields, type QuickFilter } from "$lib/mechanics/process-picker";
   import type {
     ProcessSelection_Deserialize as Selection, ProcessValue_Serialize as Choice,
     ProcessPage_Serialize as Page, ProcessQuery_Deserialize as Query,
@@ -16,7 +16,7 @@
   import type { MechanicActions, ProcessPlacement, Replacement } from "$lib/mechanics/actions";
   import type { Location, MechanicEntry } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
-  import ProcessPreview from "./ProcessPreview.svelte";
+  import ProcessParameters from "./ProcessParameters.svelte";
 
   let { actions, kind, editing, replacing, close, initial }: {
     actions: MechanicActions; kind: MechanicEntry["mechanic"]["type"]; close: () => void;
@@ -33,11 +33,12 @@
       process: saved.process,
       ...(saved.tile && {tile: saved.tile}),
       ...(saved.machine && {machine: saved.machine}),
+      ...(saved.input !== undefined && {input: saved.input}),
       ...(saved.item && {item: saved.item}),
       ...(saved.peer && {peer: saved.peer}),
     } : null;
     return {
-      request: runtime.previewRequest(scope), catalog: runtime.catalogIndex, pin: runtime.catalogPin, generation: runtime.prototypeKey,
+      expected, scope, catalog: runtime.catalogIndex, pin: runtime.catalogPin, generation: runtime.prototypeKey,
       owner: runtime.settingsOwner, location: intent.location, choose: intent.choose,
       ambient: runtime.defaultLocation, source, initial, id: editing?.id, focus,
     };
@@ -55,13 +56,6 @@
   const menu = session.catalog?.process_menu;
   const previewId = $props.id();
   let inspected = $state.raw<{key: string} & ProcessPlacement>();
-  let tile = $state(session.focus?.tile);
-  const tiles = $derived.by(() => {
-    const entries = session.catalog?.entries ?? [];
-    const choices = entries.flatMap(({kind, name, tile}) => kind === "tile" && tile?.fluid
-      ? [{value: name, text: runtime.localizedName("tile", name) + " → " + runtime.localizedName("fluid", tile.fluid)}] : []);
-    return menuChoices(choices, id => id);
-  });
   let last = $state<number>();
   let search = $state("");
   let position = $state.raw<Position>({ offset: 0 });
@@ -101,9 +95,9 @@
         }
         page = reply;
         const first = reply.entries[0];
-        if (first?.needs_tile && (reply.matched === 1 ||
-          (read.focus && processKey(first.process) === processKey(read.focus.process)))) {
-          configure(first, installationSite(first.required_site, session.location, session.ambient));
+      if (first && (first.needs_tile || first.inlet || first.connection) && (reply.matched === 1 ||
+            (read.focus && processKey(first.process) === processKey(read.focus.process)))) {
+          inspected = {key: processKey(first.process), location: installationSite(first.required_site, session.location, session.ambient)};
         }
       }, reason => { if (live) error = String(reason); });
     }, read.search && !read.offset ? 120 : 0);
@@ -138,10 +132,6 @@
       inspected = undefined;
       return;
     }
-    if (option.needs_tile) {
-      configure(option, location);
-      return;
-    }
     if (!option.route) {
       inspected = {key, location};
       return;
@@ -151,11 +141,6 @@
     // Replacement with no location keeps the original address.
     if (source?.location && !pair.location) pair.location = session.ambient;
     inspected = {key, ...pair};
-  }
-
-  function configure(option: Page["entries"][number], location?: Location) {
-    if (option.tile) tile = option.tile;
-    inspected = {key: processKey(option.process), location};
   }
 
   function choose(option: ProcessOption, placement: ProcessPlacement) {
@@ -213,7 +198,7 @@
           {@const selected = session.focus && key === processKey(session.focus.process) && matchesProcess(option, session.focus?.machine)}
           {@const expanded = active && inspected?.key === key ? inspected : undefined}
           {@const site = expanded ? expanded.location : installationSite(option.required_site, session.location, session.ambient)}
-          {@const configurable = option.needs_tile || !!option.route}
+          {@const configurable = !!(option.needs_tile || option.route || option.inlet || option.connection)}
           {@const moves = locationKey(site) !== locationKey(session.location)}
           {@const label = previewId + "-choice-" + i}
           <div class="mode">
@@ -222,7 +207,7 @@
               {#if option.machine}<HoverIcon type="entity" name={option.machine.id} size={24} quality={option.machine.quality} />{/if}
               <span id={label}>
                 <strong>{option.caption}</strong>{#if selected && !moves}（当前{session.focus?.tile ? " · " + runtime.localizedName("tile", session.focus.tile) : ""}）{/if}
-                <small>{#if option.machine}{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {/if}{#if option.route}物品运输 · {:else if option.needs_tile}按地格配置 · {/if}{option.process.provider} @{option.process.revision}</small>
+                <small>{#if option.machine}{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {/if}{#if option.route}物品运输 · {/if}{#if option.needs_tile}地格 · {/if}{#if option.connection}连接 · {/if}{#if option.inlet}入口温度 · {/if}{option.process.provider} @{option.process.revision}</small>
                 {#if !option.route && (option.required_site || moves)}
                   <small>{moves ? "同时改到" : "指定地点"} {locationLabel(site ?? session.ambient, (k,n) => runtime.localizedName(k,n))}</small>
                 {/if}
@@ -243,41 +228,9 @@
                 onclick={() => choose(option, ends)}>选择物品并试配</button>
             </div>
           {:else if expanded}
-            {#if option.needs_tile}
-              <label>抽取地格
-                {#if tile}<HoverIcon type="tile" name={tile} size={20} />{/if}
-                <select aria-label="抽取地格" value={tile ?? ""} onchange={e => tile = e.currentTarget.value || undefined}>
-                  <option value="" disabled>{tiles.length ? "选择地格与产物" : "没有提供流体的地格"}</option>
-                  {#each tiles as choice (choice.id)}
-                    <option value={choice.id}>{choice.text}</option>
-                  {/each}
-                </select>
-              </label>
-            {/if}
-            {#if !option.required_site}
-              <label>安装地点
-                <select value={locationKey(site)} onchange={e => {
-                  const location = runtime.selectableSites.find(p => locationKey(p) === e.currentTarget.value);
-                  if (location || !session.source?.entry.location) inspected = {key, location};
-                }}>
-                  {#if !session.source?.entry.location}<option value="">跟随默认</option>{/if}
-                  {#each runtime.selectableSites as p (locationKey(p))}
-                    <option value={locationKey(p)}>{locationLabel(p, (k,n) => runtime.localizedName(k,n))}</option>
-                  {/each}
-                </select>
-              </label>
-            {/if}
-            {#if !option.needs_tile || tile}
-              {#key JSON.stringify([locationKey(site), option.needs_tile && tile])}
-                <ProcessPreview id={previewId} request={session.request} {option} location={site ?? null}
-                  tile={option.needs_tile ? tile : undefined}
-                  apply={option.needs_tile ? {
-                    label: session.source ? "应用工作点" : "添加工作点",
-                    chosen: !!selected && !moves && session.focus?.tile === tile,
-                    run: () => choose(option, {location: site, tile}),
-                  } : undefined} />
-              {/key}
-            {/if}
+            <ProcessParameters id={previewId} {kind} {option} initial={site} {configurable}
+              scope={session.scope} expected={session.expected} ambient={session.ambient}
+              source={session.source?.entry} current={!!selected} choose={placement => choose(option, placement)} />
           {/if}
         {:else}
           <small>没有符合条件的组合，请调整筛选或查看全部组合。</small>

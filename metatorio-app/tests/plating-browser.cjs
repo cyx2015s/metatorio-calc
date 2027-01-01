@@ -88,7 +88,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     const point = choices.filter({hasText:rated});
     await point.waitFor();
     await button(point.locator('..'), '查看').click();
-    await verify(picker.getByRole('region',{name:'单台额定工作点'}));
+    await verify(picker.getByRole('region',{name:'单台工作点'}));
     // Interrupt the first label read *after* the edit. A retry must use
     // the same installation and must not submit a second edit.
     await page.evaluate(() => {

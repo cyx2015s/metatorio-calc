@@ -195,16 +195,27 @@ impl<'a> Parameters<'a> {
         {
             metatorio_tasks::check_cancelled()?;
             let point = installation.point;
-            if environment.processes.allows(point.key)
-                && point.enabled(
+            if !environment.processes.allows(point.key) {
+                continue;
+            }
+            for tile in point.mode.tile_choices(store) {
+                let point = OperatingPoint { tile, ..point };
+                if point.enabled(
                     store,
                     &environment.automatic_qualities,
                     options,
                     &mut machines,
                     || &environment.site,
-                )
-            {
-                self.register(installation, &mut local, remote)?;
+                ) {
+                    self.register(
+                        Installation {
+                            point,
+                            ..installation
+                        },
+                        &mut local,
+                        remote,
+                    )?;
+                }
             }
         }
         visit_host(store, &ctx, options, &mut environment, |point| {

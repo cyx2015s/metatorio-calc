@@ -16,7 +16,7 @@ pub(super) fn unqualified(fields: MechanicComponents<'_>, ctx: &Context<'_>) -> 
         if !mode.addressed_ports().is_empty()
             || mode.required_site().is_some()
             || mode.route().is_some()
-            || mode.parameterized()
+            || mode.has_project_ports()
         {
             return None;
         }
@@ -82,7 +82,7 @@ impl<'a> Bindings<'a> {
             .transpose()?;
         Ok(Self {
             extra: mode.addressed_ports(),
-            variable: mode.parameterized().then_some(mode),
+            variable: mode.has_project_ports().then_some(mode),
             parameter,
             handled: mode.items_per_second(),
         })
@@ -163,7 +163,7 @@ impl crate::ProcessKey {
         host: Option<&Location>,
     ) -> Result<(&'a crate::process::FrozenProcess, MechanicComponents<'a>), String> {
         let mode = self.get(store)?;
-        if mode.needs_tile() || mode.parameterized() {
+        if mode.needs_tile() || mode.has_project_ports() {
             return Err("按工程绑定的工作点不能作为固定负荷展开".into());
         }
         mode.check_site(host)?;
@@ -456,7 +456,7 @@ impl crate::process::FrozenProcess {
         peer: Option<&Location>,
     ) -> Result<AddressedPreview, String> {
         use crate::temp_flow::ActivityFlow;
-        if self.parameterized() {
+        if self.has_project_ports() {
             return Err("须在当前工程中绑定工作点参数".into());
         }
         let fields = MechanicComponents {

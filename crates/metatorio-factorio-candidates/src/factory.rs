@@ -264,7 +264,7 @@ impl CandidateSites<'_> {
         fixed: impl Iterator<Item = (&'a Resource, f64)>,
     ) -> Result<(), metatorio_factorio_model::RuntimeError> {
         use metatorio_factorio_model::RuntimeError::InvalidValue;
-        if !metatorio_core::Processes::active(self.inputs.store).has_parameters() {
+        if !metatorio_core::Processes::active(self.inputs.store).has_project_ports() {
             return Ok(());
         }
         let mut parameters = Parameters::new(self.inputs, locations).map_err(InvalidValue)?;
@@ -419,7 +419,7 @@ impl FactoryInputs<'_> {
         &self,
         mut visit: impl FnMut(Option<&Location>, &metatorio_core::LocalActivity) -> bool,
     ) -> Result<(), RuntimeError> {
-        if !metatorio_core::Processes::active(self.store).has_parameters() {
+        if !metatorio_core::Processes::active(self.store).has_project_ports() {
             return Ok(());
         }
         let Search {

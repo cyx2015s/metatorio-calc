@@ -77,7 +77,7 @@ fn material(
         mode.check_site(host)?;
         // The table pass observes the actual bound net of parameterized
         // rows. Its fixed legs alone can have a different sign.
-        if !mode.parameterized() {
+        if !mode.has_project_ports() {
             observe_mode(
                 grades,
                 controls,
@@ -133,7 +133,7 @@ impl RemoteGrades {
         for row in source.inputs.retained() {
             if let Some(key) = row.components().process {
                 let mode = key.get(store)?;
-                if !mode.parameterized() {
+                if !mode.has_project_ports() {
                     self.observe(mode, here);
                 }
             }
@@ -143,7 +143,6 @@ impl RemoteGrades {
             self.observe(point.mode, here);
             Ok(())
         })
-        .map(drop)
     }
 }
 

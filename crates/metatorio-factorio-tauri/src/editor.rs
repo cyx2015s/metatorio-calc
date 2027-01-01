@@ -35,17 +35,6 @@ pub(crate) async fn preview_template(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn process_preview(
-    host: HostState<'_>,
-    request: app::PreviewRequest,
-    process: metatorio_core::process::ProcessPick,
-    location: Option<metatorio_core::Location>,
-) -> Result<app::ProcessPreview, String> {
-    app::process_preview(&host, request, process, location).await
-}
-
-#[tauri::command]
-#[specta::specta]
 pub(crate) async fn preview_local_edit(
     host: HostState<'_>,
     message: metatorio_factorio_project::AppMessage,

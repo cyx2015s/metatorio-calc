@@ -69,11 +69,6 @@ enum Request {
         search: String,
         offset: usize,
     },
-    ProcessPreview {
-        request: app::PreviewRequest,
-        process: metatorio_core::process::ProcessPick,
-        location: Option<Location>,
-    },
     Suggest {
         pin: app::CatalogPin,
         resource: Resource,
@@ -241,11 +236,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 search,
                 offset,
             } => reply(app::process_values(state, pin, axis, search, offset).await)?,
-            Request::ProcessPreview {
-                request,
-                process,
-                location,
-            } => reply(app::process_preview(&host, request, process, location).await)?,
             Request::Suggest {
                 pin,
                 resource,

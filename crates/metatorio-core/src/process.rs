@@ -622,8 +622,8 @@ impl<P: Into<ProcessPort>> Physical for Process<P> {
             device_flows,
             self.tile_output.is_some(),
         )?;
-        if open.is_some() && (point.route().is_some() || point.parameterized()) {
-            return Err("动态地格输出暂不支持同时绑定路线、连接或跟温参数".into());
+        if open.is_some() && point.route().is_some() {
+            return Err("按货物稀疏定价的物品路线需要固定地格，请指定 required_tile".into());
         }
         point.tile_output = open;
         point.required_tile = self.required_tile;
@@ -789,7 +789,7 @@ pub struct Processes {
     separate_hosts: bool,
     routes: Vec<usize>,
     by_relation: AIndexMap<ResourceId, Vec<usize>>,
-    parameters: bool,
+    project_ports: bool,
     remote_fluids: bool,
     unavailable: AIndexMap<ProcessKey, (String, String)>,
     sources: Sources,
@@ -992,7 +992,7 @@ impl Processes {
                 && resource.flow.is::<role::Fluid>()
         });
         let row = self.modes.len();
-        self.parameters |= mode.parameterized();
+        self.project_ports |= mode.has_project_ports();
         let indexed = self.separate_hosts;
         if !indexed
             && (indexed_source
@@ -1070,8 +1070,8 @@ impl Processes {
         self.remote_fluids
     }
 
-    pub fn has_parameters(&self) -> bool {
-        self.parameters
+    pub fn has_project_ports(&self) -> bool {
+        self.project_ports
     }
 
     /// Probe the templates of an actual edge. No non-existent pair is enumerated.
@@ -1097,7 +1097,7 @@ impl Processes {
             .modes
             .iter()
             .filter(move |(_, def)| {
-                def.route().is_none() && !def.parameterized() && def.grades().all(&allowed)
+                def.route().is_none() && !def.has_project_ports() && def.grades().all(&allowed)
             })
             .flat_map(move |(process, def)| {
                 def.tile_choices(store).map(move |tile| ProcessMechanic {

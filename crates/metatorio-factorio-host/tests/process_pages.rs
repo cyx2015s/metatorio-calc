@@ -80,7 +80,7 @@ async fn add_and_preview_rated(
     let message = AppMessage::Edit {
         project: guard.project,
         target,
-        action: metatorio_factorio_project::ScopeAction::place(preset, location.clone()),
+        action: metatorio_factorio_project::ScopeAction::place(preset.clone(), location.clone()),
     };
     let result = app::dispatch_desktop(
         host,
@@ -114,7 +114,7 @@ async fn add_and_preview_rated(
     };
     assert_eq!(focus.process, point(4, 64));
     assert_eq!(focus.machine, Some(IdWithQuality::from(plating::BATH)));
-    let preview = app::process_preview(
+    let preview = app::preview_template(
         host,
         app::PreviewRequest {
             session: after.session,
@@ -123,15 +123,21 @@ async fn add_and_preview_rated(
             revision: after.revision,
             context_generation: Some(after.context_generation),
         },
-        focus.process.clone(),
+        preset,
         location,
     )
     .await?;
-    assert_eq!(preview.site.planet.as_deref(), Some("nauvis"));
-    assert_eq!(preview.machine, focus.machine);
+    assert_eq!(preview.site.unwrap().planet.as_deref(), Some("nauvis"));
+    assert_eq!(preview.configuration.machine, focus.machine);
     let item = |name: &str| Resource::new(Location::planet("nauvis"), DualVar::item(name.into()));
-    assert!(preview.net.contains(&(item("plated"), 1.)));
-    assert_eq!(preview.returns, [(item("hanger"), -2.25, 2.25)]);
+    assert!(
+        preview
+            .expansion
+            .flows
+            .unwrap()
+            .contains(&(item("plated"), 1.))
+    );
+    assert_eq!(preview.expansion.returns, [(item("hanger"), -2.25, 2.25)]);
     Ok(focus)
 }
 

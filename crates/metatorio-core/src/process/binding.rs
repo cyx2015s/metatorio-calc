@@ -217,7 +217,7 @@ impl FrozenProcess {
     ) {
         // There is no physically meaningful example grade or peer without
         // the project's supplies and topology. Scoped queries bind them first.
-        if self.parameterized() {
+        if self.has_project_ports() {
             return;
         }
         let site = request.location.as_ref();

@@ -29,7 +29,6 @@ export const commands = {
 	processLookup: (pin: CatalogPin_Deserialize, keys: ProcessKey_Deserialize[]) => __TAURI_INVOKE<ProcessOption_Serialize[]>("process_lookup", { pin, keys }),
 	processValues: (pin: CatalogPin_Deserialize, axis: number, search: string, offset: number) => __TAURI_INVOKE<ProcessValues_Serialize>("process_values", { pin, axis, search, offset }),
 	processCoverage: (pin: CatalogPin_Deserialize, rules: ProcessFilter_Deserialize[]) => __TAURI_INVOKE<(ProcessCoverage_Serialize | null)[]>("process_coverage", { pin, rules }),
-	processPreview: (request: PreviewRequest_Deserialize, process: ProcessPick_Deserialize, location: Location_Deserialize | null) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process, location }),
 	previewTemplate: (request: PreviewRequest_Deserialize, template: NewMechanic_Deserialize, location: Location_Deserialize | null) => __TAURI_INVOKE<ProductionPreview_Serialize>("preview_template", { request, template, location }),
 	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: PickerTarget_Deserialize, field: MechanicPicker_Deserialize) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
@@ -3312,34 +3311,6 @@ export type ProcessPick_Deserialize = {
 export type ProcessPick_Serialize = {
 	tile?: string,
 } & ProcessKey_Serialize;
-
-/**
- *  A single installed operating point at rated load. Keep ambient heating
- *  separate from the rated column, and gross returns even at zero net.
- */
-export type ProcessPreview = ProcessPreview_Serialize | ProcessPreview_Deserialize;
-
-/**
- *  A single installed operating point at rated load. Keep ambient heating
- *  separate from the rated column, and gross returns even at zero net.
- */
-export type ProcessPreview_Deserialize = {
-	site: ProcessSite_Deserialize,
-	machine?: IdWithQuality | null,
-	net: ([Resource_Deserialize, number | null])[],
-	returns: ([Resource_Deserialize, number | null, number | null])[],
-};
-
-/**
- *  A single installed operating point at rated load. Keep ambient heating
- *  separate from the rated column, and gross returns even at zero net.
- */
-export type ProcessPreview_Serialize = {
-	site: ProcessSite_Serialize,
-	machine: IdWithQuality | null,
-	net: ([Resource_Serialize, number | null])[],
-	returns: ([Resource_Serialize, number | null, number | null])[],
-};
 
 export type ProcessQuery = ProcessQuery_Serialize | ProcessQuery_Deserialize;
 

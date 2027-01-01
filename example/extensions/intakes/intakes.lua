@@ -23,4 +23,23 @@ if site ~= api.null and site.fluid == "water" and api.lookup("item", "pebble") ~
         }
     }
 end
+-- A process on the same pump can also use an actual project connection
+-- and keep the grade of a working fluid. Neither the shore, the second
+-- station nor the operating temperature is part of the template key.
+local steam=api.lookup("fluid","steam")
+if steam ~= api.null and steam.default_temperature <= 165 and steam.max_temperature >= 500 then
+    local line = {namespace="intakes", revision=1, id="line"}
+    modes[#modes + 1] = {
+        inventory={relations=api.array{{id=line, title="采集站输汽管线"}}}
+    }
+    local function port(endpoint, rate)
+        return {kind="fluid", name="steam", ["end"]=endpoint, rate=rate,
+                temperature=api.array{165,500}, track_temperature=true}
+    end
+    modes[#modes + 1] = {
+        id="vapor-lift", title="联动抽取与输汽", machine="intake", watts=0,
+        tile_output={pumping=0.5}, connection=line,
+        ports=api.array{port("host",-1),port("peer",1)}
+    }
+end
 return modes

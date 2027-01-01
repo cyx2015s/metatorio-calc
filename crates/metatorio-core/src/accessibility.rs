@@ -226,6 +226,11 @@ pub struct GraphData<'a> {
     shared: &'a GraphIndex,
 }
 
+/// The same directed relation can be usable on one shore but not another.
+/// Join on the terrain prototype here, including on maps with equal fluids.
+type ConnectionGates =
+    metatorio_sparse::AIndexMap<usize, metatorio_sparse::AIndexMap<Option<Entity>, Entity>>;
+
 #[derive(Debug)]
 struct Index {
     world: PrototypeWorld,
@@ -233,7 +238,7 @@ struct Index {
     power: [Entity; 2],
     relaxed_plants: Vec<Entity>,
     internal: AIndexSet<Entity>,
-    connections: metatorio_sparse::AIndexMap<usize, Entity>,
+    connections: ConnectionGates,
 }
 
 impl Index {
@@ -252,7 +257,7 @@ impl Index {
         let connections = std::mem::take(&mut sources.devices.connections);
         let internal: AIndexSet<_> = gates
             .values()
-            .chain(connections.values())
+            .chain(connections.values().flat_map(|gates| gates.values()))
             .copied()
             .collect();
         let declared = all.entities().iter().chain(&internal).copied().collect();
@@ -321,17 +326,26 @@ impl GraphData<'_> {
             needs.extend(from);
             needs.extend(to);
             for row in modes.connected(&edge.relation) {
-                let Some(&gate) = index.connections.get(&row) else {
+                let Some(gates) = index.connections.get(&row) else {
                     continue;
                 };
                 let (_, mode) = modes.at(row).expect("indexed connection");
                 if mode.required_site().is_some_and(|site| site != &edge.from) {
                     continue;
                 }
-                if !options.ignore_surface_conditions {
-                    let device = mode.machine().and_then(|d| self.store.entity(&d.id));
-                    let tile = mode.required_tile();
-                    if tile.is_some() || device.is_some_and(BuildSite::constrained) {
+                let device = mode.machine().and_then(|d| self.store.entity(&d.id));
+                for (&terrain, &gate) in gates {
+                    if !options.ignore_surface_conditions
+                        && (terrain.is_some() || device.is_some_and(BuildSite::constrained))
+                    {
+                        let tile = terrain.map(|id| {
+                            self.store
+                                .record(id)
+                                .expect("installed terrain")
+                                .identity()
+                                .name
+                                .as_str()
+                        });
                         let (body, surface) = edge.from.environment();
                         let site = sites
                             .entry((body, surface))
@@ -340,8 +354,8 @@ impl GraphData<'_> {
                             continue;
                         }
                     }
+                    emit(gate, &needs);
                 }
-                emit(gate, &needs);
             }
         }
     }
@@ -624,7 +638,7 @@ struct DeviceOutputs {
     startup: Vec<(Option<usize>, Vec<Entity>)>,
     producers: HashMap<Entity, AIndexSet<usize>>,
     gates: metatorio_sparse::AIndexMap<PrototypeGroup, Entity>,
-    connections: metatorio_sparse::AIndexMap<usize, Entity>,
+    connections: ConnectionGates,
 }
 
 impl DeviceOutputs {
@@ -676,7 +690,7 @@ impl DeviceOutputs {
             // A parameter selecting an existing inventory cannot be its
             // own first source. Only an actual net gain introduces stock.
             if tile.is_none()
-                && !mode.parameterized()
+                && !mode.has_project_ports()
                 && mode.net().is_empty()
                 && mode.addressed_ports().is_empty()
             {
@@ -688,7 +702,7 @@ impl DeviceOutputs {
             needs.extend(mode.research_node().map(|key| bind(world, key)));
             // Relaxing terrain cannot grant access to a named planet or orbit.
             let simple =
-                tile.is_none() && mode.addressed_ports().is_empty() && !mode.parameterized();
+                tile.is_none() && mode.addressed_ports().is_empty() && !mode.has_project_ports();
             if let Some((flow, amount)) = mode
                 .bind_tile(store, tile.map(String::as_str))
                 .expect("from installed tile domain")
@@ -754,6 +768,13 @@ impl DeviceOutputs {
                     *devices
                         .connections
                         .entry(row)
+                        .or_default()
+                        .entry(mode.placement_tile(tile).map(|name| {
+                            store
+                                .get(PrototypeGroup::Tile, name)
+                                .expect("installed terrain")
+                                .id()
+                        }))
                         .or_insert_with(|| world.world_mut().spawn()),
                 );
                 None

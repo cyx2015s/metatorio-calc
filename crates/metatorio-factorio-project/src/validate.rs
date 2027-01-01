@@ -397,15 +397,16 @@ fn validate_preset(
     new: &metatorio_factorio_catalog::preset::NewMechanic,
 ) -> Result<(), RuntimeError> {
     if crate::editor::required_selection(new.kind).is_some() {
-        let (mut selected, mut item, mut peer) = (false, false, false);
+        let (mut selected, mut item, mut peer, mut input) = (false, false, false, false);
         for field in &new.fields {
             match field {
                 MechanicAction::Select(SelectionEdit::Process(_)) if !selected => selected = true,
                 MechanicAction::Select(SelectionEdit::Item(_)) if !item => item = true,
                 MechanicAction::SetPeer(_) if !peer => peer = true,
+                MechanicAction::SetTemperature(TemperatureEdit::Input(_)) if !input => input = true,
                 _ => {
                     return Err(RuntimeError::InvalidOperation(
-                        "生产方式、物品和对端各只能选择一次",
+                        "生产方式和每项绑定参数只能指定一次",
                     ));
                 }
             }

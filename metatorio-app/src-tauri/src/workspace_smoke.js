@@ -88,7 +88,7 @@ window.addEventListener("load", async () => {
       throw new Error("missing author captions");
     await click(".picker .mode [aria-describedby]");
     await wait("gross returns and net rates", () => {
-      const body = find('[aria-label="单台额定工作点"]')?.textContent;
+      const body = find('[aria-label="单台工作点"]')?.textContent;
       return body?.includes("-500000 W") && body.includes("+0.75/s") && body.includes("输入 1.5/s · 返还 1.5/s");
     });
     fine.click();

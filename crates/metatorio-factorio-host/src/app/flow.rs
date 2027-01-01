@@ -85,54 +85,6 @@ pub async fn natural_sources(
     .await
 }
 
-/// A single installed operating point at rated load. Keep ambient heating
-/// separate from the rated column, and gross returns even at zero net.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, serde::Serialize)]
-pub struct ProcessPreview {
-    pub site: metatorio_factorio_project::editor::ProcessSite,
-    pub machine: Option<metatorio_core::IdWithQuality>,
-    pub net: Vec<(Resource, f64)>,
-    pub returns: Vec<(Resource, f64, f64)>,
-}
-
-pub async fn process_preview(
-    host: &Arc<FactorioEditor>,
-    request: PreviewRequest,
-    process: impl Into<metatorio_core::process::ProcessPick>,
-    location: Option<metatorio_core::Location>,
-) -> Result<ProcessPreview, String> {
-    // Unlike a saved row, a menu option can only originate from an
-    // installed catalog. Never silently substitute a cold/new installation.
-    if request.context_generation.is_none() {
-        return Err("生产方式目录尚未同步，请刷新后重新选择".into());
-    }
-    let task = request.pin_template(host).await?;
-    let process = process.into();
-    tokio::task::spawn_blocking(move || {
-        let mode = process.get(task.store())?;
-        if mode.route().is_some() {
-            return Err("请先选择货物及路线两端，再预览完整配置".into());
-        }
-        let rows = task.scope().ok_or(STALE_VIEW)?;
-        let home = rows.factory_environment().default_location();
-        let site = location.as_ref().or_else(|| mode.required_site());
-        let rated = mode.rated_on(
-            task.store(),
-            site.or(home.as_ref()),
-            process.tile.as_deref(),
-        )?;
-        Ok(ProcessPreview {
-            site: rows.process_site(task.store(), mode, process.tile.as_ref(), site)?,
-            machine: mode.machine().cloned(),
-            net: rated.net.into_iter().collect(),
-            returns: rated.returns,
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 /// Trial exactly the requested field edit. Check the editor's original
 /// precondition and capture both inputs in one read. Never upgrade a stale
 /// guard to the latest revision, even when the trial would be harmless.
@@ -380,6 +332,12 @@ pub async fn preview_template(
     template: metatorio_factorio_catalog::preset::NewMechanic,
     location: Option<metatorio_core::Location>,
 ) -> Result<ProductionPreview, String> {
+    // A selection names a definition from a particular installed catalog.
+    if template.kind == metatorio_core::mechanic::MechanicKind::Process
+        && request.context_generation.is_none()
+    {
+        return Err(STALE_VIEW.into());
+    }
     let task = request.pin_template(host).await?;
     focus_template(host, task, template, location).await
 }

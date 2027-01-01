@@ -343,7 +343,7 @@ pub fn prepare_candidates<'a, 's: 'a>(
         );
         environment.fixed_aliases = batches.map_or(0, |b| b.aliases);
         let energy_position = fixed.len();
-        let disposals = visit_processes(store, ctx, options, &mut environment, |point| {
+        visit_processes(store, ctx, options, &mut environment, |point| {
             if quote {
                 // Recipe quotes need the operating point's fluid temperatures,
                 // but never place this device in a candidate model.
@@ -386,7 +386,6 @@ pub fn prepare_candidates<'a, 's: 'a>(
                 &mut environment,
                 inputs.disabled(),
                 enumeration.exhaustive_physical(),
-                disposals,
                 &mut fixed,
             )?;
         }
@@ -475,7 +474,7 @@ fn visit_processes<'s>(
     options: &EnumerateOptions,
     environment: &mut SurfaceEnvironment,
     mut visit: impl FnMut(OperatingPoint<'s>) -> Result<(), String>,
-) -> Result<metatorio_sparse::AIndexSet<&'s str>, String> {
+) -> Result<(), String> {
     visit_host(store, ctx, options, environment, |point| {
         if point.mode.inlet().is_none() {
             visit(point)?;
@@ -490,7 +489,7 @@ fn visit_host<'s>(
     options: &EnumerateOptions,
     environment: &mut SurfaceEnvironment,
     mut visit: impl FnMut(OperatingPoint<'s>) -> Result<(), String>,
-) -> Result<metatorio_sparse::AIndexSet<&'s str>, String> {
+) -> Result<(), String> {
     // Only placement and the entity unlock are constant across modes of
     // the same device on the same tile. Borrow the keys for this site only.
     let mut available = std::collections::HashMap::new();
@@ -519,61 +518,41 @@ fn visit_host<'s>(
     // The terrain index is a second join order. All consumers see the same
     // admitted operating points, including catalogs with remote coproducts.
     if environment.logistics_only() || !environment.site.permits_any_tile() {
-        return Ok(Default::default());
+        return Ok(());
     }
     let processes = metatorio_core::Processes::active(store);
     let products = store.projection::<metatorio_core::process::TileProducts>();
-    use metatorio_core::planet::TileDisposal;
-    let mut disposals = metatorio_sparse::AIndexSet::default();
-    for record in store.group(PrototypeGroup::Tile) {
+    for (name, output) in products.all() {
         metatorio_tasks::check_cancelled()?;
-        if !environment.site.permits_tile(&record.name) {
+        if !environment.site.permits_tile(name) {
             continue;
         }
-        let Some(tile) = record.component::<TileComponent>() else {
-            continue;
-        };
-        // 放宽地形闭包不会让地面工厂获得平台边缘。
-        let name = record.identity().name.as_str();
-        match metatorio_core::planet::tile_disposal(name, tile) {
-            Some(TileDisposal::PlatformEdge) if environment.site.is_platform => {
-                disposals.shift_insert(0, name);
-            }
-            Some(TileDisposal::Intrinsic) => {
-                disposals.insert(name);
-            }
-            _ => {}
-        }
-        if products.get(name).is_none() {
-            continue;
-        }
+        let record = store
+            .get(PrototypeGroup::Tile, name)
+            .expect("installed terrain");
         for family in processes.alternatives(name) {
-            let (points, omitted) = pick_sources(ctx, record, options, environment, &family)?;
-            environment.fixed_search.record(&record.name, omitted);
-            for mut point in points {
-                point.tile = point.mode.needs_tile().then_some(&record.identity().name);
+            let (points, omitted) =
+                pick_sources(ctx, record, output, options, environment, &family)?;
+            environment.fixed_search.record(name, omitted);
+            for point in points {
                 visit(point)?;
             }
         }
     }
-    Ok(disposals)
+    Ok(())
 }
 
 // Score device names, then emit *all* eligible operating points for
 // the selected variants. A different tariff or byproduct is not a duplicate.
 fn pick_sources<'s, 'c>(
     ctx: &Context<'c>,
-    tile: PrototypeRecord<'_>,
+    tile: PrototypeRecord<'s>,
+    output: &metatorio_core::DualVar,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     family: &metatorio_core::process::Alternatives<'s>,
 ) -> Result<(Vec<OperatingPoint<'s>>, Option<OmittedMachine<'c>>), String> {
     let major = quality_at(ctx, options.major_quality);
-    let output = ctx
-        .prototype
-        .projection::<metatorio_core::process::TileProducts>()
-        .get(&tile.name)
-        .expect("tile with products");
     let available = |(key, mode): &(
         &metatorio_core::ProcessKey,
         &metatorio_core::process::FrozenProcess,
@@ -662,7 +641,7 @@ fn pick_sources<'s, 'c>(
             points.push(OperatingPoint {
                 key,
                 mode,
-                tile: None,
+                tile: mode.needs_tile().then_some(&tile.identity().name),
             });
         }
     }
@@ -675,10 +654,34 @@ fn enumerate_disposals<'a>(
     environment: &mut SurfaceEnvironment,
     disabled: impl Iterator<Item = &'a LocalActivity>,
     exhaustive: bool,
-    disposals: metatorio_sparse::AIndexSet<&str>,
     out: &mut Vec<LocalActivity>,
 ) -> Result<(), String> {
     let store = ctx.prototype;
+    if !environment.site.permits_any_tile() {
+        return Ok(());
+    }
+    use metatorio_core::planet::TileDisposal;
+    let mut disposals = metatorio_sparse::AIndexSet::default();
+    for record in store.group(PrototypeGroup::Tile) {
+        metatorio_tasks::check_cancelled()?;
+        if !environment.site.permits_tile(&record.name) {
+            continue;
+        }
+        let Some(tile) = record.component::<TileComponent>() else {
+            continue;
+        };
+        // 放宽地形闭包不会让地面工厂获得平台边缘。
+        let name = record.identity().name.as_str();
+        match metatorio_core::planet::tile_disposal(name, tile) {
+            Some(TileDisposal::PlatformEdge) if environment.site.is_platform => {
+                disposals.shift_insert(0, name);
+            }
+            Some(TileDisposal::Intrinsic) => {
+                disposals.insert(name);
+            }
+            _ => {}
+        }
+    }
     if disposals.is_empty() {
         return Ok(());
     }

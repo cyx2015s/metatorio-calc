@@ -9,7 +9,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5262)}, async (browser, ur
   page.on('pageerror', e => errors.push(String(e)));
   const pick = page.locator('.picker');
   const tile = pick.getByLabel('抽取地格', {exact:true});
-  const preview = pick.getByRole('region', {name:'单台额定工作点'});
+  const preview = pick.getByRole('region', {name:'单台工作点'});
   const button = (parent,name) => parent.getByRole('button', {name,exact:true});
   const rows = () => page.evaluate(() => window.editor.selectedScope.mechanics);
   const card = page.locator('[data-mechanic-id]');
@@ -65,5 +65,45 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5262)}, async (browser, ur
     assert.deepEqual(errors,[]);
   } finally {
     await page.close();
+  }
+
+  // A real project, not a preinstalled tile × connection × temperature table.
+  const second = await openExample(browser,url,'intakes',undefined,undefined,'vapor.metatorio');
+  const table = second.page;
+  try {
+    table.on('pageerror', e => errors.push(String(e)));
+    const picker = table.locator('.picker');
+    await table.locator('[data-guide="manual"]').click();
+    await table.getByRole('button',{name:/^生产方式 · /}).click();
+    await picker.getByLabel('搜索生产方式').fill('vapor-lift brine');
+    await picker.getByLabel('有向连接').waitFor();
+    assert.equal(await picker.getByLabel('抽取地格',{exact:true}).inputValue(), 'marsh');
+    const temperature = picker.getByLabel('入口温度',{exact:true});
+    await temperature.fill('501');
+    await picker.getByText(/入口温度须在/).waitFor();
+    assert.equal(await button(picker,'添加工作点').count(),0);
+    await temperature.fill('338');
+    const candidate = picker.getByRole('region',{name:'单台工作点'});
+    for (const rate of ['-12000 W','-1/s','+1/s','+30/s']) {
+      await candidate.getByText(rate,{exact:true}).waitFor();
+    }
+    await button(candidate,'添加工作点').click();
+    const confirm = table.getByRole('dialog',{name:'确认运输配置'});
+    await confirm.getByText('+30/s',{exact:true}).waitFor();
+    await button(confirm,'添加机制').click();
+    await table.locator('[data-mechanic-id]').waitFor();
+    const read = () => table.evaluate(() => window.editor.selectedScope.mechanics);
+    const [entry] = await read();
+    assert.equal(entry.mechanic.input,338);
+    assert.equal(entry.mechanic.tile,'marsh');
+    assert.equal(entry.mechanic.peer.name,'vulcanus');
+    const result = await second.solve();
+    assert.equal(result.status.status,'solved');
+    assert.ok(Math.abs(result.status.cost - 4.2) < 1e-8);
+    await table.evaluate(() => window.editor.undo());
+    assert.deepEqual(await read(),[]);
+    assert.deepEqual(errors,[]);
+  } finally {
+    await table.close();
   }
 }).catch(error => { console.error(error); process.exitCode = 1; });

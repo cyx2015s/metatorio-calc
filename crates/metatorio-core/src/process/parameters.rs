@@ -164,7 +164,9 @@ impl Parameters {
 }
 
 impl FrozenProcess {
-    pub fn parameterized(&self) -> bool {
+    /// Requires a connection or a temperature supplied by the project.
+    /// Catalog choices such as a tile are bound independently.
+    pub fn has_project_ports(&self) -> bool {
         self.parameters.is_some()
     }
 

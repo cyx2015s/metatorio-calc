@@ -85,7 +85,6 @@ pub fn ipc() -> Interface {
             catalog::process_lookup,
             catalog::process_values,
             catalog::process_coverage,
-            editor::process_preview,
             editor::preview_template,
             editor::mechanic_options,
             editor::preview_local_edit,

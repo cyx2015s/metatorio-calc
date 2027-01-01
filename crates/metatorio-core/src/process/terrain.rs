@@ -174,7 +174,7 @@ impl Sources {
         mode: &FrozenProcess,
         row: usize,
     ) -> bool {
-        if mode.route().is_some() || mode.parameterized() {
+        if mode.route().is_some() || mode.has_project_ports() {
             return false;
         }
         let Some(machine) = mode.machine() else {

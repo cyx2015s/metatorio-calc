@@ -80,8 +80,8 @@ use flow::mechanic_flow_from_snapshot;
 pub use flow::request as preview_request;
 pub use flow::{
     MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PickerTarget, PreviewRequest,
-    ProcessPreview, ProductionPreview, mechanic_options, mechanic_preview, mechanic_preview_batch,
-    natural_sources, preview_local_edit, preview_template, process_preview,
+    ProductionPreview, mechanic_options, mechanic_preview, mechanic_preview_batch, natural_sources,
+    preview_local_edit, preview_template,
 };
 pub use flow::{focus_row, focus_template, read_options};
 /// 短暂持有 runtime 锁执行一段逻辑（**不得跨 `await`**）。

@@ -1,9 +1,11 @@
 {
   "planet": {
+    "vulcanus": {},
     "nauvis": {"map_gen_settings":{"autoplace_settings":{"tile":{"settings":{"deepwater":{},"lake":{},"marsh":{}}}}}}
   },
   "quality": {"normal":{"level":0}},
   "fluid": {
+    "steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"},
     "water":{"default_temperature":15,"max_temperature":100,"heat_capacity":"200J"},
     "brine":{"default_temperature":25,"max_temperature":120,"heat_capacity":"200J"}
   },

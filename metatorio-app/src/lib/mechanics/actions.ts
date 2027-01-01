@@ -14,7 +14,18 @@ import { processLabel, type ProcessOption } from "./processes";
 import { routeLabel, type Endpoints } from "./item-route";
 import { locationKey, locationLabel } from "./located";
 
-export type ProcessPlacement = Partial<Endpoints> & {tile?: string};
+export type ProcessPlacement = Partial<Endpoints> & {tile?: string; input?: number};
+
+/** Preview and edit consume exactly the same field list. */
+export function processPreset(kind: Mechanic["type"], option: ProcessOption, placement: ProcessPlacement, item?: IdWithQuality) {
+  const {tile, peer, input} = placement;
+  const value = tile ? {...option.process, tile} : option.process;
+  const fields: NonNullable<NewMechanic["fields"]> = [{select: { role:"process", value }}];
+  if (item) fields.push({ select: {role:"item", value:item} });
+  if (peer) fields.push({"set-peer":peer});
+  if (input != null) fields.push({"set-temperature":{input}});
+  return {kind, fields};
+}
 export type Replacement = { entry: MechanicEntry; expected: EditGuard; title: string };
 type ReferenceField = Exclude<Selector, {role: "process"}>;
 export type MechanicPickKind = Exclude<PrototypeField, "process"> | 'module' | 'beacon' | 'beacon-module';
@@ -207,23 +218,23 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
     const { commands, location, place, openSelector } = beginSelection(replacing?.entry.id, replacing);
     const name = (kind: string, id: string) => runtime.localizedName(kind, id) || id;
     function choose(option: ProcessOption, placement: ProcessPlacement) {
-      const { tile } = placement;
-      const value = tile ? { ...option.process, tile } : option.process;
-      const process = {select: { role: "process" as const, value }};
-      const text = [option.caption, tile && name("tile", tile), processLabel(option.process)].filter(Boolean).join(" · ");
+      const { tile, input, peer } = placement;
+      const text = [option.caption, tile && name("tile", tile), input != null && input + " ℃", processLabel(option.process)].filter(Boolean).join(" · ");
       if (!option.route) {
-        // Moving the host or dropping a peer needs the whole guarded edit.
-        if (editing != null && !replacing?.entry.mechanic.peer && locationKey(location) === locationKey(placement.location))
-          return commands.setProcess(editing, value).catch(() => {});
-        return place({kind, fields: [process]}, text, placement)
+        const preset = processPreset(kind, option, placement);
+        const choice = preset.fields[0].select;
+        if (editing != null && !replacing?.entry.mechanic.peer && !peer && input == null
+            && locationKey(location) === locationKey(placement.location) && choice?.role === "process")
+          return commands.setProcess(editing, choice.value).catch(() => {});
+        const title = peer ? text + " → " + locationLabel(peer, name) : text;
+        return place(preset, title, placement)
           .catch(error => showNotice(diagnosticFrom(error).message));
       }
-      const { peer } = placement;
       if (!peer) return;
       const path = routeLabel(option.route, placement.location ?? runtime.defaultLocation, peer, name);
-      openSelector("item", "选择" + option.caption + "物品", (id, quality) => place({
-        kind, fields: [process, { select: {role: "item", value: {id, quality}} }, {"set-peer": peer}],
-      }, [text, path, name("item", id), name("quality", quality)].join(" · "), placement), {
+      openSelector("item", "选择" + option.caption + "物品", (id, quality) => place(
+        processPreset(kind, option, placement, {id, quality}),
+        [text, path, name("item", id), name("quality", quality)].join(" · "), placement), {
         ...preset(replacing?.entry.mechanic.item), kinds: [{kind: "item", label: "物品"}],
       });
     }

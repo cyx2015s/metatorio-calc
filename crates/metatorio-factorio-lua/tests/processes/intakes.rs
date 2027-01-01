@@ -221,3 +221,47 @@ fn a_spring_requires_the_terrain_but_no_machine_and_preserves_its_return() {
         }
     }
 }
+
+#[test]
+fn one_template_binds_a_shore_a_directed_edge_and_an_inlet_temperature() {
+    use metatorio_factorio_catalog::processes::Location;
+    use metatorio_factorio_model::Diagnostic;
+    use metatorio_solver::FailureReason;
+    const ORDER: &str = include_str!("../../../../example/extensions/intakes/vapor.metatorio");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../example/extensions/intakes/manifest.json");
+    let mut games = install(&manifest).unwrap();
+    let (p, f) = (ProjectId(1), FactoryId(2));
+    for planner in ["physical", "optimize"] {
+        games
+            .set_preference("factorio", "plan", Preference::Provider(planner.into()))
+            .unwrap();
+        let mut runtime = import(&games, DATA, ORDER);
+        let planned = runtime.auto_plan(p, f).unwrap();
+        near(planned.report.plan.as_ref().unwrap().objective, 4.2);
+        let session = reopen(&games, &runtime, p, DATA);
+        let replay = session.read::<Project>().unwrap().runtime();
+        let result = replay.solve(p, f).unwrap().into_result();
+        let SolveStatus::Solved { cost, .. } = result.status else {
+            panic!("binding lost under {planner}")
+        };
+        near(cost, 4.2);
+        let scope = replay.state().read_scope(p, f.into()).unwrap();
+        assert_eq!(scope.len(), 1);
+        let pump = scope.rows().next().unwrap().content;
+        assert_eq!(pump.tile.map(String::as_str), Some("marsh"));
+        assert_eq!(pump.peer, Some(&Location::planet("vulcanus")));
+        assert_eq!(pump.input, Some(&Some(338.into())));
+        // Neither a different grade nor a different permitted tile can stand in.
+        let mut wrong: serde_json::Value = serde_json::from_str(ORDER).unwrap();
+        wrong["projects"][0]["scopes"][0]["external_inputs"][1]["flow"]["flow"]["Fluid"]["temperature"] =
+            serde_json::json!([350, 350]);
+        let err = import(&games, DATA, &wrong.to_string())
+            .auto_plan(p, f)
+            .unwrap_err();
+        assert_eq!(
+            Diagnostic::from(err).reason,
+            Some(FailureReason::Infeasible)
+        );
+    }
+}

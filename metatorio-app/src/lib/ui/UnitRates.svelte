@@ -5,11 +5,10 @@
   import type { ProductionPreview_Serialize as Preview } from "$lib/runtime/bindings";
   import FlowRef from "./FlowRef.svelte";
 
-  let { site, flows, returns = [], nominal = false }: {
+  let { site, flows, returns = [] }: {
     site: Preview["site"];
     flows: NonNullable<Preview["expansion"]["flows"]>;
     returns?: Preview["expansion"]["returns"];
-    nominal?: boolean;
   } = $props();
 </script>
 
@@ -24,11 +23,11 @@
   {/if}
   {#if site.heating_watts === null || site.heating_watts < 0}
     <p role="alert">无效的环境供暖负荷</p>
-  {:else if nominal && site.heating_watts > 0}
-    <p>每台还需供暖 <span class="mono">{site.heating_watts} W</span></p>
+  {:else if site.heating_watts > 0}
+    <p>每台供暖 <span class="mono">{site.heating_watts} W</span>，已计入净流量</p>
   {/if}
 {/if}
-<strong>{nominal ? "额定净流量" : "单位负荷净流量"}</strong>
+<strong>单位负荷净流量</strong>
 {#if !flows.length}
   <p>所有流均已抵消</p>
 {:else}

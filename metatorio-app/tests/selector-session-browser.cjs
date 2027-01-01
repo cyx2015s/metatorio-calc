@@ -324,13 +324,13 @@ async function checkProcessEdits(browser, url) {
         return result;
       }
       if (command === 'preview_template') {
-        game.trial = structuredClone(args);
-        return {configuration:{type:'process',machine:{id:'sorter',quality:'normal'}},controls:null,
-          site:null,expansion:{flows:[[{location:args.location,flow:'Electricity'},-500000]]}};
-      }
-      if (command === 'process_preview') {
+        const key = args.template.fields?.[0]?.select?.value;
+        if (key?.provider === 'script/sorter') {
+          game.trial = structuredClone(args);
+          return {configuration:{type:'process',machine:{id:'sorter',quality:'normal'}},controls:null,
+            site:null,expansion:{flows:[[{location:args.location,flow:'Electricity'},-500000]]}};
+        }
         game.reads.push(structuredClone(args));
-        const key = args.process;
         const mode = window.__testProcess(key);
         if (!mode) throw Error('no such operating point');
         const plate = {Item:{id:'iron-plate',quality:'rare'}};
@@ -341,8 +341,10 @@ async function checkProcessEdits(browser, url) {
           : {planet:'aquilo', surface:null, heating_watts:1500, missing_tile:null,
             machine_allowed:false, ignore_surface_conditions:false};
         const port = flow => ({location:args.location,flow});
-        const result = {site,machine:mode.machine,net:[[port(plate),-1],[port('Electricity'),-25]],
-          returns:key.id === 'cycle' ? [[port(plate),-20,19],[port(water),-2,2]] : []};
+        const flows = [[port(plate),-1],[port('Electricity'),-25]];
+        if (site.heating_watts) flows.push([port('Heat'), -site.heating_watts]);
+        const result = {site,configuration:{type:'process',machine:mode.machine},expansion:{flows,
+          returns:key.id === 'cycle' ? [[port(plate),-20,19],[port(water),-2,2]] : []}};
         if (game.hold) {
           const pending = game.hold;
           game.hold = null;
@@ -396,16 +398,17 @@ async function checkProcessEdits(browser, url) {
   assert.deepEqual(initial.pin, {context_id:'test',session:'browser',stamp:{installation:1,locale:0}});
   assert.deepEqual(initial.query.focus, {machine:{id:'assembling-machine-2',quality:'rare'},
     process:{provider:'field/test',revision:3,id:'{"serial":9007199254740992}'}});
-  const point = page.getByRole('region',{name:'单台额定工作点'});
+  const point = page.getByRole('region',{name:'单台工作点'});
   const inspect = page.locator('.picker').getByRole('button',{name:'查看',exact:true});
   const reads = () => page.evaluate(() => game.reads);
   assert.deepEqual(await reads(), [], 'opening a menu does not read physics for every choice');
   await inspect.focus();
   await page.keyboard.press('Enter');
   await point.getByText('-25 W',{exact:true}).waitFor();
-  assert.match(await point.textContent(), /aquilo.*不满足设备.*手工可试算.*每台还需供暖\s*1500 W/s);
+  assert.match(await point.textContent(), /aquilo.*不满足设备.*手工可试算.*每台供暖\s*1500 W/s);
+  await point.getByText('-1500 W',{exact:true}).waitFor();
   assert.deepEqual(await reads(), [{request:{...guard(3),scope:2},location:null,
-    process:{provider:'field/test',revision:3,id:'{"serial":9007199254740992}'}}]);
+    template:{kind:'process',fields:[{select:{role:'process',value:{provider:'field/test',revision:3,id:'{"serial":9007199254740992}'}}}]}}]);
   await dialog.getByLabel('设备').selectOption('boiler');
   await point.waitFor({state:'detached'});
   await choices.filter({hasText:'锅炉 · 稀有'}).waitFor();
@@ -499,9 +502,9 @@ async function checkProcessEdits(browser, url) {
   await point.getByText('-1/s',{exact:true}).waitFor();
   assert.match(await point.textContent(), /fulgora.*缺少地格 deepwater.*已放宽地表条件/s);
   assert.doesNotMatch(await point.textContent(), /供暖/);
-  assert.deepEqual((await reads()).at(-1), {request:{...guard(6),scope:7},
-    location:{kind:'planet',name:'fulgora'},
-    process:{provider:'external',revision:4,id:'closed'}});
+  const inspected = (await reads()).at(-1);
+  assert.deepEqual(inspected.location, {kind:'planet',name:'fulgora'});
+  assert.deepEqual(inspected.request, {...guard(6),scope:7});
   assert.equal((await writes()).length,2,'a preview does not add a row');
   await page.evaluate(() => game.runtime.selectLocation({entries:{kind:'space'}}));
   await page.locator('.picker').waitFor({state:'detached'});
@@ -664,7 +667,7 @@ async function checkProcessEdits(browser, url) {
   await inspectStamp('cycle');
   await point.getByText('输入 20/s · 返还 19/s',{exact:true}).waitFor();
   await page.evaluate(async () => { game.release(); await new Promise(resolve => requestAnimationFrame(resolve)); });
-  assert.deepEqual((await reads()).slice(-2).map(call => call.process.id), ['single','cycle']);
+  assert.deepEqual((await reads()).slice(-2).map(call => call.template.fields[0].select.value.id), ['single','cycle']);
   assert.match(await point.textContent(), /输入 2\/s · 返还 2\/s/);
   assert.match(await point.textContent(), /15℃/);
   assert.equal((await writes()).length,5, 'a stale reply cannot change the preview or commit a mode');

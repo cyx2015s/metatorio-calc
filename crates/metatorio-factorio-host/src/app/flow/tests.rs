@@ -80,7 +80,7 @@ fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<FactorioEditor>
 }
 
 #[tokio::test]
-async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_exists() {
+async fn template_and_recommendation_bind_site_heating_and_gross_returns_before_insertion() {
     use ecs_app::App;
     use metatorio_core::{Process, ProcessKey};
     use metatorio_factorio_catalog::processes;
@@ -185,119 +185,91 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
         revision: 3,
         id: id.into(),
     };
-    let single = process_preview(&host, factory.clone(), key("single"), None)
-        .await
-        .unwrap();
-    assert_eq!(single.site.planet.as_deref(), Some("cold"));
-    assert_eq!(single.site.heating_watts, 3000.);
-    assert_eq!(single.site.missing_tile.as_deref(), Some("coast"));
-    assert!(!single.site.machine_allowed);
-    assert!(!single.site.ignore_surface_conditions);
-    let orbit = process_preview(
-        &host,
-        ambient.clone(),
-        key("cycle"),
-        Some(Location::space()),
-    )
-    .await
-    .unwrap();
-    assert_eq!(orbit.site.surface.as_deref(), Some("space-platform"));
-    assert_eq!(orbit.site.heating_watts, 0.);
-    let unplaced = process_preview(&host, ambient, key("cycle"), None)
-        .await
-        .unwrap();
-    assert!(unplaced.net.contains(&(item("die"), -2.)));
-
-    // Only the return is fixed to the cold site. It cancels the relative
-    // die input there, but the two inventories stay distinct elsewhere.
+    use metatorio_factorio_catalog::preset::{NewMechanic, SelectionEdit};
+    let before = host.runtime.lock().unwrap().state().checkpoint();
+    let preset = |key: ProcessKey| {
+        NewMechanic::new(metatorio_core::mechanic::MechanicKind::Process)
+            .with(MechanicAction::Select(SelectionEdit::Process(key.into())))
+    };
+    let planned = preset(key("cycle"));
+    let preview = |request, location| preview_template(&host, request, planned.clone(), location);
     let at = |site: &str, name: &str| Resource::new(Location::planet(site), item(name).flow);
-    let direct = process_preview(
-        &host,
-        factory.clone(),
-        ProcessKey::new("pickup", 1, &"collect".to_owned()).unwrap(),
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(direct.machine.is_none());
-    assert_eq!(direct.net, [(at("cold", "die"), 1.)]);
+    let single = preview_template(&host, factory.clone(), preset(key("single")), None)
+        .await
+        .unwrap();
+    let cold = single.site.unwrap();
+    assert_eq!(cold.planet.as_deref(), Some("cold"));
+    assert_eq!(cold.heating_watts, 3000.);
+    assert_eq!(cold.missing_tile.as_deref(), Some("coast"));
+    assert!(!cold.machine_allowed && !cold.ignore_surface_conditions);
+    let orbit = preview(ambient.clone(), Some(Location::space()))
+        .await
+        .unwrap()
+        .site
+        .unwrap();
+    assert_eq!(orbit.surface.as_deref(), Some("space-platform"));
+    assert_eq!(orbit.heating_watts, 0.);
+    let unplaced = preview(ambient, None).await.unwrap().expansion;
+    assert!(unplaced.flows.unwrap().contains(&(item("die"), -2.)));
+
     let drafted = preview_template(&host, factory.clone(), pickup, None)
         .await
         .unwrap();
-    assert_eq!(drafted.expansion.flows.unwrap(), direct.net);
+    assert_eq!(drafted.expansion.flows.unwrap(), [(at("cold", "die"), 1.)]);
     assert!(drafted.configuration.machine.is_none() && drafted.controls.is_none());
-    let warm = process_preview(
-        &host,
-        factory.clone(),
-        key("cycle"),
-        Some(Location::planet("warm")),
-    )
-    .await
-    .unwrap();
-    assert_eq!(warm.site.heating_watts, 0.);
-    assert_eq!(warm.site.planet.as_deref(), Some("warm"));
-    assert_eq!(warm.site.missing_tile, None);
-    assert!(warm.site.machine_allowed);
-    assert!(warm.net.contains(&(at("warm", "die"), -2.)));
-    assert!(warm.net.contains(&(at("cold", "die"), 2.)));
-    assert_eq!(warm.returns, [(at("warm", "plate"), -20., 19.)]);
-    let cycle = process_preview(&host, factory.clone(), key("cycle"), None)
+
+    let warm = preview(factory.clone(), Some(Location::planet("warm")))
         .await
         .unwrap();
-    assert_eq!(cycle.machine, Some(IdWithQuality::new("press", "normal")));
-    assert_eq!(single.machine, cycle.machine);
-    assert_eq!(single.net, cycle.net);
-    assert_eq!(cycle.net.len(), 2);
-    assert!(cycle.net.contains(&(at("cold", "plate"), -1.)));
-    assert!(cycle.net.contains(&(
+    let site = warm.site.unwrap();
+    assert_eq!(site.planet.as_deref(), Some("warm"));
+    assert!(site.heating_watts == 0. && site.missing_tile.is_none() && site.machine_allowed);
+    let flows = warm.expansion.flows.unwrap();
+    assert!(flows.contains(&(at("warm", "die"), -2.)));
+    assert!(flows.contains(&(at("cold", "die"), 2.)));
+    assert_eq!(warm.expansion.returns, [(at("warm", "plate"), -20., 19.)]);
+
+    let cycle = preview(factory.clone(), None).await.unwrap();
+    assert_eq!(
+        cycle.configuration.machine,
+        Some(IdWithQuality::new("press", "normal"))
+    );
+    assert_eq!(single.configuration.machine, cycle.configuration.machine);
+    let flows = cycle.expansion.flows.unwrap();
+    assert_eq!(single.expansion.flows.unwrap(), flows);
+    assert_eq!(flows.len(), 3);
+    assert!(flows.contains(&(at("cold", "plate"), -1.)));
+    assert!(flows.contains(&(
         Resource::new(Location::planet("cold"), DualVar::electricity()),
         -25.
     )));
-    assert!(single.returns.is_empty());
-    assert_eq!(cycle.returns.len(), 2);
-    assert!(cycle.returns.contains(&(at("cold", "plate"), -20., 19.)));
-    assert!(cycle.returns.contains(&(at("cold", "die"), -2., 2.)));
-
-    // A selected template goes through the physical expansion too. The
-    // cold site requires a separate heating flow even though the nominal
-    // operating point is identical. The return loop survives both views.
-    let before = host.runtime.lock().unwrap().state().checkpoint();
-    let planned = metatorio_factorio_catalog::preset::NewMechanic::new(
-        metatorio_core::mechanic::MechanicKind::Process,
-    )
-    .with(metatorio_factorio_catalog::preset::MechanicAction::Select(
-        metatorio_factorio_catalog::preset::SelectionEdit::Process(key("cycle").into()),
-    ));
-    let rated = preview_template(&host, factory.clone(), planned.clone(), None)
-        .await
-        .unwrap();
-    assert_eq!(rated.site.unwrap().heating_watts, 3000.);
-    assert!(rated.expansion.flows.unwrap().contains(&(
+    assert!(flows.contains(&(
         Resource::new(Location::planet("cold"), DualVar::heat()),
         -3000.
     )));
-    assert_eq!(rated.expansion.returns, cycle.returns);
-    assert_eq!(rated.configuration.machine, cycle.machine);
-
-    // A key alone cannot determine the payload. With an actual selection
-    // both inventories are visible even though no machine is installed.
-    let route = metatorio_core::process::orbital_drop();
+    assert!(single.expansion.returns.is_empty());
+    assert_eq!(cycle.expansion.returns.len(), 2);
     assert!(
-        process_preview(&host, factory.clone(), route.clone(), None)
-            .await
-            .is_err()
+        cycle
+            .expansion
+            .returns
+            .contains(&(at("cold", "plate"), -20., 19.))
     );
+    assert!(
+        cycle
+            .expansion
+            .returns
+            .contains(&(at("cold", "die"), -2., 2.))
+    );
+
+    let route = metatorio_core::process::orbital_drop();
+
     let peer = Location::orbit("cold").named("dock");
-    let drop = metatorio_factorio_catalog::preset::NewMechanic::new(
-        metatorio_core::mechanic::MechanicKind::Process,
-    )
-    .with(MechanicAction::Select(
-        metatorio_factorio_catalog::preset::SelectionEdit::Process(route.into()),
-    ))
-    .with(MechanicAction::Select(
-        metatorio_factorio_catalog::preset::SelectionEdit::Item("plate".into()),
-    ))
-    .with(MechanicAction::SetPeer(peer.clone()));
+    let drop = preset(route)
+        .with(MechanicAction::Select(
+            metatorio_factorio_catalog::preset::SelectionEdit::Item("plate".into()),
+        ))
+        .with(MechanicAction::SetPeer(peer.clone()));
     let delivery = preview_template(&host, factory.clone(), drop, Some(Location::planet("cold")))
         .await
         .unwrap();
@@ -310,35 +282,18 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     let mut obsolete = key("cycle");
     obsolete.revision += 1;
     assert!(
-        process_preview(&host, factory.clone(), obsolete, None)
+        preview_template(&host, factory.clone(), preset(obsolete), None)
             .await
             .is_err()
     );
     let mut stale = factory.clone();
     stale.session.push('x');
-    assert!(
-        process_preview(&host, stale, key("cycle"), None)
-            .await
-            .is_err()
-    );
+    assert!(preview(stale, None).await.is_err());
     let mut stale = factory;
     stale.context_generation = stale.context_generation.map(|g| g + 1);
-    assert!(
-        process_preview(&host, stale.clone(), key("cycle"), None)
-            .await
-            .is_err()
-    );
-    assert!(
-        preview_template(&host, stale.clone(), planned, None)
-            .await
-            .is_err()
-    );
+    assert!(preview(stale.clone(), None).await.is_err());
     stale.context_generation = None;
-    assert!(
-        process_preview(&host, stale, key("cycle"), None)
-            .await
-            .is_err()
-    );
+    assert!(preview(stale, None).await.is_err());
     assert_eq!(imports.load(Ordering::Relaxed), 1);
 }
 
