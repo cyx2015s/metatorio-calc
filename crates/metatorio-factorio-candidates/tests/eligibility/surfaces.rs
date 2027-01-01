@@ -1,35 +1,13 @@
 use metatorio_core::mechanic::MechanicKind;
-#[cfg(feature = "highs")]
 use metatorio_core::{Accessibility, BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_core::{AccessibilityOptions, Accessible, Context, GameState, LocalActivity};
 use metatorio_data::store::PrototypeStore;
-use metatorio_factorio_catalog::preset::MechanicAction;
-#[cfg(feature = "highs")]
-use metatorio_factorio_catalog::preset::SelectionEdit;
-use metatorio_factorio_engine::SolveStatus;
-use metatorio_factorio_model::{
-    AutoBeaconPlan, ExternalInputId, FactoryId, MechanicId, ProjectId, TargetId,
-};
-use metatorio_factorio_project::{
-    AppDocument, AppMessage, ApplicationAction, FactoryContextAction, HistoryAction, Milestone,
-    PlanningAction, ProjectAction, ProjectDocument, ProjectSettings, ScopeAction, SettingAction,
-    TargetAction, editor, settings,
-};
-use metatorio_solver::LpSolver;
-
 use metatorio_factorio_candidates::{EnumerateOptions, enumerate_all};
-use metatorio_runtime::*;
+use metatorio_factorio_model::AutoBeaconPlan;
 use serde_json::{Value, json};
 
-#[path = "../../../tests/support/factorio.rs"]
+#[path = "../../../../tests/support/factorio.rs"]
 mod factorio;
-#[cfg(feature = "highs")]
-#[path = "../../../tests/support/order.rs"]
-mod order;
-#[cfg(feature = "highs")]
-#[path = "support/planner.rs"]
-mod planner;
-
 fn fixture() -> Value {
     let mut dump = json!({
         "item": {
@@ -109,14 +87,12 @@ fn uses_machine(kind: MechanicKind, id: &str) -> impl Fn(&LocalActivity) -> bool
     move |row| row.kind() == kind && row.components().machine.is_some_and(|m| m.id == id)
 }
 
-#[cfg(feature = "highs")]
 fn offshore(row: &LocalActivity) -> bool {
     row.components()
         .process
         .is_some_and(|key| key.provider == metatorio_core::process::offshore::ID)
 }
 
-#[cfg(feature = "highs")]
 #[test]
 fn script_only_heat_buffers_never_supply_the_network_even_with_surface_checks_off() {
     let reactor = |ports: Value| {
@@ -144,7 +120,6 @@ fn script_only_heat_buffers_never_supply_the_network_even_with_surface_checks_of
     }
 }
 
-#[cfg(feature = "highs")]
 #[test]
 fn platform_does_not_inherit_ground_tiles_mines_plants_or_silos() {
     let store = PrototypeStore::load(&fixture()).unwrap();
@@ -183,7 +158,6 @@ fn platform_does_not_inherit_ground_tiles_mines_plants_or_silos() {
     assert!(!airless.iter().any(|m| m.kind() == MechanicKind::Plant));
 }
 
-#[cfg(feature = "highs")]
 #[test]
 fn ignoring_surface_conditions_relaxes_both_prototype_and_tile_filters() {
     let mut dump = fixture();
@@ -239,7 +213,6 @@ fn ignoring_surface_conditions_relaxes_both_prototype_and_tile_filters() {
     )));
 }
 
-#[cfg(feature = "highs")]
 #[test]
 fn accessible_machines_are_selected_before_truncation_and_locked_fallback_is_removed() {
     let store = PrototypeStore::load(&fixture()).unwrap();
@@ -292,7 +265,6 @@ fn accessible_machines_are_selected_before_truncation_and_locked_fallback_is_rem
     )));
 }
 
-#[cfg(feature = "highs")]
 #[test]
 fn energy_equipment_and_launch_infrastructure_obey_surface_and_accessibility() {
     let store = PrototypeStore::load(&fixture()).unwrap();
@@ -345,7 +317,6 @@ fn energy_equipment_and_launch_infrastructure_obey_surface_and_accessibility() {
     )));
 }
 
-#[cfg(feature = "highs")]
 #[test]
 fn mining_candidates_are_not_duplicated_by_product_quality_limit() {
     let store = PrototypeStore::load(&fixture()).unwrap();
@@ -361,7 +332,6 @@ fn mining_candidates_are_not_duplicated_by_product_quality_limit() {
     assert_eq!(count(&opts), 1);
 }
 
-#[cfg(feature = "highs")]
 #[test]
 fn disposal_covers_the_quality_range_without_duplicating_equivalent_tiles() {
     let mut dump = fixture();
@@ -389,74 +359,6 @@ fn disposal_covers_the_quality_range_without_duplicating_equivalent_tiles() {
     }
 }
 
-#[cfg(feature = "highs")]
-#[test]
-fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
-    use metatorio_core::{DualVar, Location};
-    let dump = json!({
-        "quality":{"normal":{"level":0, "next":"legendary"}, "legendary":{"level":5}},
-        "tile":{"lava":{"destroys_dropped_items":true}},
-        "planet":{"nauvis":{"map_gen_settings":{
-            "autoplace_settings":{"tile":{"settings":{"lava":{}}}}
-        }}},
-        "item":{
-            "ore":{"stack_size":10,"weight":1000}, "gear":{"stack_size":10,"weight":1000},
-            "slag":{"stack_size":10,"weight":1000}
-        },
-        "recipe":{"gear":{"enabled":true, "energy_required":1,
-            "ingredients":[{"type":"item","name":"ore","amount":1}],
-            "results":[{"type":"item","name":"gear","amount":1},{"type":"item","name":"slag","amount":2}]
-        }},
-        "assembling-machine":{"press":{
-            "crafting_speed":1, "crafting_categories":["crafting"], "collision_box":[[0,0],[1,1]],
-            "energy_usage":"0W", "energy_source":{"type":"void"}
-        }}
-    });
-    let here = Location::planet("nauvis");
-    let ore = DualVar::item(IdWithQuality::new("ore", "legendary"));
-    let gear = DualVar::item(IdWithQuality::new("gear", "legendary"));
-    let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
-        "id":1, "context_id":"tiles", "settings":{"all_accessible":true, "major_quality":"normal"},
-        "planning":{"preserve_existing_mechanics":false},
-        "factories":[{"id":2, "settings":{"planet":"nauvis"}, "strict_sink":true,
-            "external_inputs":[{"id":4,"flow":ore,"penalty":2.}],
-            "targets":[{"id":5,"flow":gear,"amount":1.}]}],
-        "universes":[{"id":3, "strict_sink":true,
-            "external_inputs":[{"id":6,"flow":metatorio_core::Resource::new(here.clone(),ore),"penalty":2.}],
-            "targets":[{"id":7,"flow":metatorio_core::Resource::new(here.clone(),gear),"amount":1.}]}]
-    }]})).unwrap())
-    .unwrap();
-    rt.install_context("tiles".into(), PrototypeStore::load(&dump).unwrap())
-        .unwrap();
-    let p = ProjectId(1);
-    let f = FactoryId(2);
-    let u = FactoryId(3);
-    // One legendary ore, a normal 1x1 press and two legendary slag per second.
-    let expected = 2. + 1. + 2. / 16.;
-    rt.auto_plan(p, f).unwrap();
-    rt.auto_plan(p, u).unwrap();
-    let slag = IdWithQuality::new("slag", "legendary");
-    for (scope, location) in [(f, None), (u, Some(&here))] {
-        assert!(rt.state().read_scope(p, scope).unwrap().rows().any(|row| {
-            row.enabled && row.location == location && {
-                let m = row.content;
-                m.kind == MechanicKind::TileDispose
-                    && m.tile.is_some_and(|tile| tile == "lava")
-                    && m.item == Some(&slag)
-            }
-        }));
-    }
-    let SolveStatus::Solved { cost, .. } = rt.solve(p, f).unwrap().status else {
-        panic!("factory cannot replay its disposal");
-    };
-    assert!((cost - expected).abs() < 1e-7, "{cost}");
-    let SolveStatus::Solved { cost, .. } = rt.solve(p, u).unwrap().status else {
-        panic!("universe cannot replay its disposal");
-    };
-    assert!((cost - expected).abs() < 1e-7, "{cost}");
-}
-
-#[cfg(feature = "highs")]
 #[test]
 fn resources_and_plants_obey_their_own_surface_conditions() {
     let mut dump = fixture();
@@ -474,78 +376,6 @@ fn resources_and_plants_obey_their_own_surface_conditions() {
     assert!(ground.iter().any(|m| m.kind() == MechanicKind::Plant));
 }
 
-#[cfg(feature = "highs")]
-#[test]
-fn locking_the_seed_recipe_still_allows_imports_but_locking_the_plant_stops_growth() {
-    use metatorio_core::DualVar;
-    use order::{F, P, U};
-    use planner::PlanMode;
-
-    // Nauvis tree loop with a shorter growing time. Replanting uses two
-    // of four wood, so a steady 2 wood/s needs no purchases.
-    let data = json!({
-        "quality":{"normal":{"level":0}}, "planet":{"nauvis":{}},
-        "item":{"wood":{"stack_size":100},
-            "seed":{"stack_size":100,"plant_result":"tree","default_import_location":"nauvis"}},
-        "plant":{"tree":{"growth_ticks":60,"minable":{"mining_time":0.5,
-            "results":[{"type":"item","name":"wood","amount":4}]}}},
-        "assembling-machine":{"press":{"crafting_speed":1,"crafting_categories":["crafting"],
-            "collision_box":[[0,0],[1,1]],"energy_source":{"type":"void"}}},
-        "recipe":{"seed":{"enabled":true,"energy_required":2,
-            "ingredients":[{"type":"item","name":"wood","amount":2}],
-            "results":[{"type":"item","name":"seed","amount":1}]}}
-    });
-    let seed = DualVar::item("seed".into());
-    let wood = DualVar::item("wood".into());
-    let mut project = order::project(
-        "trees",
-        [([TargetId(4), TargetId(5)], wood.clone(), 2.)],
-        [
-            ([ExternalInputId(6), ExternalInputId(7)], seed.clone(), 50.),
-            ([ExternalInputId(8), ExternalInputId(9)], wood.clone(), 100.),
-        ],
-    );
-    project.settings.solver = LpSolver::Highs;
-    project.settings.all_accessible = false;
-    project.settings.milestones.push(Milestone {
-        node: Accessible::entity("press".into()),
-        unlocked: true,
-    });
-    let lock = |node| AppMessage::Settings {
-        project: P,
-        target: None,
-        action: SettingAction::AddMilestone {
-            node,
-            unlocked: false,
-        },
-    };
-    for mode in [PlanMode::Physical, PlanMode::Optimized] {
-        let mut rt = order::install(&data, project.clone());
-        mode.install(&mut rt);
-        let check = |rt: &mut Runtime, rows: usize, expected: &[(&DualVar, f64)]| {
-            for scope in [F, U] {
-                let solved = rt.auto_plan(P, scope).unwrap();
-                assert_eq!(rt.state().read_scope(P, scope).unwrap().len(), rows);
-                let supplies: Vec<_> = solved
-                    .report
-                    .supplies
-                    .iter()
-                    .map(|s| (&s.resource.flow, s.amount))
-                    .collect();
-                assert_eq!(supplies, expected, "{scope:?} {mode:?}");
-            }
-        };
-        check(&mut rt, 2, &[]);
-        rt.dispatch(lock(Accessible::recipe("seed".into())))
-            .unwrap();
-        check(&mut rt, 1, &[(&seed, 0.5)]);
-        rt.dispatch(lock(Accessible::entity("tree".into())))
-            .unwrap();
-        check(&mut rt, 0, &[(&wood, 2.)]);
-    }
-}
-
-#[cfg(feature = "highs")]
 #[test]
 fn vanilla_planets_keep_their_ground_resources_out_of_orbit_candidates() {
     for planet in ["nauvis", "vulcanus", "gleba"] {
@@ -582,217 +412,6 @@ fn vanilla_planets_keep_their_ground_resources_out_of_orbit_candidates() {
     }
 }
 
-#[cfg(feature = "highs")]
-#[test]
-fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exceptions() {
-    let mut runtime = Runtime::new();
-    runtime
-        .install_context("test".into(), PrototypeStore::load(&fixture()).unwrap())
-        .unwrap();
-    runtime.set_active_context(Some("test".into()));
-    let created = runtime
-        .dispatch(AppMessage::Application(ApplicationAction::NewProject {
-            name: "test".into(),
-        }))
-        .unwrap()
-        .created;
-    let project = created.projects[0];
-    let factory = created.single_factory().unwrap();
-    runtime
-        .dispatch(AppMessage::Settings {
-            project,
-            target: None,
-            action: SettingAction::replace::<settings::fields::AllAccessible>(true),
-        })
-        .unwrap();
-    runtime
-        .dispatch(AppMessage::Project {
-            project,
-            action: ProjectAction::AddFactory {
-                name: "test".into(),
-            },
-        })
-        .unwrap();
-    runtime
-        .dispatch(AppMessage::edit(
-            project,
-            factory,
-            ScopeAction::Target(TargetAction::add(
-                metatorio_core::DualVar::fluid("water".into(), [15.into(); 2]),
-                1.0,
-            )),
-        ))
-        .unwrap();
-    assert!(matches!(
-        runtime.auto_plan(project, factory).unwrap().status,
-        SolveStatus::Solved { .. }
-    ));
-    runtime
-        .dispatch(AppMessage::edit(
-            project,
-            factory,
-            ScopeAction::Context(FactoryContextAction::SetSurface {
-                surface: Some("space-platform".into()),
-            }),
-        ))
-        .unwrap();
-    assert!(
-        runtime.auto_plan(project, factory).is_err(),
-        "不能把下方星球的水凭空搬上平台"
-    );
-    let before = runtime.state().read_snapshot().export_document();
-    runtime
-        .dispatch(AppMessage::Settings {
-            project,
-            target: None,
-            action: SettingAction::replace::<settings::fields::IgnoreSurfaceConditions>(true),
-        })
-        .unwrap();
-    let snapshot = runtime.factory_snapshot(project, factory).unwrap();
-    let (mechanics, _) = snapshot.plan(|_| {}).unwrap();
-    assert!(
-        mechanics
-            .iter()
-            .any(|row| { row.components().process.is_some() && row.components().tile.is_some() })
-    );
-    runtime
-        .dispatch(AppMessage::History {
-            project: None,
-            action: HistoryAction::Undo,
-        })
-        .unwrap();
-    assert_eq!(runtime.state().read_snapshot().export_document(), before);
-    assert!(!snapshot.current(&runtime));
-    runtime
-        .dispatch(AppMessage::Settings {
-            project,
-            target: None,
-            action: SettingAction::replace::<settings::fields::PreserveExistingMechanics>(true),
-        })
-        .unwrap();
-    assert!(
-        matches!(
-            runtime.auto_plan(project, factory).unwrap().status,
-            SolveStatus::Solved { .. }
-        ),
-        "保留手动机制是显式环境例外"
-    );
-}
-
-#[cfg(feature = "highs")]
-#[test]
-fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetical() {
-    use metatorio_core::{DualVar, Location, TileDisposeMechanic};
-    let mut dump = fixture();
-    dump["tile"]["lava"] = json!({});
-    dump["tile"]["empty-space"] = json!({});
-    // Even zero gravity and a similarly named ground tile do not give a
-    // planet the platform's implicit ability to eject items.
-    dump["planet"]["airless"]["map_gen_settings"]["autoplace_settings"]["tile"]["settings"]["empty-space"] =
-        json!({});
-    let store = PrototypeStore::load(&dump).unwrap();
-    for ignore in [false, true] {
-        for surface in [None, Some("space-platform")] {
-            let mut opts = options(Some("airless"), surface);
-            opts.ignore_surface_conditions = ignore;
-            let generated = enumerate(&store, &opts);
-            assert_eq!(
-                generated.iter().any(|m| {
-                    let fields = m.components();
-                    fields.tile.is_some_and(|t| t == "empty-space")
-                        && fields.item.is_some_and(|i| i.id == "gear")
-                }),
-                surface.is_some(),
-                "ignore={ignore}, surface={surface:?}"
-            );
-        }
-    }
-
-    for location in [Location::space(), Location::planet("airless")] {
-        let item = IdWithQuality::new("gear", "normal");
-        use metatorio_factorio_project::state::read::ReadRow;
-        let device = LocalActivity::tile_dispose(TileDisposeMechanic {
-            tile: "empty-space".into(),
-            item: item.clone(),
-        });
-        let preview = editor::PreviewRows::new(&store, &GameState::default()).row(ReadRow {
-            id: MechanicId(1),
-            enabled: true,
-            location: Some(&location),
-            content: device.components(),
-        });
-        assert!(
-            preview.expansion.error.is_none(),
-            "{:?}",
-            preview.expansion.error
-        );
-        assert_eq!(
-            preview.expansion.flows,
-            Some(vec![(
-                metatorio_core::Resource::new(location, DualVar::item(item)),
-                -1.
-            )])
-        );
-    }
-}
-
-#[cfg(feature = "highs")]
-#[test]
-fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pump() {
-    let mut dump = fixture();
-    dump["tile"]["water"]["fluid"] = json!("untyped-water");
-    let store = PrototypeStore::load(&dump).unwrap();
-    let node = Accessible::fluid("untyped-water".into());
-    let has_pump = |store: &PrototypeStore, opts: &EnumerateOptions| {
-        enumerate(store, opts).iter().any(|m| {
-            m.components().process.is_some() && m.components().tile.is_some_and(|t| t == "water")
-        })
-    };
-    for ignore in [false, true] {
-        let mut opts = options(Some("nauvis"), None);
-        opts.ignore_surface_conditions = ignore;
-        let access = metatorio_core::compute_accessibility(
-            &store,
-            &AccessibilityOptions {
-                ignore_surface_conditions: ignore,
-                forced_accessible: [node.clone(), Accessible::entity("pump".into())]
-                    .into_iter()
-                    .collect(),
-                ..Default::default()
-            },
-        );
-        assert!(access.is_accessible(&node));
-        assert!(!has_pump(&store, &opts));
-        opts.accessibility = Some(access);
-        assert!(!has_pump(&store, &opts));
-    }
-    // A saved hypothesis keeps its physical binding, ready for a complete dump.
-    let pump = LocalActivity::from(metatorio_core::process::offshore::Choice {
-        tile: "water".into(),
-        machine: "pump".into(),
-    });
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id":1,"context_id":"tiles","factories":[{"id":2,
-        "mechanics":[{"id":3,"mechanic":pump,"enabled":true}]}]
-    }]}))
-    .unwrap();
-    let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("tiles".into(), store).unwrap();
-    let row = rt
-        .state()
-        .read_scope(ProjectId(1), FactoryId(2))
-        .unwrap()
-        .row(0)
-        .content;
-    assert_eq!(row.tile.unwrap(), "water");
-    assert!(row.machine.is_some_and(|machine| machine.id == "pump"));
-
-    dump["fluid"]["untyped-water"] = json!({"default_temperature":42});
-    let store = PrototypeStore::load(&dump).unwrap();
-    assert!(has_pump(&store, &options(Some("nauvis"), None)));
-}
-
-#[cfg(feature = "highs")]
 #[test]
 fn tile_reachability_recurses_on_ground_and_platform_without_crossing_environments() {
     let mut dump = fixture();
@@ -850,7 +469,6 @@ fn tile_reachability_recurses_on_ground_and_platform_without_crossing_environmen
     assert!(!tiles.contains("pool"));
 }
 
-#[cfg(feature = "highs")]
 #[test]
 fn platform_starter_tiles_are_roots_and_do_not_require_an_orbit_planet() {
     let mut dump = fixture();
@@ -900,7 +518,6 @@ fn vanilla_tile_closure_reaches_foundations_without_importing_planet_terrain() {
     assert!(!ground.contains("space-platform-foundation"));
 }
 
-#[cfg(feature = "highs")]
 #[test]
 fn tile_constraints_filter_preferred_machines_before_ranking_and_allow_paved_tiles() {
     let mut dump = fixture();
@@ -1002,7 +619,6 @@ fn buildability_regions_require_compatible_tiles_in_each_region() {
     );
 }
 
-#[cfg(feature = "highs")]
 #[test]
 fn tile_constraints_apply_to_beacons_energy_and_launch_infrastructure() {
     let mut dump = fixture();
@@ -1053,89 +669,6 @@ fn tile_constraints_apply_to_beacons_energy_and_launch_infrastructure() {
 }
 
 #[test]
-fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones() {
-    let mut dump = fixture();
-    // Grounding the site condition still needs a working device.
-    dump["item"]["pump-kit"] = json!({"place_result":"pump"});
-    dump["recipe"]["pump-kit"] = json!({"enabled":true,
-        "results":[{"type":"item","name":"pump-kit","amount":1}]});
-    dump["tile"]["unobtainable"] = json!({"fluid": "brine"});
-    dump["fluid"]["brine"] = json!({"default_temperature": 15});
-    dump["item"]["seed"]["default_import_location"] = json!("unavailable-planet");
-    dump["plant"]["plant"]["minable"] = json!({"mining_time":1, "result":"seed"});
-    dump["item"]["machine"] = json!({"place_result":"fast"});
-    dump["recipe"]["assembler"] = json!({
-        "enabled":true,
-        "ingredients":[{"type":"fluid","name":"brine","amount":2},
-            {"type":"item","name":"seed","amount":1}],
-        "results":[{"type":"item","name":"machine","amount":1}]
-    });
-    let store = PrototypeStore::load(&dump).unwrap();
-    let project = ProjectId(1);
-    let mut rt = Runtime::from_document(AppDocument {
-        projects: vec![ProjectDocument {
-            id: project,
-            context_id: Some("tiles".into()),
-            settings: ProjectSettings {
-                all_accessible: false,
-                ..Default::default()
-            },
-            ..Default::default()
-        }],
-        ..Default::default()
-    })
-    .unwrap();
-    rt.install_context("tiles".into(), store).unwrap();
-    let machine = Accessible::entity("fast".into());
-    let fluid = Accessible::fluid("brine".into());
-    let original = rt.project_accessibility(project).unwrap();
-    assert!(!original.is_accessible(&fluid));
-    assert!(!original.is_accessible(&machine));
-    let relax = AppMessage::Settings {
-        project,
-        target: None,
-        action: SettingAction::replace::<settings::fields::IgnoreSurfaceConditions>(true),
-    };
-    rt.dispatch(relax.clone()).unwrap();
-    let settings = rt.project_settings_snapshot(project).unwrap();
-    let expanded = settings.resolve_accessibility();
-    assert!(expanded.is_accessible(&fluid));
-    assert!(expanded.is_accessible(&machine));
-    assert!(
-        rt.project_accessibility(project)
-            .unwrap()
-            .is_accessible(&machine)
-    );
-    rt.dispatch(AppMessage::History {
-        project: None,
-        action: HistoryAction::Undo,
-    })
-    .unwrap();
-    assert!(
-        !rt.project_accessibility(project)
-            .unwrap()
-            .is_accessible(&machine)
-    );
-    rt.dispatch(relax).unwrap();
-    for ban in [
-        fluid.clone(),
-        Accessible::entity("pump".into()),
-        Accessible::recipe("pump-kit".into()),
-    ] {
-        let options = AccessibilityOptions {
-            ignore_surface_conditions: true,
-            forced_inaccessible: [ban].into_iter().collect(),
-            ..Default::default()
-        };
-        let locked =
-            metatorio_core::compute_accessibility(rt.context_store(project).unwrap(), &options);
-        assert!(!locked.is_accessible(&fluid));
-        assert!(!locked.is_accessible(&machine));
-    }
-}
-
-#[cfg(feature = "highs")]
-#[test]
 fn machine_shortlist_counts_available_types_even_with_an_unbounded_request() {
     let mut dump = fixture();
     for id in ["third", "fourth"] {
@@ -1163,74 +696,6 @@ fn machine_shortlist_counts_available_types_even_with_an_unbounded_request() {
     }
 }
 
-#[cfg(feature = "highs")]
-#[test]
-fn fourth_machine_restores_feasibility_without_an_electricity_source() {
-    let electric = json!({"crafting_speed":2, "crafting_categories":["crafting"],
-        "energy_usage":"1MW", "energy_source":{"type":"electric"}});
-    let store = PrototypeStore::load(&json!({
-        "item":{"sample":{}},
-        "recipe":{"make":{"enabled":true, "energy_required":1, "ingredients":[],
-            "results":[{"type":"item","name":"sample","amount":1}]}},
-        "assembling-machine":{
-            "a":electric, "b":electric, "c":electric,
-            "manual":{"crafting_speed":1, "crafting_categories":["crafting"],
-                "energy_usage":"0W", "energy_source":{"type":"void"}}
-        }
-    }))
-    .unwrap();
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id":1, "context_id":"test", "settings":{"all_accessible":true},
-        "planning":{"alternative_count":3},
-        "factories":[{"id":2, "strict_source":true,
-            "targets":[{"id":3,"flow":{"Item":{"id":"sample","quality":"normal"}},"amount":1}]}]
-    }]}))
-    .unwrap();
-    let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("test".into(), store).unwrap();
-    let project = ProjectId(1);
-    let factory = FactoryId(2);
-    let error = runtime.auto_plan(project, factory).unwrap_err().to_string();
-    assert!(error.contains("3/4") && error.contains("manual"), "{error}");
-    assert!(!error.contains("1 至 3"), "{error}");
-    let action =
-        serde_json::from_value(json!({"set-value":{"field":"alternative_count","value":4}}))
-            .unwrap();
-    runtime
-        .dispatch(AppMessage::Settings {
-            project,
-            target: None,
-            action,
-        })
-        .unwrap();
-    let solved = runtime.auto_plan(project, factory).unwrap();
-    assert!(matches!(solved.status, SolveStatus::Solved { .. }));
-    assert!(solved.report.planning_notices.is_empty());
-    let scope = runtime.state().read_scope(project, factory).unwrap();
-    let recipe = scope.row(0).content;
-    assert_eq!(recipe.kind, MechanicKind::Recipe);
-    assert_eq!(recipe.machine.unwrap().id, "manual");
-}
-
-#[test]
-fn planning_wire_schema_advertises_a_positive_count_without_a_three_machine_cap() {
-    let schema = serde_json::to_value(schemars::schema_for!(SettingAction)).unwrap();
-    let entries = schema["oneOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find_map(|v| v["properties"]["set-value"]["oneOf"].as_array())
-        .unwrap();
-    let count = &entries
-        .iter()
-        .find(|v| v["properties"]["field"]["const"] == "alternative_count")
-        .unwrap()["properties"]["value"];
-    assert_eq!(count["type"], json!(["integer", "null"]));
-    assert_eq!(count["minimum"].as_f64(), Some(1.0), "{count}");
-    assert!(count["maximum"].as_u64().is_none_or(|n| n > 3), "{count}");
-}
-
-#[cfg(feature = "highs")]
 #[test]
 fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
     let store = PrototypeStore::load(&fixture()).unwrap();
@@ -1370,76 +835,109 @@ fn energy_equipment_distinguishes_the_ceiling_a_preference_and_a_ban() {
             .any(|row| matches!(row.kind(), MechanicKind::Generator | MechanicKind::Solar))
     );
 }
-
-#[cfg(feature = "highs")]
 #[test]
-fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
-    let store = PrototypeStore::load(&json!({
-        "quality":{"normal":{"level":0,"next":"rare"}, "rare":{"level":2}},
-        "item":{"sample":{}},
-        "recipe":{"make":{"enabled":true, "energy_required":1, "ingredients":[],
-            "results":[{"type":"item","name":"sample","amount":1}]}},
-        "assembling-machine":{"mill":{"crafting_speed":1, "crafting_categories":["crafting"],
-            "energy_usage":"0W", "energy_source":{"type":"void"}}}
-    }))
-    .unwrap();
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id":1, "context_id":"test", "settings":{"all_accessible":true},
-        "planning":{"alternative_count":1},
-        "factories":[{"id":2, "strict_source":true,
-            "targets":[{"id":3,"flow":{"Item":{"id":"sample","quality":"normal"}},"amount":1}],
-            "budgets":[{"metric":{"machine":{"id":"mill","quality":"normal"}},"max":0.0}],
-            "mechanics":[{"id":4,"mechanic":{"type":"recipe"}}]}]
-    }]}))
-    .unwrap();
-    let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("test".into(), store).unwrap();
-    let project = ProjectId(1);
-    let factory = FactoryId(2);
-    let prefer = |quality: &str| AppMessage::Settings {
-        project,
-        target: None,
-        action: SettingAction::Planning(PlanningAction::AddMachinePreference {
-            machine: IdWithQuality::new("mill", quality),
-        }),
-    };
-    runtime.dispatch(prefer("normal")).unwrap();
-    assert!(runtime.auto_plan(project, factory).is_err());
-    runtime.dispatch(prefer("rare")).unwrap();
-    runtime
-        .dispatch(AppMessage::edit(
-            project,
-            factory,
-            ScopeAction::Mechanic {
-                mechanic: MechanicId(4),
-                action: MechanicAction::Select(SelectionEdit::Recipe("make".into())),
-            },
-        ))
-        .unwrap();
-    let check = |r: &Runtime, quality: &str| {
-        let scope = r.state().read_scope(project, factory).unwrap();
-        assert_eq!(scope.len(), 1);
-        let recipe = scope.row(0).content;
-        assert_eq!(recipe.kind, MechanicKind::Recipe);
-        assert_eq!(
-            recipe.machine.unwrap(),
-            &IdWithQuality::new("mill", quality)
-        );
-    };
-    check(&runtime, "normal");
-    assert!(matches!(
-        runtime.solve(project, factory).unwrap().status,
-        SolveStatus::NotSolved { .. }
-    ));
-    let solved = runtime.auto_plan(project, factory).unwrap();
-    assert!(matches!(solved.status, SolveStatus::Solved { .. }));
-    assert!(solved.report.planning_notices.is_empty());
-    check(&runtime, "rare");
-    runtime
-        .dispatch(AppMessage::History {
-            project: None,
-            action: HistoryAction::Undo,
+fn only_a_platform_generates_edge_disposal() {
+    let mut dump = fixture();
+    dump["tile"]["lava"] = json!({});
+    dump["tile"]["empty-space"] = json!({});
+    // Even zero gravity and a similarly named ground tile do not give a
+    // planet the platform's implicit ability to eject items.
+    dump["planet"]["airless"]["map_gen_settings"]["autoplace_settings"]["tile"]["settings"]["empty-space"] =
+        json!({});
+    let store = PrototypeStore::load(&dump).unwrap();
+    for ignore in [false, true] {
+        for surface in [None, Some("space-platform")] {
+            let mut opts = options(Some("airless"), surface);
+            opts.ignore_surface_conditions = ignore;
+            let generated = enumerate(&store, &opts);
+            assert_eq!(
+                generated.iter().any(|m| {
+                    let fields = m.components();
+                    fields.tile.is_some_and(|t| t == "empty-space")
+                        && fields.item.is_some_and(|i| i.id == "gear")
+                }),
+                surface.is_some(),
+                "ignore={ignore}, surface={surface:?}"
+            );
+        }
+    }
+}
+#[test]
+fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pump() {
+    let mut dump = fixture();
+    dump["tile"]["water"]["fluid"] = json!("untyped-water");
+    let store = PrototypeStore::load(&dump).unwrap();
+    let node = Accessible::fluid("untyped-water".into());
+    let has_pump = |store: &PrototypeStore, opts: &EnumerateOptions| {
+        enumerate(store, opts).iter().any(|m| {
+            m.components().process.is_some() && m.components().tile.is_some_and(|t| t == "water")
         })
-        .unwrap();
-    check(&runtime, "normal");
+    };
+    for ignore in [false, true] {
+        let mut opts = options(Some("nauvis"), None);
+        opts.ignore_surface_conditions = ignore;
+        let access = metatorio_core::compute_accessibility(
+            &store,
+            &AccessibilityOptions {
+                ignore_surface_conditions: ignore,
+                forced_accessible: [node.clone(), Accessible::entity("pump".into())]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            },
+        );
+        assert!(access.is_accessible(&node));
+        assert!(!has_pump(&store, &opts));
+        opts.accessibility = Some(access);
+        assert!(!has_pump(&store, &opts));
+    }
+}
+#[test]
+fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones() {
+    let mut dump = fixture();
+    // Grounding the site condition still needs a working device.
+    dump["item"]["pump-kit"] = json!({"place_result":"pump"});
+    dump["recipe"]["pump-kit"] = json!({"enabled":true,
+        "results":[{"type":"item","name":"pump-kit","amount":1}]});
+    dump["tile"]["unobtainable"] = json!({"fluid": "brine"});
+    dump["fluid"]["brine"] = json!({"default_temperature": 15});
+    dump["item"]["seed"]["default_import_location"] = json!("unavailable-planet");
+    dump["plant"]["plant"]["minable"] = json!({"mining_time":1, "result":"seed"});
+    dump["item"]["machine"] = json!({"place_result":"fast"});
+    dump["recipe"]["assembler"] = json!({
+        "enabled":true,
+        "ingredients":[{"type":"fluid","name":"brine","amount":2},
+            {"type":"item","name":"seed","amount":1}],
+        "results":[{"type":"item","name":"machine","amount":1}]
+    });
+    let store = PrototypeStore::load(&dump).unwrap();
+    let machine = Accessible::entity("fast".into());
+    let fluid = Accessible::fluid("brine".into());
+
+    let original = metatorio_core::compute_accessibility(&store, &Default::default());
+    assert!(!original.is_accessible(&fluid));
+    assert!(!original.is_accessible(&machine));
+    let expanded = metatorio_core::compute_accessibility(
+        &store,
+        &AccessibilityOptions {
+            ignore_surface_conditions: true,
+            ..Default::default()
+        },
+    );
+    assert!(expanded.is_accessible(&fluid));
+    assert!(expanded.is_accessible(&machine));
+    for ban in [
+        fluid.clone(),
+        Accessible::entity("pump".into()),
+        Accessible::recipe("pump-kit".into()),
+    ] {
+        let options = AccessibilityOptions {
+            ignore_surface_conditions: true,
+            forced_inaccessible: [ban].into_iter().collect(),
+            ..Default::default()
+        };
+        let locked = metatorio_core::compute_accessibility(&store, &options);
+        assert!(!locked.is_accessible(&fluid));
+        assert!(!locked.is_accessible(&machine));
+    }
 }

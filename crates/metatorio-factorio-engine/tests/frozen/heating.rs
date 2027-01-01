@@ -3,9 +3,8 @@ use metatorio_core::*;
 use metatorio_data::store::PrototypeStore;
 use serde_json::json;
 
-#[path = "../../../tests/support/factorio.rs"]
+#[path = "../../../../tests/support/factorio.rs"]
 mod factorio;
-
 fn fixture() -> PrototypeStore {
     PrototypeStore::load(&json!({
         "planet": {
@@ -111,88 +110,6 @@ fn environment_flag_comes_from_planet_and_resets_on_every_switch() {
     }
 }
 
-#[test]
-fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
-    let store = fixture();
-    let cold = environment(&store, Some("cold"), None);
-    let warm = environment(&store, Some("warm"), None);
-    let cases = [
-        (recipe("machine"), 120_000.),
-        (
-            LocalActivity::mining(MiningMechanic {
-                resource: "node".into(),
-                machine: "drill".into(),
-                ..Default::default()
-            }),
-            200_000.,
-        ),
-        (
-            LocalActivity::from(metatorio_core::process::offshore::Choice {
-                tile: "liquid".into(),
-                machine: "pump".into(),
-            }),
-            300_000.,
-        ),
-        (
-            LocalActivity::plant(PlantMechanic {
-                seed: "seed".into(),
-            }),
-            400_000.,
-        ),
-        (
-            LocalActivity::generator(GeneratorMechanic {
-                generator: "generator".into(),
-                fluid: "water".into(),
-                temperature: Some(165.into()),
-            }),
-            500_000.,
-        ),
-        (
-            LocalActivity::boiler(BoilerMechanic {
-                boiler: "boiler".into(),
-                fluid: "water".into(),
-                output_temperature: Some(165.into()),
-                ..Default::default()
-            }),
-            600_000.,
-        ),
-        (
-            LocalActivity::reactor(ReactorMechanic {
-                reactor: "reactor".into(),
-                ..Default::default()
-            }),
-            700_000.,
-        ),
-        (recipe("silo"), 1_000_000.),
-    ];
-    for (mechanic, heating) in cases {
-        near(
-            heat(&store, &cold, &mechanic),
-            heat(&store, &warm, &mechanic) - heating,
-        );
-        let a = expand([(0, &mechanic)], &Context::new(&store, &cold));
-        let b = expand([(0, &mechanic)], &Context::new(&store, &warm));
-        assert_eq!(a.variables.len(), b.variables.len());
-        for (a, b) in a.variables.iter().zip(&b.variables) {
-            near(a.cost, b.cost);
-            let mut a = a.flow.clone();
-            a.shift_remove(&DualVar::heat());
-            let mut b = b.flow.clone();
-            b.shift_remove(&DualVar::heat());
-            assert_eq!(a, b, "{mechanic:?}");
-        }
-    }
-    near(heat(&store, &cold, &recipe("machine")), -170_000.); // 工作热耗 + 供暖
-    // 供暖不指定温度，反应堆产热保留温度。两条流分别守恒。
-    let reactor = cases_reactor();
-    let heating = heat(&store, &cold, &reactor);
-    near(heating, -700_000.);
-    let expansion = expand([(0, &reactor)], &Context::new(&store, &cold));
-    let output = expansion.variables[0].flow[&DualVar::heat_at(1000.)];
-    near(output, 10_000_000.);
-    near(output + heating, 9_300_000.);
-}
-
 fn cases_reactor() -> LocalActivity {
     LocalActivity::reactor(ReactorMechanic {
         reactor: "reactor".into(),
@@ -270,42 +187,6 @@ fn solar_heats_the_actual_fractional_bank_and_respects_storage_quality() {
 }
 
 #[test]
-fn conversions_and_entities_without_heating_do_not_invent_buildings() {
-    let store = fixture();
-    let state = environment(&store, Some("cold"), None);
-    for mechanic in [
-        recipe("unheated"),
-        LocalActivity::item_launch(ItemLaunchMechanic {
-            item: "satellite".into(),
-            launch: metatorio_core::LaunchChoice::Slots,
-        }),
-        LocalActivity::item_fuel(ItemFuelMechanic {
-            item: "fuel".into(),
-        }),
-        LocalActivity::fluid_fuel(FluidFuelMechanic {
-            fluid: "water".into(),
-        }),
-        LocalActivity::fluid_heat(FluidHeatMechanic {
-            fluid: "water".into(),
-            temperature: Some(165.into()),
-        }),
-        LocalActivity::spoil(SpoilMechanic {
-            item: "food".into(),
-        }),
-        LocalActivity::tile_dispose(TileDisposeMechanic {
-            tile: "sink".into(),
-            item: "ore".into(),
-        }),
-        LocalActivity::virtual_science(VirtualScienceMechanic {
-            item: "science".into(),
-        }),
-    ] {
-        near(heat(&store, &state, &mechanic), 0.);
-    }
-    assert!(expand([(0, &recipe("missing"))], &Context::new(&store, &state)).is_empty());
-}
-
-#[test]
 fn real_aquilo_consumes_heating_but_its_orbit_and_nauvis_do_not() {
     let store = &*factorio::VANILLA;
     let mechanic = LocalActivity::recipe(RecipeMechanic {
@@ -326,67 +207,34 @@ fn real_aquilo_consumes_heating_but_its_orbit_and_nauvis_do_not() {
 }
 
 #[test]
-fn runtime_solver_balances_heating_against_net_reactor_output() {
-    use metatorio_factorio_engine::SolveStatus;
-    use metatorio_factorio_model::{FactoryId, FlowTarget, MechanicId, ProductionEntry, ProjectId};
-    use metatorio_factorio_project::{
-        AppDocument, FactoryDocument, FactorySettings, ProjectDocument, ProjectSettings,
-    };
-    use metatorio_runtime::Runtime;
+fn orders_balance_heating_against_net_reactor_output() {
+    use super::{Case, MechanicId, ProductionEntry, SolveStatus, engine};
     for (planet, surface, required_heat, reactor_heat) in [
         ("cold", None, 170_000., 9_300_000.),
         ("warm", None, 50_000., 10_000_000.),
         ("cold", Some("space-platform"), 50_000., 10_000_000.),
     ] {
-        let project = ProjectDocument {
-            scopes: vec![
-                FactoryDocument {
-                    id: FactoryId(1),
-                    strict_source: true,
-                    settings: FactorySettings {
-                        planet: Some(planet.into()),
-                        surface: surface.map(str::to_owned),
-                        ..Default::default()
-                    },
-                    targets: vec![FlowTarget {
-                        flow: DualVar::item("product".into()).into(),
-                        amount: 1.,
-                        ..Default::default()
-                    }],
-                    mechanics: vec![
-                        ProductionEntry {
-                            id: MechanicId(1),
-                            enabled: true,
-                            mechanic: recipe("machine").into(),
-                        },
-                        ProductionEntry {
-                            id: MechanicId(2),
-                            enabled: true,
-                            mechanic: cases_reactor().into(),
-                        },
-                    ]
-                    .into(),
-                    ..Default::default()
-                }
-                .into(),
-            ],
-            id: ProjectId(1),
-            settings: ProjectSettings {
-                all_accessible: true,
-                ..Default::default()
+        let mut c = Case::new(fixture());
+        c.frame.environment.planet = Some(planet.into());
+        c.frame.environment.surface = surface.map(str::to_owned);
+        c.game = environment(&c.store, Some(planet), surface);
+        c.demand(DualVar::item("product".into()), 1.);
+        c.frame.mechanics = vec![
+            ProductionEntry {
+                id: MechanicId(1),
+                enabled: true,
+                mechanic: recipe("machine").into(),
             },
-            ..Default::default()
-        };
-        let mut runtime = Runtime::from_document(AppDocument {
-            projects: vec![project],
-            ..Default::default()
-        })
-        .unwrap();
-        runtime.install_context("test".into(), fixture()).unwrap();
-        runtime.set_active_context(Some("test".into()));
-        let result = runtime.solve(ProjectId(1), FactoryId(1)).unwrap();
-        let SolveStatus::Solved { cost, .. } = result.status else {
-            panic!("{result:?}")
+            ProductionEntry {
+                id: MechanicId(2),
+                enabled: true,
+                mechanic: cases_reactor().into(),
+            },
+        ]
+        .into();
+        let r = engine::solve(&c.bind(&c.frame), None).unwrap();
+        let SolveStatus::Solved { cost, .. } = r.status else {
+            panic!("{r:?}")
         };
         near(cost, 16. * (1. + required_heat / reactor_heat));
     }

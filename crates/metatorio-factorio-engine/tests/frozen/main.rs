@@ -20,7 +20,9 @@ use std::sync::LazyLock;
 
 mod budgets;
 mod fluid_energy;
+mod heating;
 mod pricing;
+mod sites;
 
 mod services;
 static SERVICES: LazyLock<Games> = LazyLock::new(services::games);
