@@ -252,7 +252,7 @@ impl SettingField for OrbitalLinks {
 
 pub struct ProcessFilters;
 impl SettingField for ProcessFilters {
-    type Value = Vec<document::ProcessFilter>;
+    type Value = Vec<metatorio_factorio_catalog::processes::ProcessFilter>;
     const DEFINITION: Definition<Self::Value> = Definition::<Self::Value>::builtin(
         "process_filters",
         "工作点限制",

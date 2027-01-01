@@ -1,11 +1,12 @@
 use super::*;
 use metatorio_core::{LaunchChoice, Location, Resource, Temperature};
+use metatorio_factorio_catalog::processes::{
+    Declaration, Facet, Manifest, Place, Process, compiled_provider,
+};
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::{
     MechanicAction as Edit, MechanicKind as Kind, NewMechanic, SelectionEdit as Select,
-    TemperatureEdit,
-    factorio::processes::{Declaration, Facet, Manifest, Place, Process, compiled_provider},
-    suggestion::Recommendations,
+    TemperatureEdit, suggestion::Recommendations,
 };
 use serde_json::json;
 

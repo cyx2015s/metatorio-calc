@@ -2,6 +2,8 @@
 //! never its expansion: two rows may require different interpolation ends.
 use super::{FactorioEditor, ensure_context_for_project_offlock, with_runtime};
 use metatorio_core::mechanic::{ComponentValues, MechanicComponents};
+use metatorio_factorio_catalog::prototype::DeviceControls;
+use metatorio_runtime::editor::PreviewRows;
 pub use metatorio_runtime::editor::{MechanicColumn, MechanicPreview};
 #[cfg(test)]
 use metatorio_runtime::universe;
@@ -13,7 +15,6 @@ use metatorio_runtime::{
     state::read::{ReadRow, ReadScope},
 };
 use metatorio_runtime::{FactoryId, InputVersion, validate};
-use metatorio_runtime::{editor::PreviewRows, prototype::DeviceControls};
 use std::sync::Arc;
 
 #[cfg(test)]

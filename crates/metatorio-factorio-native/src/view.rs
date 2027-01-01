@@ -3,7 +3,7 @@
 use crate::session::{Dialog, Session};
 use egui::{Context, Ui};
 use metatorio_game_native::{Editor, History, Interaction};
-use metatorio_runtime::{AppMessage, ApplicationAction, HistoryAction, ProjectId, factorio};
+use metatorio_runtime::{AppMessage, ApplicationAction, HistoryAction, ProjectId};
 use metatorio_workspace::{DocumentHost, GameDocumentTicket, TabId};
 use std::{path::PathBuf, sync::Arc};
 
@@ -21,7 +21,7 @@ impl Projects {
         }
     }
     pub fn mount(self) -> (&'static str, Box<dyn Editor>) {
-        (factorio::ID, Box::new(self))
+        (metatorio_factorio_catalog::ID, Box::new(self))
     }
     fn dialog(&mut self, dialog: Dialog) {
         if let Some(path) = (self.pick)(&dialog) {
@@ -45,7 +45,7 @@ impl Editor for Projects {
     fn poll(&mut self, ctx: &Context) -> Result<Option<TabId>, String> {
         self.session.poll(ctx)?;
         Ok(self.session.opened.take().map(|project| TabId {
-            game: factorio::ID.into(),
+            game: metatorio_factorio_catalog::ID.into(),
             id: project.0.to_string(),
         }))
     }

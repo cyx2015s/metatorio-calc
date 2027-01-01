@@ -15,7 +15,7 @@ use metatorio_games::Capability;
 pub struct Network;
 
 impl Capability for Network {
-    const GAME: &'static str = crate::factorio::ID;
+    const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "network";
     type Provider = Partition;
 }

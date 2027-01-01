@@ -6,7 +6,7 @@ use metatorio_games::{Capability, Empty, Operation, Provider, ReportView, Select
 use metatorio_runtime::{
     MechanicId, SolveStatus,
     analysis::Resource,
-    factorio::{self, Project, labels},
+    factorio::{Project, labels},
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 pub struct Startup;
 
 impl Capability for Startup {
-    const GAME: &'static str = factorio::ID;
+    const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "startup";
     type Provider = dyn Fn(&Project) -> Result<Report, String> + Send + Sync;
 }

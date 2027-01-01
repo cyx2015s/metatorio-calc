@@ -1,7 +1,7 @@
 //! Shared data returned by prototype browsers. The edit path always reads
 //! EditorFacts from the pinned catalog, never from a presentation provider.
-use crate::prototype::EditorFacts;
 use metatorio_core::planet::TileCapabilities;
+use metatorio_factorio_catalog::prototype::EditorFacts;
 use serde::Serialize;
 
 use ecs_app::App;

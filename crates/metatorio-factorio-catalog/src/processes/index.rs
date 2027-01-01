@@ -1,6 +1,27 @@
 //! A filter describes a subset of the installed operating points. Offsets
 //! refer only to this catalog's Processes::modes order, never to saved keys.
-use crate::ProcessFilter;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+/// 同一工作点必须满足该来源的全部维度。来源版本、键和值均按原文匹配。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessFilter {
+    pub provider: String,
+    pub revision: u32,
+    #[serde(deserialize_with = "process_facets")]
+    #[cfg_attr(feature = "specta", specta(type = BTreeMap<String, String>))]
+    pub facets: BTreeMap<String, String>,
+}
+
+fn process_facets<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    // A repeated key must not silently replace an earlier restriction.
+    BTreeMap::deserialize(metatorio_json::unique_value(d)?).map_err(serde::de::Error::custom)
+}
+
 use metatorio_core::Processes;
 use metatorio_data::store::{AIndexMap, Projection, PrototypeStore};
 

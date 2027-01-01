@@ -1,9 +1,10 @@
 //! One installation per reader. Combine native declarations with optional
 //! host passes before ordering them, and bind the settings before importing
 //! the first project. A loader never accepts a caller-supplied context ID.
-use super::{CatalogPass, CatalogPasses, Project, Selection};
+use super::{Project, Selection};
 use crate::{ProjectImport, settings::InspectionRegistry};
 use ecs_app::Slots;
+use metatorio_factorio_catalog::CatalogPasses;
 use metatorio_games::Games;
 
 pub struct ProjectLoader {
@@ -94,12 +95,7 @@ impl ProjectLoader {
         add_fields: impl FnOnce(&mut InspectionRegistry) -> Result<(), String>,
     ) -> Result<Self, String> {
         games.prepare::<Project>(|imports| {
-            for pass in imports.take::<dyn CatalogPass>() {
-                host.provide::<dyn CatalogPass>(pass)?;
-            }
-            for producer in imports.take::<super::processes::Registration>() {
-                host.provide::<super::processes::Registration>(producer)?;
-            }
+            CatalogPasses::transfer(imports, host)?;
             for field in imports.take::<InspectionRegistry>() {
                 host.provide::<InspectionRegistry>(field)?;
             }

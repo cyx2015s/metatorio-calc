@@ -20,7 +20,7 @@ pub use metatorio_data::dump::{Parsed, parse, read_rules};
 
 pub fn parse_with(
     raw: &[u8],
-    passes: &metatorio_runtime::factorio::CatalogPasses,
+    passes: &metatorio_factorio_catalog::CatalogPasses,
 ) -> Result<Parsed, String> {
     metatorio_data::dump::parse_with(raw, |b| passes.attach(b))
 }

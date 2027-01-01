@@ -18,7 +18,7 @@ pub use variants::{Equipment, Variants};
 pub struct Candidates;
 
 impl Capability for Candidates {
-    const GAME: &'static str = crate::factorio::ID;
+    const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "candidates";
     type Provider = dyn Generator;
 }

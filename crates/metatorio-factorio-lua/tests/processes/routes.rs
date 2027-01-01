@@ -1,13 +1,10 @@
 //! Replace the installed route provider. The order has no selected modes,
 //! no launch capacity for sale, and two physically different rocket grades.
 use super::{import, install, near, reopen, script, select_providers};
+use metatorio_factorio_catalog::processes::{DualVar, Location, Resource};
 use metatorio_games::Preference;
 use metatorio_runtime::{
-    FactoryId, ProjectId, Runtime, ScopedSolution, SolveStatus,
-    factorio::{
-        Project,
-        processes::{DualVar, Location, Resource},
-    },
+    FactoryId, ProjectId, Runtime, ScopedSolution, SolveStatus, factorio::Project,
     solve::PlanMethod,
 };
 use serde_json::{Value, json};

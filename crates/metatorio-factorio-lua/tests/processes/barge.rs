@@ -1,13 +1,9 @@
 use super::{DualVar, ResourceId, import, install, near, reopen, select_providers};
+use metatorio_factorio_catalog::processes::{Location, Resource};
 use metatorio_games::{Games, Preference};
 use metatorio_runtime::{
     AppMessage, Diagnostic, FactoryId, ProjectId, Runtime, ScopedSolution, SettingAction,
-    SettingValue, SolveStatus,
-    factorio::{
-        Project,
-        processes::{Location, Resource},
-    },
-    settings::fields::AllAccessible,
+    SettingValue, SolveStatus, factorio::Project, settings::fields::AllAccessible,
     solve::FailureReason,
 };
 use serde_json::{Value, json};

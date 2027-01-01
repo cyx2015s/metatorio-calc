@@ -6,6 +6,7 @@ use ecs_app::App;
 
 #[cfg(feature = "browser")]
 pub use metatorio_factorio_browser::install as install_browser;
+pub use metatorio_factorio_catalog::processes::extend as extend_processes;
 #[cfg(feature = "marginals")]
 pub use metatorio_factorio_insights::prices::install as install_marginals;
 #[cfg(feature = "lua")]
@@ -14,9 +15,9 @@ pub use metatorio_factorio_lua::install_processes;
 pub use metatorio_factorio_recommend::install as install_recommend;
 #[cfg(not(feature = "highs"))]
 pub use metatorio_runtime::factorio::install_base as install_core;
+pub use metatorio_runtime::factorio::install_base;
 #[cfg(feature = "highs")]
 pub use metatorio_runtime::factorio::{install as install_core, install_pricing};
-pub use metatorio_runtime::factorio::{install_base, processes::extend as extend_processes};
 
 #[cfg(feature = "network")]
 pub fn install_network(app: &mut App) {

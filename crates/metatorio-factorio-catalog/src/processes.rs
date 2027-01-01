@@ -10,17 +10,16 @@
 //! registration, without enumerating the item catalog at import.
 
 mod index;
-mod search;
 pub use index::{
-    CatalogAxis, CatalogSource, CatalogValue, ProcessCatalog, ProcessMatches, ResolvedFilter,
+    CatalogAxis, CatalogSource, CatalogValue, ProcessCatalog, ProcessFilter, ProcessMatches,
+    ResolvedFilter,
 };
-pub use search::ProcessSearch;
 
 use ecs_app::{App, Slot};
 pub use metatorio_core::process::{
-    Connection, Connections, Declaration, Facet, FixedPair, Inventory, ItemRoute, Manifest, Mechanism,
-    Physical, Place, Process, ProcessPort, Relation, RouteCharges, RouteEnd, RoutePort, Support,
-    exact_amount,
+    Connection, Connections, Declaration, Facet, FixedPair, Inventory, ItemRoute, Manifest,
+    Mechanism, Physical, Place, Process, ProcessPort, Relation, RouteCharges, RouteEnd, RoutePort,
+    Support, exact_amount,
 };
 use metatorio_core::process::{Family, standard};
 pub use metatorio_core::{

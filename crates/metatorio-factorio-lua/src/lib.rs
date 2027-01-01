@@ -7,13 +7,13 @@ use metatorio_data::{
     SpaceConnectionComponent, TechnologyComponent, TileComponent,
     store::{PrototypeCatalog, PrototypeGroup},
 };
-use metatorio_games::Provider;
-use metatorio_lua::catalog::Compiler;
-use metatorio_runtime::factorio::processes::{
+use metatorio_factorio_catalog::processes::{
     Declaration, Dimensions, DualVar, Facet, IdWithQuality, Inventory, ItemRoute, Location,
     Manifest, Process, ProcessPort, Resource, ResourceId, RouteEnd, Temperature, compiled_provider,
     exact_amount as scalar,
 };
+use metatorio_games::Provider;
+use metatorio_lua::catalog::Compiler;
 use serde::Deserialize;
 use serde_json::{Number, Value, json};
 use std::path::Path;

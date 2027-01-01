@@ -3,7 +3,7 @@
 use super::{Field, Filters, ProcessCatalog, PrototypeStore, Ui};
 use crate::editor::WARN;
 use egui::Button;
-use metatorio_runtime::ProcessFilter;
+use metatorio_factorio_catalog::processes::ProcessFilter;
 use std::collections::BTreeMap;
 
 #[derive(Default)]

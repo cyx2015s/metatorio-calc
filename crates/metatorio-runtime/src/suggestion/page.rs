@@ -1,7 +1,7 @@
 //! Page a provider's actual sequence. Keep duplicate presets and distinct
 //! roles. A skipped frozen point need not construct a command or notes.
 use super::{Recommendations, Suggestion, Suggestions};
-use crate::{MechanicAction as Edit, SelectionEdit, factorio::processes::ProcessSearch};
+use crate::{MechanicAction as Edit, SelectionEdit, editor::ProcessSearch};
 use metatorio_core::{ProcessKey, Processes, Resource, process::ProcessOption};
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;

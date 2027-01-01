@@ -8,9 +8,10 @@ use metatorio_data::{
     store::{Annotation, CatalogBuilder, PrototypeStore},
 };
 use metatorio_extensions::Extensions;
+use metatorio_factorio_catalog::CatalogPass;
 use metatorio_factorio_host::app::{self, FactorioEditor};
 use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
-use metatorio_runtime::factorio::{self, CatalogPass};
+use metatorio_runtime::factorio;
 use metatorio_runtime::solve::Runtime;
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::Arc};
@@ -70,8 +71,8 @@ fn catalog_app() -> App {
     App::new()
         .add(loaders::install)
         .add(factorio::install_game)
-        .add(factorio::processes::install_service)
-        .add(factorio::processes::install_providers)
+        .add(metatorio_factorio_catalog::processes::install_service)
+        .add(metatorio_factorio_catalog::processes::install_providers)
 }
 
 fn open(root: &Path) -> Arc<FactorioEditor> {

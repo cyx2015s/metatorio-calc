@@ -2,7 +2,7 @@
 //! editors and committing a manual choice use the same membership predicate.
 //! Recipe and resource compatibility are additional constraints on a pair.
 
-use crate::MechanicKind;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_data::{
     self as data,
     store::{PrototypeGroup, PrototypeRecord},
@@ -25,7 +25,7 @@ impl Equipment {
     /// Validate explicit choices and saved equipment against exactly the
     /// same membership rule used by the catalog. Keep missing old devices
     /// editable at the file boundary, independently of the active catalog.
-    pub(crate) fn check(&self, record: PrototypeRecord<'_>) -> Result<(), String> {
+    pub fn check(&self, record: PrototypeRecord<'_>) -> Result<(), String> {
         if self.accepts(record) {
             Ok(())
         } else if self.kind == Reactor && has::<data::ReactorComponent>(record) {

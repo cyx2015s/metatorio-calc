@@ -55,7 +55,7 @@ async fn check_editor(host: &Arc<FactorioEditor>) {
     let facts = app::editor_facts(
         host.as_ref(),
         "press".into(),
-        metatorio_runtime::prototype::EditorTarget::Device {
+        metatorio_factorio_catalog::prototype::EditorTarget::Device {
             kind: metatorio_runtime::MechanicKind::Recipe,
             fluid: None,
         },
@@ -194,7 +194,7 @@ fn the_reader_type_determines_which_editor_can_mount() {
 
     struct Viewer(usize);
     impl Document for Viewer {
-        const GAME: &'static str = factorio::ID;
+        const GAME: &'static str = metatorio_factorio_catalog::ID;
         type Selection = Empty;
         type Solve = Empty;
 
@@ -219,7 +219,10 @@ fn the_reader_type_determines_which_editor_can_mount() {
         document: "sample",
         data: None,
     };
-    let reader = extensions.games().open(factorio::ID, source, "{}").unwrap();
+    let reader = extensions
+        .games()
+        .open(metatorio_factorio_catalog::ID, source, "{}")
+        .unwrap();
     assert_eq!(reader.run(None, None, "{}").unwrap().result, 6);
     assert!(FactorioEditor::with_extensions(extensions).is_err());
 }

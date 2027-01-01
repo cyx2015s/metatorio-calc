@@ -672,7 +672,7 @@ fn status(
         .unwrap()
         .tabs
         .into_iter()
-        .find(|t| t.game == metatorio_runtime::factorio::ID && t.id == project.0.to_string())
+        .find(|t| t.game == metatorio_factorio_catalog::ID && t.id == project.0.to_string())
         .unwrap()
 }
 

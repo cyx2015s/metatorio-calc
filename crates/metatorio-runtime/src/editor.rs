@@ -16,7 +16,9 @@ use metatorio_data::store::PrototypeGroup as Group;
 use serde::Serialize;
 
 mod preview;
+mod search;
 pub use preview::{MechanicColumn, MechanicPreview, PreviewRows, UnitExpansion};
+pub use search::ProcessSearch;
 mod site;
 pub use site::ProcessSite;
 
@@ -249,7 +251,7 @@ impl Form {
         let query = Some(Pick::Prototype(role));
         let (label, title, catalog, picker) = match role {
             Machine => {
-                let device = crate::prototype::equipment(self.kind)
+                let device = metatorio_factorio_catalog::prototype::equipment(self.kind)
                     .expect("device selector needs a catalog");
                 (device.label, device.title, device.catalog, query)
             }
@@ -293,7 +295,7 @@ impl Form {
         // control comes from the same declaration as initial World writes.
         const MAKE: &str = "生产加工";
         const POWER: &str = "能源与热力";
-        let machine = crate::prototype::equipment(kind);
+        let machine = metatorio_factorio_catalog::prototype::equipment(kind);
         let (group, label, caption) = match kind {
             Recipe => (MAKE, "配方", "选择配方"),
             Mining => (MAKE, "采矿", "选择资源"),

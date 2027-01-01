@@ -4,7 +4,7 @@ use ecs_app::App;
 use metatorio_games::{Capability, Editor, Provider, Selected, Service};
 use metatorio_runtime::{
     AppMessage, FactoryId, InspectionAction, SettingKey,
-    factorio::{self, Project, ScopeDraft, ScopePath},
+    factorio::{Project, ScopeDraft, ScopePath},
     settings::{Definition, InspectionRegistry, Setting, SettingField, SettingImpact},
     state::{
         DisplayAnnotation, Entity, RowAnnotation,
@@ -21,7 +21,7 @@ use std::{
 pub struct Review;
 
 impl Capability for Review {
-    const GAME: &'static str = factorio::ID;
+    const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "review";
     /// Returning None excludes a row from both lists and direct edits.
     type Provider = dyn Fn(ReadRow<'_>) -> Option<String> + Send + Sync;

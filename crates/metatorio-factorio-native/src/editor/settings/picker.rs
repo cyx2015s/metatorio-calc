@@ -52,7 +52,7 @@ impl Picker {
             }
             fields::EnumerateModules::KEY => record.component::<ModuleComponent>().is_some(),
             fields::ReactorNeighbours::KEY => {
-                metatorio_runtime::prototype::supports_reactor_neighbours(record)
+                metatorio_factorio_catalog::prototype::supports_reactor_neighbours(record)
             }
             _ => true,
         }

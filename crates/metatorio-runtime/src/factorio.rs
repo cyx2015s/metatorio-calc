@@ -3,8 +3,7 @@
 use ecs_app::App;
 use metatorio_games::{Game, Games};
 
-mod catalog;
-pub use catalog::{CatalogPass, CatalogPasses};
+use metatorio_factorio_catalog::{ID, processes};
 mod loader;
 pub use loader::ProjectLoader;
 pub mod browse;
@@ -12,12 +11,9 @@ pub mod labels;
 pub mod network;
 mod parameters;
 mod plan;
-pub mod processes;
 pub use parameters::{Parameter, Parameters};
 mod project;
 pub use project::{Answer, Project, ScopeDraft, ScopePath, Selection};
-
-pub const ID: &str = "factorio";
 
 pub fn install_game(app: &mut App) {
     app.provide::<Game>(Game::writable::<Project>(

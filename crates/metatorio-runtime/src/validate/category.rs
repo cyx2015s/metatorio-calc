@@ -50,7 +50,7 @@ pub fn allowed_machines(
     if !row.valid_shape() {
         return Err(RuntimeError::InvalidOperation("生产组件与机制类型不匹配"));
     }
-    let family = crate::prototype::equipment(row.kind)
+    let family = metatorio_factorio_catalog::prototype::equipment(row.kind)
         .ok_or(RuntimeError::InvalidOperation("该机制没有可单独更改的设备"))?;
     let mut choices: Vec<_> = if let Some(work) = row.recipe {
         let selection = work.id.as_str();
@@ -174,7 +174,7 @@ pub(super) fn check(
     row: MechanicComponents<'_>,
 ) -> Result<(), RuntimeError> {
     if let Some(machine) = row.machine.filter(|m| !m.id.is_empty())
-        && let Some(family) = crate::prototype::equipment(row.kind)
+        && let Some(family) = metatorio_factorio_catalog::prototype::equipment(row.kind)
         && let Some(record) = store.entity(&machine.id)
     {
         family

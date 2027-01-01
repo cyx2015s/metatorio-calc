@@ -83,8 +83,9 @@ fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<FactorioEditor>
 async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_exists() {
     use ecs_app::App;
     use metatorio_core::{Process, ProcessKey};
+    use metatorio_factorio_catalog::processes;
     use metatorio_games::{Games, Provider};
-    use metatorio_runtime::factorio::{self, processes};
+    use metatorio_runtime::factorio;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn item(name: &str) -> Resource {

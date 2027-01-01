@@ -4,13 +4,14 @@ use super::*;
 use ecs_app::App;
 use metatorio_core::{Accessible, IdWithQuality, ProcessKey, ProcessMechanic, process::offshore};
 use metatorio_data::store::PrototypeCatalog;
+use metatorio_factorio_catalog::processes;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::ProductionEntry;
 use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::{
     auto_plan::candidates::{Equipment, Variants},
     document::Milestone,
-    factorio::{self, processes},
+    factorio,
     solve::factory_candidates,
 };
 

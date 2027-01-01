@@ -75,7 +75,7 @@ fn an_import_parent_can_contain_sessions_and_the_cache_itself() {
             state
                 .documents()
                 .asset(
-                    metatorio_runtime::factorio::ID,
+                    metatorio_factorio_catalog::ID,
                     &catalog,
                     &metatorio_games::AssetKey::new(kind, name)
                 )

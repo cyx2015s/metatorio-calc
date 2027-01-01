@@ -1,6 +1,7 @@
 //! An explicitly selected input must be one that the device can use.
 use super::*;
 use MechanicAction::Select;
+use metatorio_factorio_catalog::prototype;
 use metatorio_runtime::FactoryId;
 
 use metatorio_runtime::SelectionEdit;

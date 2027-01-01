@@ -170,8 +170,11 @@ impl Production<'_> {
         let clear_fluid = next.fluid.is_some() && !next.has_working_fluid(Some(store));
         let clear_heat = next.heat.is_some() && switched;
         let excess = row.modules.filter(|m| !m.modules.is_empty()).and_then(|m| {
-            let slots =
-                crate::prototype::effective_module_slots(store, &machine.id, &machine.quality);
+            let slots = metatorio_factorio_catalog::prototype::effective_module_slots(
+                store,
+                &machine.id,
+                &machine.quality,
+            );
             (m.modules.len() > slots).then_some(slots)
         });
 

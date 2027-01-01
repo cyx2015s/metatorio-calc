@@ -96,7 +96,7 @@ fn custom_with(candidates: Arc<dyn Generator>, pricer: Arc<dyn Algorithm>) -> Ga
     factorio::install_services(&mut app);
     // Keep the loaded process catalog while replacing just candidate
     // generation and pricing. Changing the catalog requires a fresh import.
-    factorio::processes::install_providers(&mut app);
+    metatorio_factorio_catalog::processes::install_providers(&mut app);
     solve::planning::install_providers(&mut app);
     app.try_finish(Games::assemble).unwrap()
 }

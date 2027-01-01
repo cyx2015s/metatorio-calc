@@ -15,16 +15,14 @@ mod shore;
 
 use ecs_app::App;
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_catalog::processes::{DualVar, IdWithQuality, ResourceId, Temperature};
 use metatorio_factorio_lua::install_processes;
 use metatorio_games::{Games, Session, Source, select_providers};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     MechanicAction::Select,
     ProjectId, ProjectImport, Runtime,
-    factorio::{
-        self, ProjectLoader,
-        processes::{DualVar, IdWithQuality, ResourceId, Temperature},
-    },
+    factorio::{self, ProjectLoader},
 };
 use serde_json::{Value, json};
 use std::{

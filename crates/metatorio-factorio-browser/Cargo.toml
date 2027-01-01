@@ -6,6 +6,7 @@ publish = false
 description = "Optional Factorio prototype details and calculation provider"
 
 [dependencies]
+metatorio-factorio-catalog.workspace = true
 metatorio-browser.workspace = true
 serde = { version = "1", features = ["derive"] }
 ecs-app.workspace = true

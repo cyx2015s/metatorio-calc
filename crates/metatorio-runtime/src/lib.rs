@@ -25,7 +25,6 @@ pub use metatorio_factorio_output::flow;
 pub mod id;
 pub mod message;
 pub mod migrate;
-pub mod prototype;
 pub mod settings;
 pub mod solve;
 pub mod state;
@@ -41,8 +40,8 @@ pub use diagnostic::Diagnostic;
 pub use document::{
     AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, ExternalInput, FactoryDocument,
     FactorySettings, FlowTarget, InfiniteTechLevel, MechanicEntry, MechanicKind, MechanicRows,
-    Milestone, PlanningPreferences, ProcessFilter, ProductionEntry, ProjectDocument,
-    ProjectSettings, RecipeProductivity, TargetExpression, TargetTerm, TimeScale,
+    Milestone, PlanningPreferences, ProductionEntry, ProjectDocument, ProjectSettings,
+    RecipeProductivity, TargetExpression, TargetTerm, TimeScale,
 };
 pub use id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,

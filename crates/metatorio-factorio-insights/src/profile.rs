@@ -3,8 +3,8 @@
 //! machine. Count it once for that choice, including in a located plan.
 use ecs_app::{App, order::Node};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeGroup};
+use metatorio_factorio_catalog::CatalogPass;
 use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
-use metatorio_runtime::factorio::CatalogPass;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

@@ -90,14 +90,13 @@ impl FactorioEditor {
         let files = project_files.clone();
         let contexts = Arc::new(Mutex::new(ContextRegistry::default()));
         let catalogs = contexts.clone();
-        let runtime =
-            documents.mount(metatorio_runtime::factorio::ID, runtime, move |runtime| {
-                project_io::Projects {
-                    runtime,
-                    files,
-                    catalogs,
-                }
-            })?;
+        let runtime = documents.mount(metatorio_factorio_catalog::ID, runtime, move |runtime| {
+            project_io::Projects {
+                runtime,
+                files,
+                catalogs,
+            }
+        })?;
         Ok(Self {
             documents,
             events: Default::default(),
@@ -121,7 +120,7 @@ impl FactorioEditor {
         &self.activities
     }
 
-    pub(super) fn catalog_passes(&self) -> metatorio_runtime::factorio::CatalogPasses {
+    pub(super) fn catalog_passes(&self) -> metatorio_factorio_catalog::CatalogPasses {
         self.inspections.catalog_passes().clone()
     }
 
@@ -143,7 +142,7 @@ impl FactorioEditor {
 
     pub(crate) fn changed(&self, revision: Option<u64>) {
         self.documents
-            .changed(metatorio_runtime::factorio::ID, revision)
+            .changed(metatorio_factorio_catalog::ID, revision)
     }
     pub(super) fn tasks(&self) -> &metatorio_tasks::Tasks {
         self.documents.tasks()

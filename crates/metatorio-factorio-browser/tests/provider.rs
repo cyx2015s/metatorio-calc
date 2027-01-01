@@ -14,7 +14,9 @@ fn the_optional_provider_uses_the_same_session_contract() {
         .add(metatorio_factorio_browser::install)
         .try_finish(Games::assemble)
         .unwrap();
-    let session = games.open(factorio::ID, input(ORDERS), LOCAL).unwrap();
+    let session = games
+        .open(metatorio_factorio_catalog::ID, input(ORDERS), LOCAL)
+        .unwrap();
     let answer = session.run(Some("browse"), None, LOOKUP).unwrap();
     assert_eq!(answer.provider.as_deref(), Some("details"));
     assert_eq!(answer.result["result"]["stack_size"], 100.0);

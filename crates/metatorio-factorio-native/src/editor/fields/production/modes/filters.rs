@@ -2,7 +2,7 @@
 //! dialog. Labels may arrive after opening and never decide identity.
 use super::{CatalogLabels, ProcessKey, PrototypeStore, Ui};
 use egui::ComboBox;
-use metatorio_runtime::factorio::processes::{
+use metatorio_factorio_catalog::processes::{
     CatalogAxis, CatalogValue, ProcessCatalog, ProcessMatches,
 };
 

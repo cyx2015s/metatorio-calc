@@ -18,7 +18,7 @@ use std::sync::Arc;
 struct Batch;
 
 impl Capability for Batch {
-    const GAME: &'static str = factorio::ID;
+    const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "batch";
     type Provider = ();
 }
@@ -75,7 +75,7 @@ async fn check(position: usize, id: u64) {
     let a = open_game_document(
         &host,
         "open".into(),
-        factorio::ID.into(),
+        metatorio_factorio_catalog::ID.into(),
         json!({"schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories"]}, "projects":[{"id":1, "name":"Test",
             "scopes":[{"id":2,"name":"A"},
                       {"id":5,"name":"A","discover_sites":true}]

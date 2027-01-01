@@ -6,6 +6,7 @@ description = "Tauri commands and events for the Metatorio Factorio editor"
 license = "MIT"
 
 [dependencies]
+metatorio-factorio-catalog.workspace = true
 metatorio-workspace.workspace = true
 metatorio-core = { path = "../metatorio-core", features = ["specta"] }
 metatorio-factorio-host = { path = "../metatorio-factorio-host", default-features = false, features = ["specta"] }

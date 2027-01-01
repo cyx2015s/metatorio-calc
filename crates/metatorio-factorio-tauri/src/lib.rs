@@ -15,7 +15,7 @@ mod editor;
 mod network_png;
 mod project_files;
 
-pub use metatorio_runtime::factorio::ID as GAME;
+pub use metatorio_factorio_catalog::ID as GAME;
 
 pub use bindings::ipc;
 

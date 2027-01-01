@@ -4,12 +4,13 @@
 mod legacy;
 mod production;
 use super::{
-    AppDocument, BTreeMap, DualVar, FactoryId, PlanningPreferences, ProjectDocument, ProjectId,
+    AppDocument, DualVar, FactoryId, PlanningPreferences, ProjectDocument, ProjectId,
     ProjectSettings, default_project_name, fields,
 };
 use crate::analysis::{Indicator, Measure};
 use metatorio_games::{FileContract, FileFeatures};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use std::collections::BTreeMap;
 
 /// Kept only until import, so an old file can warn about changed semantics
 /// even when passed through `ProjectImport::into_document`. Never saved.
@@ -381,7 +382,7 @@ fn features(
         .filter(|r| parameters(r))
         .nth(shipments)
         .is_some();
-    FileFeatures::new(crate::factorio::ID)
+    FileFeatures::new(metatorio_factorio_catalog::ID)
         .uses(
             "scoped-settings",
             projects.iter().any(ProjectDocument::has_local_settings),

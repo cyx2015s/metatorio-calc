@@ -255,7 +255,7 @@ impl AutoPlanReport {
 pub struct Planning;
 
 impl Capability for Planning {
-    const GAME: &'static str = crate::factorio::ID;
+    const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "plan";
     type Provider = dyn Planner;
 }

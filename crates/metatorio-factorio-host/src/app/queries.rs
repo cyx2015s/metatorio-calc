@@ -151,16 +151,16 @@ pub async fn catalog_index(
     catalog::desktop(host, &context_id).await
 }
 
-pub use metatorio_runtime::prototype::EditorFacts;
+pub use metatorio_factorio_catalog::prototype::EditorFacts;
 #[cfg(feature = "mcp")]
-pub(crate) use metatorio_runtime::prototype::fluid_temperature_range;
+pub(crate) use metatorio_factorio_catalog::prototype::fluid_temperature_range;
 
 /// Editing is independent of the display plugin. This path needs neither
 /// locale data nor a full prototype inspection or a solved factory.
 pub async fn editor_facts(
     state: &FactorioEditor,
     context_id: String,
-    kind: metatorio_runtime::prototype::EditorTarget,
+    kind: metatorio_factorio_catalog::prototype::EditorTarget,
     name: String,
 ) -> Result<Option<EditorFacts>, String> {
     if context_id.is_empty() {

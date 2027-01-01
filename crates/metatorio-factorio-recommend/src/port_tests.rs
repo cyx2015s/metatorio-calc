@@ -450,10 +450,8 @@ fn an_impossible_catalog_inlet_hides_both_item_and_fluid_suggestions() {
 #[test]
 fn selecting_a_transfer_preserves_the_exact_inventory_and_item_quality() {
     use metatorio_core::process::{orbital_drop, orbital_export};
-    use metatorio_runtime::{
-        Runtime,
-        factorio::{self, processes::*},
-    };
+    use metatorio_factorio_catalog::processes::*;
+    use metatorio_runtime::{Runtime, factorio};
 
     let site = Location::planet("nauvis").named("dock");
     let stock = |lane: &str| Resource {
@@ -615,10 +613,8 @@ fn replay_at(
 
 #[test]
 fn overlapping_ports_can_return_or_supply_by_changing_site_or_grade() {
-    use metatorio_runtime::{
-        Runtime,
-        factorio::{self, processes::*},
-    };
+    use metatorio_factorio_catalog::processes::*;
+    use metatorio_runtime::{Runtime, factorio};
     let home = Location::planet("nauvis");
     let away = Location::planet("vulcanus");
     let stamp = DualVar::item("stamp".into());
@@ -699,13 +695,8 @@ fn overlapping_ports_can_return_or_supply_by_changing_site_or_grade() {
 fn returned_catalysts_never_claim_a_net_source_or_sink() {
     use metatorio_core::Process;
     use metatorio_data::store::PrototypeCatalog;
-    use metatorio_runtime::{
-        Runtime,
-        factorio::{
-            self,
-            processes::{self, Mechanism},
-        },
-    };
+    use metatorio_factorio_catalog::processes::{self, Mechanism};
+    use metatorio_runtime::{Runtime, factorio};
 
     struct Screen;
     impl Mechanism for Screen {

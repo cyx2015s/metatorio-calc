@@ -2,7 +2,7 @@ use super::{
     ComboBox, IdWithQuality, MechanicAction, MechanicComponents, PrototypeStore, Ui, WARN,
 };
 use metatorio_core::Fuel;
-use metatorio_runtime::prototype::{AllowedFuels, allowed_fuels};
+use metatorio_factorio_catalog::prototype::{AllowedFuels, allowed_fuels};
 
 pub(super) struct FuelDraft {
     original: Option<Fuel>,

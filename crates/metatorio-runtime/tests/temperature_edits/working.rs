@@ -204,7 +204,7 @@ fn an_unresolved_inlet_can_be_completed_but_an_explicit_bad_preset_rolls_back() 
 
 #[test]
 fn a_device_and_selected_medium_share_controls_between_live_rows_and_ipc() {
-    use metatorio_runtime::prototype::{DeviceControls, EditorTarget};
+    use metatorio_factorio_catalog::prototype::{DeviceControls, EditorTarget};
     let rt = heating(
         json!({"type":"generator","generator":{"id":"open","quality":"normal"},"fluid":"low"}),
     );

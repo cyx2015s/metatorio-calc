@@ -55,10 +55,11 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::metrics::MeasuredGrades;
 use crate::auto_plan::Enumeration;
 use crate::document::{AppDocument, InfiniteTechLevel, ProjectSettings};
-use crate::factorio::{CatalogPasses, ProjectLoader};
+use crate::factorio::ProjectLoader;
 use crate::id::{FactoryId, MechanicId, ProjectId};
 use crate::message::{AppMessage, PlanningAction, ProjectAction, RuntimeCommand};
 use crate::state::{DispatchResult, RuntimeError, RuntimeState};
+use metatorio_factorio_catalog::CatalogPasses;
 
 /// 真实生产单元各占一个变量；虚拟转换流按独立索引编号。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -382,7 +383,8 @@ impl Runtime {
         for (id, installed) in &self.contexts {
             loader
                 .catalog_passes()
-                .check_context(id, &installed.store)?;
+                .check_context(id, &installed.store)
+                .map_err(RuntimeError::InvalidValue)?;
         }
         self.state.attach_inspectors(loader.settings())?;
         self.catalog_passes = loader.catalog_passes().clone();
@@ -538,7 +540,9 @@ impl Runtime {
         context_id: String,
         prototype: PrototypeStore,
     ) -> Result<(), RuntimeError> {
-        self.catalog_passes.check_context(&context_id, &prototype)?;
+        self.catalog_passes
+            .check_context(&context_id, &prototype)
+            .map_err(RuntimeError::InvalidValue)?;
         let store = Arc::new(prototype);
         // 换了 store，之前的依赖图与可达性结果作废。
         self.invalidate_accessibility();
@@ -1603,7 +1607,7 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) 
                 recipe
                     .surface_conditions
                     .iter()
-                    .map(crate::prototype::surface_condition_text)
+                    .map(metatorio_factorio_catalog::prototype::surface_condition_text)
                     .collect::<Vec<_>>()
                     .join("、")
             );

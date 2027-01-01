@@ -289,8 +289,9 @@ fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
     use ecs_app::App;
     use metatorio_core::{Processes, process::offshore};
     use metatorio_data::store::PrototypeCatalog;
+    use metatorio_factorio_catalog::processes;
     use metatorio_games::{Games, Preference, Provider};
-    use metatorio_runtime::factorio::{self, processes};
+    use metatorio_runtime::factorio;
     #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
     struct Permit {
         site: String,

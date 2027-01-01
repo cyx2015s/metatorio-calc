@@ -18,6 +18,7 @@ clarabel = ["metatorio-runtime/clarabel"]
 soplex = ["metatorio-runtime/soplex"]
 
 [dependencies]
+metatorio-factorio-catalog.workspace = true
 ecs-app.workspace = true
 metatorio-factorio-lua = { path = "../metatorio-factorio-lua", optional = true }
 metatorio-factorio-browser = { workspace = true, optional = true }

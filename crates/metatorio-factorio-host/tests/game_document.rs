@@ -243,7 +243,11 @@ async fn native_import_warns_before_the_first_query_without_any_registered_edito
         .unwrap();
     let mut disabled = factorio::bundled();
     disabled
-        .set_preference(factorio::ID, "parameters", Preference::Disabled)
+        .set_preference(
+            metatorio_factorio_catalog::ID,
+            "parameters",
+            Preference::Disabled,
+        )
         .unwrap();
     for games in [minimal, disabled] {
         let mut file: Value = serde_json::from_str(ORDERS).unwrap();

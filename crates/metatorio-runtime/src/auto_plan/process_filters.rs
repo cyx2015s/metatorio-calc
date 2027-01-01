@@ -1,13 +1,11 @@
 //! Resolve author rules once against the same catalog used by both editors.
 //! Only generated points are filtered. Existing rows, including disabled
 //! choices, retain their identities and independent exclusion policies.
-use crate::{
-    ProcessFilter, RuntimeError,
-    factorio::processes::{ProcessCatalog, ResolvedFilter},
-};
+use crate::RuntimeError;
 use bit_set::BitSet;
 use metatorio_core::{ProcessKey, Processes, process::FrozenProcess};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_catalog::processes::{ProcessCatalog, ProcessFilter, ResolvedFilter};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// The installed providers may have changed since the file was saved.

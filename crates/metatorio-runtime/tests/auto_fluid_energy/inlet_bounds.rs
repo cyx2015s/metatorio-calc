@@ -266,7 +266,7 @@ fn narrow_inlets_include_both_endpoints_and_exclude_a_colder_source() {
 #[test]
 fn chemical_selection_is_an_interval_until_a_temperature_is_set() {
     use metatorio_core::{IdWithQuality, mechanic::MechanicKind};
-    use metatorio_runtime::prototype::DeviceControls;
+    use metatorio_factorio_catalog::prototype::DeviceControls;
     for (source_name, kind) in [
         ("generator", MechanicKind::Generator),
         ("fusion-generator", MechanicKind::FusionGenerator),

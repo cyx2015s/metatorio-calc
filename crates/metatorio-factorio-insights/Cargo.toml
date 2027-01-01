@@ -14,6 +14,7 @@ highs = ["metatorio-runtime/highs"]
 marginals = ["dep:metatorio-insights", "dep:schemars"]
 
 [dependencies]
+metatorio-factorio-catalog.workspace = true
 metatorio-insights = { path = "../metatorio-insights", optional = true }
 schemars = { version = "1", optional = true }
 metatorio-tasks.workspace = true

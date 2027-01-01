@@ -2,7 +2,8 @@
 //! this project and data reloads, independently of activity in other tabs.
 use super::{Files, ProjectId, Runtime, files_for, save};
 use crate::app::{ContextRegistry, icons};
-use metatorio_runtime::{factorio::ID, state::HistoryActions};
+use metatorio_factorio_catalog::ID;
+use metatorio_runtime::state::HistoryActions;
 use metatorio_workspace::{Editor, GameDocumentTicket, TabStamp, TabStore, files::Directory};
 use std::{
     collections::HashMap,

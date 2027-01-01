@@ -2,13 +2,14 @@
 //! World and the prototype store together. Picking never expands a row,
 //! enumerates loadouts or relaxes a constraint in the eventual edit.
 use super::{ModuleSite, RuntimeError, allowed_machines, module_edit};
-use crate::prototype::{AllowedFuels, allowed_fuels};
-use crate::{PrototypeRole as Role, prototype::Inlet};
+use crate::PrototypeRole as Role;
 use metatorio_core::{mechanic::MechanicComponents, modules::ModuleHost};
 use metatorio_data::{
     MiningDrillComponent, ModuleComponent, ResourceEntityComponent,
     store::{PrototypeGroup, PrototypeStore},
 };
+use metatorio_factorio_catalog::prototype::Inlet;
+use metatorio_factorio_catalog::prototype::{AllowedFuels, allowed_fuels};
 
 /// A field address, independent of the host UI, machine ID and location.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -317,7 +318,7 @@ impl MechanicPicker {
                     return Ok(Some(list(Role::Fluid, names)));
                 }
                 if let Some(record) = store.entity(machine()?)
-                    && let Some(family) = crate::prototype::equipment(row.kind)
+                    && let Some(family) = metatorio_factorio_catalog::prototype::equipment(row.kind)
                 {
                     family.check(record).map_err(RuntimeError::InvalidValue)?;
                 }

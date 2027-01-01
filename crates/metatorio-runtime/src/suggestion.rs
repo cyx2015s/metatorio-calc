@@ -16,7 +16,7 @@ pub use page::{PAGE, RecommendationQuery, SuggestionEntry, SuggestionPage};
 pub struct Recommendations;
 
 impl metatorio_games::Capability for Recommendations {
-    const GAME: &'static str = crate::factorio::ID;
+    const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "recommend";
     type Provider =
         dyn Fn(&PrototypeStore, Resource, &mut dyn Suggestions) -> Result<(), String> + Send + Sync;

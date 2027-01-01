@@ -1516,8 +1516,8 @@ mod tests {
     use super::*;
 
     use crate::document::AutoBeaconPlan;
-    use crate::prototype::effective_recipe_categories;
     use metatorio_core::BeaconConfig;
+    use metatorio_factorio_catalog::prototype::effective_recipe_categories;
 
     /// 用给定 dump 在当前表面枚举全部候选。
     fn enumerate_on(planet: Option<&str>, dump: &serde_json::Value) -> Vec<LocalActivity> {

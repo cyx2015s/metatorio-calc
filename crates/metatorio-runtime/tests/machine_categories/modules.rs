@@ -480,7 +480,7 @@ fn world_picker_keeps_a_boilers_working_fluid_separate_from_its_fuel() {
         assert_eq!(
             Pick::Fuel.options(&store, boiler.components()).unwrap(),
             Some(Choices::Fuel {
-                inlet: metatorio_runtime::prototype::Inlet::Fluid,
+                inlet: metatorio_factorio_catalog::prototype::Inlet::Fluid,
                 names: oil
             })
         );

@@ -943,11 +943,11 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
         Process, ProcessKey,
         process::{Declaration, offshore},
     };
+    use metatorio_factorio_catalog::processes;
     use metatorio_games::{Games, Provider};
     use metatorio_runtime::{
         AppMessage, ApplicationAction, MechanicAction, MechanicKind, NewMechanic, ScopeAction,
-        SelectionEdit, TargetAction,
-        factorio::{self, processes},
+        SelectionEdit, TargetAction, factorio,
     };
 
     let raw = json!({

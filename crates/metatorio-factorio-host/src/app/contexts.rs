@@ -256,7 +256,7 @@ pub fn load_context_dump(
     load_context_dump_with(
         dump_path,
         expected,
-        &metatorio_runtime::factorio::CatalogPasses::default(),
+        &metatorio_factorio_catalog::CatalogPasses::default(),
     )
 }
 
@@ -265,7 +265,7 @@ pub fn load_context_dump(
 pub fn load_context_dump_with(
     dump_path: &Path,
     expected: Option<&str>,
-    passes: &metatorio_runtime::factorio::CatalogPasses,
+    passes: &metatorio_factorio_catalog::CatalogPasses,
 ) -> Result<(String, PrototypeStore), String> {
     let loaded = profiles::Loaded::read(dump_path, expected, passes)?;
     Ok((loaded.id, loaded.store))

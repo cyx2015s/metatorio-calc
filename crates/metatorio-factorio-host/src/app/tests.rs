@@ -1599,7 +1599,7 @@ fn context_registration_renders_icons_without_running_the_game() {
         let bytes = state
             .documents()
             .asset(
-                metatorio_runtime::factorio::ID,
+                metatorio_factorio_catalog::ID,
                 &id,
                 &metatorio_games::AssetKey::new("item", "iron-plate"),
             )
@@ -1697,7 +1697,7 @@ fn incomplete_icon_cache_retries_and_tile_catalog_reads_generated_pngs() {
         state
             .documents()
             .asset(
-                metatorio_runtime::factorio::ID,
+                metatorio_factorio_catalog::ID,
                 &id,
                 &metatorio_games::AssetKey::new(kind, name),
             )

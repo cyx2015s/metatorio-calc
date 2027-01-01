@@ -1,6 +1,5 @@
 //! Search installed working points and authored presets using the same
 //! visible names, typed prototype references and gross material ports.
-use super::{CatalogAxis, CatalogValue};
 use crate::{
     MechanicAction as Edit, ModuleAction as Module, SelectionEdit, TemperatureEdit, editor::form,
     suggestion::Suggestion,
@@ -10,6 +9,7 @@ use metatorio_core::{
     process::FrozenProcess,
 };
 use metatorio_data::locale::{self as rich_text, normalize_for_match};
+use metatorio_factorio_catalog::processes::{CatalogAxis, CatalogValue};
 use std::collections::HashMap;
 
 /// Resolve references by their own namespace, including pollutants. Cache

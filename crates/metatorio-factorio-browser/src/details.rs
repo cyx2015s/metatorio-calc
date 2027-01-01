@@ -8,12 +8,12 @@ use metatorio_data::{
     QualityComponent, ReactorComponent, RecipeComponent, ResourceEntityComponent,
     store::PrototypeGroup,
 };
+use metatorio_factorio_catalog::prototype::{
+    EditorFacts, effective_recipe_categories, effective_resource_category, surface_condition_text,
+};
 use metatorio_games::Provider;
 use metatorio_runtime::factorio::browse::{
     Browser, FlowAmount, Prototype, PrototypeDetail, install_service,
-};
-use metatorio_runtime::prototype::{
-    EditorFacts, effective_recipe_categories, effective_resource_category, surface_condition_text,
 };
 use std::sync::Arc;
 
@@ -44,7 +44,7 @@ pub fn details(
     // never silently pick a same-named entity.
     let record = if let Some(group) = PrototypeGroup::named(kind) {
         store.get(group, name)
-    } else if let Some(family) = metatorio_runtime::prototype::EQUIPMENT
+    } else if let Some(family) = metatorio_factorio_catalog::prototype::EQUIPMENT
         .iter()
         .find(|f| f.catalog == kind)
     {

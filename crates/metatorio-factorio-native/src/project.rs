@@ -243,7 +243,7 @@ pub(crate) fn row_filter<'a>(
 ) -> impl FnMut(Row<'_>) -> bool + 'a {
     let needle = text.trim().to_lowercase();
     let mut search = store.map(|store| {
-        metatorio_runtime::factorio::processes::ProcessSearch::words(
+        metatorio_runtime::editor::ProcessSearch::words(
             Processes::active(store),
             labels.map(|l| l.names.as_ref()),
             &needle,

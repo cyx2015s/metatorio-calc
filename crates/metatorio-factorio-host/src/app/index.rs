@@ -212,7 +212,7 @@ pub(crate) fn catalog_index_from_store(
         }
     };
     // Equipment membership is shared with validation and manual pickers.
-    for family in metatorio_runtime::prototype::EQUIPMENT {
+    for family in metatorio_factorio_catalog::prototype::EQUIPMENT {
         for row in &entities {
             if !family.accepts(row.record) {
                 continue;

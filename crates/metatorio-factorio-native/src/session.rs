@@ -517,7 +517,7 @@ impl Session {
                 metatorio_game_native::Icons::new(
                     host.documents(),
                     &self.workers,
-                    metatorio_runtime::factorio::ID,
+                    metatorio_factorio_catalog::ID,
                     id,
                 )
             });

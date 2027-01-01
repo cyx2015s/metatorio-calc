@@ -3627,6 +3627,7 @@ dependencies = [
  "ecs-app",
  "metatorio-activity-io",
  "metatorio-data",
+ "metatorio-factorio-catalog",
  "metatorio-forms",
  "metatorio-games",
  "metatorio-json",
@@ -3644,6 +3645,7 @@ version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-factorio-browser",
+ "metatorio-factorio-catalog",
  "metatorio-factorio-insights",
  "metatorio-factorio-lua",
  "metatorio-factorio-network",
@@ -3659,10 +3661,27 @@ dependencies = [
  "metatorio-browser",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-factorio-catalog",
  "metatorio-games",
  "metatorio-runtime",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "metatorio-factorio-catalog"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-games",
+ "metatorio-json",
+ "metatorio-tasks",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "specta",
 ]
 
 [[package]]
@@ -3678,6 +3697,7 @@ dependencies = [
  "metatorio-data",
  "metatorio-extensions",
  "metatorio-factorio-browser",
+ "metatorio-factorio-catalog",
  "metatorio-factorio-insights",
  "metatorio-factorio-network",
  "metatorio-factorio-recommend",
@@ -3709,6 +3729,7 @@ dependencies = [
  "ecs-app",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-factorio-catalog",
  "metatorio-factorio-output",
  "metatorio-games",
  "metatorio-insights",
@@ -3727,6 +3748,7 @@ version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-data",
+ "metatorio-factorio-catalog",
  "metatorio-games",
  "metatorio-json",
  "metatorio-lua",
@@ -3749,6 +3771,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-data",
  "metatorio-extensions",
+ "metatorio-factorio-catalog",
  "metatorio-factorio-host",
  "metatorio-game-native",
  "metatorio-games",
@@ -3769,6 +3792,7 @@ dependencies = [
  "ecs-app",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-factorio-catalog",
  "metatorio-factorio-output",
  "metatorio-games",
  "metatorio-network",
@@ -3796,6 +3820,7 @@ dependencies = [
  "ecs-app",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-factorio-catalog",
  "metatorio-games",
  "metatorio-recommend",
  "metatorio-runtime",
@@ -3807,6 +3832,7 @@ name = "metatorio-factorio-tauri"
 version = "0.1.0"
 dependencies = [
  "metatorio-core",
+ "metatorio-factorio-catalog",
  "metatorio-factorio-host",
  "metatorio-forms",
  "metatorio-game-tauri",
@@ -4057,6 +4083,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-data",
  "metatorio-ecs",
+ "metatorio-factorio-catalog",
  "metatorio-factorio-output",
  "metatorio-games",
  "metatorio-json",

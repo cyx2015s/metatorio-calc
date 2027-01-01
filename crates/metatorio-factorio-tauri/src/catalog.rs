@@ -61,7 +61,7 @@ pub(crate) async fn process_values(
 pub(crate) async fn process_coverage(
     host: HostState<'_>,
     pin: app::CatalogPin,
-    rules: Vec<metatorio_runtime::ProcessFilter>,
+    rules: Vec<metatorio_factorio_catalog::processes::ProcessFilter>,
 ) -> Result<Vec<Option<app::ProcessCoverage>>, String> {
     app::process_coverage(&host, pin, rules).await
 }
@@ -71,9 +71,9 @@ pub(crate) async fn process_coverage(
 pub(crate) async fn editor_facts(
     host: HostState<'_>,
     context_id: String,
-    kind: metatorio_runtime::prototype::EditorTarget,
+    kind: metatorio_factorio_catalog::prototype::EditorTarget,
     name: String,
-) -> Result<Option<metatorio_runtime::prototype::EditorFacts>, String> {
+) -> Result<Option<metatorio_factorio_catalog::prototype::EditorFacts>, String> {
     app::editor_facts(&host, context_id, kind, name).await
 }
 

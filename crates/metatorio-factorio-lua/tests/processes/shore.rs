@@ -1,11 +1,10 @@
 //! The example uses one basket and two tiles with *the same fluid*.
 //! No recipe, pump or other supply can produce any of its three items.
 use super::{Games, Select, SelectionEdit, import, install, load, selection};
+use metatorio_factorio_catalog::processes::DualVar;
 use metatorio_games::{Preference, Source};
 use metatorio_runtime::{
-    FactoryId, ProjectId, SolveStatus,
-    factorio::{Project, processes::DualVar},
-    solve::factory_candidates,
+    FactoryId, ProjectId, SolveStatus, factorio::Project, solve::factory_candidates,
 };
 use serde_json::{Value, json};
 use std::path::Path;

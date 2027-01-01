@@ -7,7 +7,6 @@ use metatorio_core::{Accessible, DualVar, IdWithQuality, LocalActivity, ModuleCo
 use metatorio_solver::LpSolver;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 pub(crate) mod annotations;
 pub use annotations::{AnnotationRow, RowAnnotationKind, SavedRowAnnotation};
@@ -177,7 +176,11 @@ pub struct ProjectSettings {
     #[cfg_attr(feature = "specta", specta(type = LpSolver))]
     pub solver: LpSolver,
     /// 已建的有向连接。工厂可以用自己的空列表明确切断项目的连接。
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "stored_connections")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "stored_connections"
+    )]
     #[cfg_attr(feature = "specta", specta(type = Vec<metatorio_core::process::Connection>))]
     pub connections: Vec<metatorio_core::process::Connection>,
 }
@@ -186,7 +189,8 @@ fn stored_connections<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Vec<metatorio_core::process::Connection>, D::Error> {
     let edges = Vec::deserialize(d)?;
-    crate::settings::validate_field::<fields::Connections>(&edges).map_err(serde::de::Error::custom)?;
+    crate::settings::validate_field::<fields::Connections>(&edges)
+        .map_err(serde::de::Error::custom)?;
     Ok(edges)
 }
 
@@ -556,32 +560,13 @@ pub struct PlanningPreferences {
     pub alternative_count: Option<usize>,
     pub machine_preferences: Vec<IdWithQuality>,
     /// 仅限制自动生成的工作点。空列表允许所有已安装的来源。
-    pub process_filters: Vec<ProcessFilter>,
+    pub process_filters: Vec<metatorio_factorio_catalog::processes::ProcessFilter>,
     /// 未设置时沿用原来的各星球与公共太空网络。空表禁止自动添加货运。
     /// 显式连接只定义候选，已有行的物理端点不受规划偏好影响。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub orbital_links: Option<Vec<metatorio_core::OrbitalLink>>,
     pub enumerate_modules: Vec<IdWithQuality>,
     pub enumerate_beacons: Vec<AutoBeaconPlan>,
-}
-
-/// 同一工作点必须满足该来源的全部维度。来源版本、键和值均按原文匹配。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProcessFilter {
-    pub provider: String,
-    pub revision: u32,
-    #[serde(deserialize_with = "process_facets")]
-    #[cfg_attr(feature = "specta", specta(type = BTreeMap<String, String>))]
-    pub facets: BTreeMap<String, String>,
-}
-
-fn process_facets<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<BTreeMap<String, String>, D::Error> {
-    // A repeated key must not silently replace an earlier restriction.
-    BTreeMap::deserialize(metatorio_json::unique_value(d)?).map_err(serde::de::Error::custom)
 }
 
 pub use metatorio_core::beacon::BeaconLayoutStrategy;

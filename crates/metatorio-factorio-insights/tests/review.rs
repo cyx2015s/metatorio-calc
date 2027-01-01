@@ -43,7 +43,11 @@ fn games() -> Games {
 
 fn open(games: &Games, document: &str, selection: &str) -> Session {
     games
-        .open(factorio::ID, purchases::input(document), selection)
+        .open(
+            metatorio_factorio_catalog::ID,
+            purchases::input(document),
+            selection,
+        )
         .unwrap()
 }
 

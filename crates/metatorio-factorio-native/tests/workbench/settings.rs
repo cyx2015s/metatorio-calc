@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_factorio_catalog::processes::ProcessFilter;
 use metatorio_runtime::settings::{Setting, SettingField, fields};
 use serde_json::json;
 

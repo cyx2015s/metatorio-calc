@@ -34,7 +34,7 @@ fn a_mixed_extension_bundle_cannot_mount_an_unrelated_project_loader() {
     mixed.inspections = other.inspections;
     mixed
         .games()
-        .open(factorio::ID, input(ORDERS), LOCAL)
+        .open(metatorio_factorio_catalog::ID, input(ORDERS), LOCAL)
         .unwrap();
     assert!(FactorioEditor::with_extensions(mixed).is_err());
 }
@@ -206,13 +206,13 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     struct Receipt(u32);
     impl Annotation for Receipt {}
     struct Audit(u32);
-    impl factorio::CatalogPass for Audit {
+    impl metatorio_factorio_catalog::CatalogPass for Audit {
         fn attach(&self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
             builder.attach_resource(Receipt(self.0))
         }
     }
     impl Capability for Audit {
-        const GAME: &'static str = factorio::ID;
+        const GAME: &'static str = metatorio_factorio_catalog::ID;
         const ID: &'static str = "audit";
         type Provider = bool;
     }
@@ -249,8 +249,10 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     let mut app = App::new().add(factorio::install_game);
     app.provide::<Service>(
         Service::command::<Audit>("Audit", "Factory checks").prepare(move |slots| {
-            slots
-                .provide::<dyn factorio::CatalogPass>(Node::new("receipt", Box::new(Audit(rating))))
+            slots.provide::<dyn metatorio_factorio_catalog::CatalogPass>(Node::new(
+                "receipt",
+                Box::new(Audit(rating)),
+            ))
         }),
     );
     let games = app.try_finish(Games::assemble).unwrap();
@@ -279,7 +281,9 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     let mut games = implementations
         .try_finish(|slots| games.extend(slots))
         .unwrap();
-    let doc = games.open(factorio::ID, input(ORDERS), LOCAL).unwrap();
+    let doc = games
+        .open(metatorio_factorio_catalog::ID, input(ORDERS), LOCAL)
+        .unwrap();
     let receipt = doc
         .read::<factorio::Project>()
         .unwrap()
@@ -289,7 +293,11 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     assert_eq!(receipt, Some(rating));
     assert_eq!(workspace_receipt(&games), receipt);
     games
-        .set_preference(factorio::ID, "audit", Preference::Disabled)
+        .set_preference(
+            metatorio_factorio_catalog::ID,
+            "audit",
+            Preference::Disabled,
+        )
         .unwrap();
     absent(&games);
     assert!(doc.run(Some("audit"), None, "{}").is_err());
@@ -310,7 +318,7 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
     struct Note(Result<String, String>);
     impl Annotation for Note {}
     struct RecipeGuide(String);
-    impl factorio::CatalogPass for RecipeGuide {
+    impl metatorio_factorio_catalog::CatalogPass for RecipeGuide {
         fn attach(&self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
             let Some(recipe) = builder.catalog().get(PrototypeGroup::Recipe, &self.0) else {
                 return Ok(());
@@ -362,7 +370,7 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
             }),
         )
         .prepare(move |slots| {
-            slots.provide::<dyn factorio::CatalogPass>(Node::new(
+            slots.provide::<dyn metatorio_factorio_catalog::CatalogPass>(Node::new(
                 "community.notes",
                 Box::new(RecipeGuide(recipe.clone())),
             ))
@@ -480,7 +488,7 @@ fn a_native_import_cannot_accidentally_register_a_workspace_tool() {
 
     struct Misplaced;
     impl Capability for Misplaced {
-        const GAME: &'static str = factorio::ID;
+        const GAME: &'static str = metatorio_factorio_catalog::ID;
         const ID: &'static str = "mistake";
         type Provider = ();
     }
@@ -506,7 +514,7 @@ fn a_native_import_cannot_accidentally_register_a_workspace_tool() {
     };
     let games = app().try_finish(Games::assemble).unwrap();
     let error = games
-        .open(factorio::ID, input(ORDERS), LOCAL)
+        .open(metatorio_factorio_catalog::ID, input(ORDERS), LOCAL)
         .err()
         .unwrap();
     assert!(error.contains("Inspector"), "{error}");
@@ -536,7 +544,7 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
             Definition::new(FIELD, "Batch", SettingImpact::Display, || 42);
     }
     impl Capability for Batch {
-        const GAME: &'static str = factorio::ID;
+        const GAME: &'static str = metatorio_factorio_catalog::ID;
         const ID: &'static str = "batch";
         type Provider = ();
     }
@@ -569,7 +577,9 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
             .setting::<Batch>()
             .unwrap()
     };
-    let doc = games.open(factorio::ID, input(ORDERS), LOCAL).unwrap();
+    let doc = games
+        .open(metatorio_factorio_catalog::ID, input(ORDERS), LOCAL)
+        .unwrap();
     let original = doc.read::<factorio::Project>().unwrap();
     assert_eq!(batch(original), 42);
     let id = 9_007_199_254_740_993_u64;
@@ -593,9 +603,15 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
     assert_eq!(batch(original), 42);
     let saved = edited.save().unwrap();
     games
-        .set_preference(factorio::ID, Batch::ID, Preference::Disabled)
+        .set_preference(
+            metatorio_factorio_catalog::ID,
+            Batch::ID,
+            Preference::Disabled,
+        )
         .unwrap();
-    let opaque = games.open(factorio::ID, input(&saved), LOCAL).unwrap();
+    let opaque = games
+        .open(metatorio_factorio_catalog::ID, input(&saved), LOCAL)
+        .unwrap();
     let offline = opaque.read::<factorio::Project>().unwrap();
     assert!(
         offline
@@ -633,7 +649,11 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
             .prepare(InspectionRegistry::declare::<Batch>),
     );
     let duplicate = repeat.try_finish(Games::assemble).unwrap();
-    assert!(duplicate.open(factorio::ID, input(ORDERS), LOCAL).is_err());
+    assert!(
+        duplicate
+            .open(metatorio_factorio_catalog::ID, input(ORDERS), LOCAL)
+            .is_err()
+    );
     assert!(
         metatorio_bundle::BUNDLED
             .with_games(duplicate, std::iter::empty::<&Path>())

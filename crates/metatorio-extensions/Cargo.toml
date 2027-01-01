@@ -10,6 +10,7 @@ lua = ["dep:metatorio-lua"]
 specta = ["dep:specta", "metatorio-forms/specta", "metatorio-runtime/specta", "metatorio-activity-io/specta"]
 
 [dependencies]
+metatorio-factorio-catalog.workspace = true
 metatorio-forms = { workspace = true, features = ["linked"] }
 ecs-app.workspace = true
 metatorio-games.workspace = true

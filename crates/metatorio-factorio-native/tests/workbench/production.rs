@@ -766,7 +766,7 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
 mod create;
 
 fn stirred(feed: &str, heat: &str) -> metatorio_core::Resource {
-    use metatorio_runtime::factorio::processes::{
+    use metatorio_factorio_catalog::processes::{
         DimensionValue, Dimensions, DualVar, Location, Resource, ResourceId,
     };
     let key = |id: &str| ResourceId::new("stir", 7, id).unwrap();
@@ -789,8 +789,9 @@ pub(super) fn install_stir(rt: &mut Runtime, next: &'static str) {
         Process,
         process::{Declaration, Facet},
     };
+    use metatorio_factorio_catalog::processes;
     use metatorio_games::{Games, Provider};
-    use metatorio_runtime::factorio::{self, processes};
+    use metatorio_runtime::factorio;
 
     let mut app = App::new().add(factorio::install);
     app.provide::<Provider>(processes::compiled_provider(

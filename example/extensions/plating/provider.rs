@@ -4,8 +4,8 @@
 //! The mod supplies the passive container and three items in its prototype dump.
 
 use metatorio_data::store::PrototypeCatalog;
+use metatorio_factorio_catalog::processes::{self, DualVar, Facet, Mechanism, Process};
 use metatorio_games::Provider;
-use metatorio_runtime::factorio::processes::{self, DualVar, Facet, Mechanism, Process};
 use std::ops::RangeInclusive;
 
 pub const ID: &str = "plating";

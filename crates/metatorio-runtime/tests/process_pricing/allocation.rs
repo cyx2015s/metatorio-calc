@@ -2,7 +2,7 @@
 //! programs use the same names, signs and total throughput. Neither one
 //! can fill this order on its own.
 use super::*;
-use factorio::processes::{
+use metatorio_factorio_catalog::processes::{
     Declaration, DimensionValue, Dimensions, Process, Resource, ResourceId, compiled_provider,
 };
 use metatorio_runtime::analysis::{LinearIndicator, LinearTerm, Measure};

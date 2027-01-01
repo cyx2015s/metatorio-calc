@@ -2,7 +2,7 @@
 //! components and slot arithmetic used to validate a committed edit.
 //! A presentation plugin is never a source of physical limits.
 
-use crate::MechanicKind;
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::modules::ModuleHost;
 use metatorio_data::{
     BeaconComponent, BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent,

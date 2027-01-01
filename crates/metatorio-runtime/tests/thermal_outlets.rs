@@ -7,14 +7,12 @@ mod planner;
 use ecs_app::App;
 use metatorio_core::{Context, DualVar, Fuel, GameState, Process, Processes, Temperature};
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
+use metatorio_factorio_catalog::processes::{self, Mechanism};
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_with_coverage},
-    factorio::{
-        self,
-        processes::{self, Mechanism},
-    },
+    factorio,
     solve::factory_candidates,
     *,
 };

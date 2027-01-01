@@ -16,7 +16,7 @@ use std::{cell::RefCell, collections::HashMap};
 pub struct Variants;
 
 impl Capability for Variants {
-    const GAME: &'static str = crate::factorio::ID;
+    const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "equipment-variants";
     const COMPOSE: bool = true;
     type Provider = dyn Fn(Equipment<'_>) -> Result<Vec<String>, String> + Send + Sync;

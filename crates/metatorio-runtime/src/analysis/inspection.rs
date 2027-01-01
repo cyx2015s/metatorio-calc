@@ -6,11 +6,12 @@ pub use super::InspectionFact;
 use super::{AnalysisReport, AnalysisRun, FactoryId, PlanInspection, PlanUsage, SupplyUsage};
 use crate::{
     LocalSettings, Runtime,
-    factorio::{CatalogPasses, ProjectLoader},
+    factorio::ProjectLoader,
     settings::{InspectionRegistry, SettingField},
 };
 use ecs_app::{Slot, Slots, order::Node};
 use metatorio_data::store::PrototypeCatalog;
+use metatorio_factorio_catalog::CatalogPasses;
 use metatorio_games::Games;
 
 /// Narrow view, borrowed only for one invocation. In particular this does

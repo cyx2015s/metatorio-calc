@@ -27,15 +27,13 @@ use metatorio_core::{
     expand::{expand, port_flows, port_flows_components},
 };
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
+use metatorio_factorio_catalog::processes::{self, Mechanism};
 use metatorio_games::{Games, Preference, Provider, Source};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     FactoryId,
     analysis::{AnalysisQuery, AnalysisResult},
-    factorio::{
-        self,
-        processes::{self, Mechanism},
-    },
+    factorio,
     solve::PlanMethod,
     *,
 };

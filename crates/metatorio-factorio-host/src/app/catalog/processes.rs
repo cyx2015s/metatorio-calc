@@ -4,8 +4,9 @@ use super::*;
 use metatorio_core::{
     IdWithQuality, ProcessKey, ProcessMechanic, Processes, ResourceId, process::ProcessOption,
 };
-use metatorio_runtime::ProcessFilter;
-use metatorio_runtime::factorio::processes::{CatalogValue, ProcessCatalog, ProcessSearch};
+use metatorio_factorio_catalog::processes::ProcessFilter;
+use metatorio_factorio_catalog::processes::{CatalogValue, ProcessCatalog};
+use metatorio_runtime::editor::ProcessSearch;
 
 mod suggestions;
 pub use suggestions::*;
@@ -172,7 +173,7 @@ impl ProcessSelection {
     fn rows<'a>(
         &self,
         menu: &'a ProcessCatalog,
-    ) -> Result<metatorio_runtime::factorio::processes::ProcessMatches<'a>, String> {
+    ) -> Result<metatorio_factorio_catalog::processes::ProcessMatches<'a>, String> {
         let selected = self
             .picks
             .iter()

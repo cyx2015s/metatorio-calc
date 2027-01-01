@@ -721,16 +721,16 @@ pub(crate) fn validate_setting(
             }
             // Full replacements must allow incremental repair after a mod
             // switch. Search still requires *all* applicable restrictions.
-        if let Some(edges) = value.get::<fields::Connections>() {
-            let existing: std::collections::HashSet<_> = previous
-                .and_then(|v| v.get::<fields::Connections>())
-                .into_iter()
-                .flatten()
-                .collect();
-            for edge in edges.iter().filter(|edge| !existing.contains(edge)) {
-                edge.validate(store).map_err(RuntimeError::InvalidValue)?;
+            if let Some(edges) = value.get::<fields::Connections>() {
+                let existing: std::collections::HashSet<_> = previous
+                    .and_then(|v| v.get::<fields::Connections>())
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                for edge in edges.iter().filter(|edge| !existing.contains(edge)) {
+                    edge.validate(store).map_err(RuntimeError::InvalidValue)?;
+                }
             }
-        }
             if let Some(Some(links)) = value.get::<fields::OrbitalLinks>() {
                 let existing = previous
                     .and_then(|v| v.get::<fields::OrbitalLinks>())
@@ -768,7 +768,7 @@ pub(crate) fn validate_setting(
                     }
                     require(store, PrototypeGroup::Entity, "反应堆", name)?;
                     let entity = store.entity(name).unwrap();
-                    if !crate::prototype::supports_reactor_neighbours(entity) {
+                    if !metatorio_factorio_catalog::prototype::supports_reactor_neighbours(entity) {
                         return Err(RuntimeError::InvalidValue(format!("{name} 不是反应堆")));
                     }
                 }
@@ -1166,7 +1166,7 @@ pub(crate) fn validate_mechanic_site(
     };
     match action {
         Select(SelectionEdit::Machine(m)) => {
-            let family = crate::prototype::equipment(row.kind)
+            let family = metatorio_factorio_catalog::prototype::equipment(row.kind)
                 .ok_or(RuntimeError::InvalidOperation("该机制没有可单独更改的设备"))?;
             if row.recipe.is_some()
                 && let Some(issue) = profile::retired_fixed_recipe(store, &m.id)

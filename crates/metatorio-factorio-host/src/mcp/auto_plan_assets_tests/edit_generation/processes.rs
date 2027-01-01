@@ -1,11 +1,9 @@
 //! No recommendations or prototype browser. Two legal settings on the
 //! same device even share their title. IDs must survive the query verbatim.
 use super::*;
+use metatorio_factorio_catalog::processes::{self, Declaration, Facet, Process};
 use metatorio_games::{Games, Provider};
-use metatorio_runtime::factorio::{
-    self,
-    processes::{self, Declaration, Facet, Process},
-};
+use metatorio_runtime::factorio;
 
 fn install_shop(rt: &mut metatorio_runtime::Runtime) {
     let raw = json!({"quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},

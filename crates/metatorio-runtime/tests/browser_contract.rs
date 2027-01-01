@@ -28,7 +28,11 @@ fn a_standalone_reader_can_choose_a_provider_without_installing_details() {
         .preferred(),
     );
     let mut games = app.try_finish(Games::assemble).unwrap();
-    let open = |games: &Games| games.open(factorio::ID, input(ORDERS), LOCAL).unwrap();
+    let open = |games: &Games| {
+        games
+            .open(metatorio_factorio_catalog::ID, input(ORDERS), LOCAL)
+            .unwrap()
+    };
     let reader = open(&games);
     let answer = reader.run(Some("browse"), None, LOOKUP).unwrap();
     assert_eq!(answer.provider.as_deref(), Some("names"));
@@ -36,7 +40,11 @@ fn a_standalone_reader_can_choose_a_provider_without_installing_details() {
     assert!(answer.result["result"]["stack_size"].is_null());
     assert!(reader.run(Some("browse"), Some("details"), LOOKUP).is_err());
     games
-        .set_preference(factorio::ID, "browse", Preference::Disabled)
+        .set_preference(
+            metatorio_factorio_catalog::ID,
+            "browse",
+            Preference::Disabled,
+        )
         .unwrap();
     assert!(
         open(&games)

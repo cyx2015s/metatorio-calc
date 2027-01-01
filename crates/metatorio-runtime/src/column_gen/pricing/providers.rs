@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub struct Pricing;
 
 impl Capability for Pricing {
-    const GAME: &'static str = crate::factorio::ID;
+    const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "pricing";
     type Provider = dyn Algorithm;
 }

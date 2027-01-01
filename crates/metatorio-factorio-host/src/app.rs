@@ -18,14 +18,14 @@ use metatorio_data::{
     MiningDrillComponent, ModuleComponent, OffshorePumpComponent, RecipeComponent,
     ResourceEntityComponent, TechnologyComponent,
 };
+use metatorio_factorio_catalog::prototype::{
+    effective_recipe_categories, effective_resource_category, fluid_fuel_info, fluid_tags,
+    item_fuel_info, item_tags,
+};
 use metatorio_runtime::factorio::browse::{Browser, Prototype};
 use metatorio_runtime::{
     FactoryId, ProjectId, ScopedSolution,
     message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
-    prototype::{
-        effective_recipe_categories, effective_resource_category, fluid_fuel_info, fluid_tags,
-        item_fuel_info, item_tags,
-    },
     solve::{Runtime, WorkspaceId},
     state::DispatchResult,
 };

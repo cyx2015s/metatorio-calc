@@ -223,8 +223,11 @@ pub fn calculation_detail(
             stat(
                 &mut stats,
                 "module-slots",
-                metatorio_runtime::prototype::effective_module_slots(store, &record.name, name)
-                    as f64,
+                metatorio_factorio_catalog::prototype::effective_module_slots(
+                    store,
+                    &record.name,
+                    name,
+                ) as f64,
                 Number,
             );
             stat(
@@ -245,8 +248,11 @@ pub fn calculation_detail(
             stat(
                 &mut stats,
                 "module-slots",
-                metatorio_runtime::prototype::effective_module_slots(store, &record.name, name)
-                    as f64,
+                metatorio_factorio_catalog::prototype::effective_module_slots(
+                    store,
+                    &record.name,
+                    name,
+                ) as f64,
                 Number,
             );
         }

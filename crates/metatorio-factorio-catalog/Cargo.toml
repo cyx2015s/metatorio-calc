@@ -1,0 +1,23 @@
+[package]
+name = "metatorio-factorio-catalog"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Factorio catalog passes, production families and prototype queries"
+
+[features]
+specta = ["dep:specta", "metatorio-core/specta", "metatorio-data/specta"]
+
+[dependencies]
+ecs-app.workspace = true
+metatorio-games.workspace = true
+metatorio-tasks.workspace = true
+metatorio-core = { path = "../metatorio-core" }
+metatorio-data = { path = "../metatorio-data" }
+metatorio-json.workspace = true
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

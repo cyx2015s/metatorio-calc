@@ -3,14 +3,11 @@
 use super::{
     App, DualVar, Games, Path, ResourceId, import, install, install_processes, load, near, reopen,
 };
-use metatorio_games::{Preference, Provider};
-use metatorio_runtime::factorio::{
-    self, Project,
-    processes::{
-        Declaration, DimensionValue, Dimensions, Location, Process, ProcessSearch, Processes,
-        Resource, compiled_provider,
-    },
+use metatorio_factorio_catalog::processes::{
+    Declaration, DimensionValue, Dimensions, Location, Process, Processes, Resource,
+    compiled_provider,
 };
+use metatorio_games::{Preference, Provider};
 use metatorio_runtime::{
     AppMessage, BudgetEdit, Diagnostic, FactoryId, ProjectId, Runtime, ScopeAction, ScopedSolution,
     SettingAction, SettingValue, SolveStatus, TargetAction, TargetId,
@@ -18,6 +15,10 @@ use metatorio_runtime::{
     column_gen::solve_autoplan_column_gen,
     settings::fields::AllAccessible,
     solve::{FailureReason, PlanMethod, factory_candidates},
+};
+use metatorio_runtime::{
+    editor::ProcessSearch,
+    factorio::{self, Project},
 };
 
 const DIR: &str = concat!(

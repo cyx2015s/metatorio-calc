@@ -15,7 +15,11 @@ const UNIVERSE: &str = "project/1/factory/5";
 
 fn open(games: &Games, document: &str, selection: &str) -> Session {
     games
-        .open(factorio::ID, purchases::input(document), selection)
+        .open(
+            metatorio_factorio_catalog::ID,
+            purchases::input(document),
+            selection,
+        )
         .unwrap()
 }
 
@@ -334,7 +338,7 @@ mod shifts {
 
     struct Shift;
     impl Capability for Shift {
-        const GAME: &'static str = factorio::ID;
+        const GAME: &'static str = metatorio_factorio_catalog::ID;
         const ID: &'static str = "shift";
         type Provider = dyn Fn(f64) -> f64 + Send + Sync;
     }

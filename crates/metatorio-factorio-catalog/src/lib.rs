@@ -1,6 +1,9 @@
 //! Trusted native import passes. They share application ordering, not the
 //! solve loop. A pass only receives a builder for the unpublished catalog.
-use super::processes;
+pub mod processes;
+pub mod prototype;
+pub const ID: &str = "factorio";
+
 use ecs_app::{Slot, Slots, order::Node};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeCatalog, PrototypeStore};
 use std::sync::{Arc, Weak};
@@ -51,14 +54,23 @@ impl std::fmt::Debug for CatalogPasses {
 }
 
 impl CatalogPasses {
-    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+    pub fn same_instance(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    pub(super) fn assemble(
-        games: &metatorio_games::Games,
-        slots: &mut Slots<'_>,
-    ) -> Result<Self, String> {
+    /// Forward only catalog contributions while a host combines plugin slots.
+    /// Family registrations stay private to the catalog that consumes them.
+    pub fn transfer(from: &mut Slots<'_>, to: &mut Slots<'_>) -> Result<(), String> {
+        for pass in from.take::<dyn CatalogPass>() {
+            to.provide::<dyn CatalogPass>(pass)?;
+        }
+        for producer in from.take::<processes::Registration>() {
+            to.provide::<processes::Registration>(producer)?;
+        }
+        Ok(())
+    }
+
+    pub fn assemble(games: &metatorio_games::Games, slots: &mut Slots<'_>) -> Result<Self, String> {
         let passes = slots
             .take_ordered_with_ids::<dyn CatalogPass>()
             .map_err(|e| e.to_string())?;
@@ -92,13 +104,8 @@ impl CatalogPasses {
         Ok(())
     }
 
-    pub(crate) fn check_context(
-        &self,
-        id: &str,
-        catalog: &PrototypeStore,
-    ) -> Result<(), crate::RuntimeError> {
-        self.check(catalog)
-            .map_err(|e| crate::RuntimeError::InvalidValue(format!("上下文 {id}：{e}")))
+    pub fn check_context(&self, id: &str, catalog: &PrototypeStore) -> Result<(), String> {
+        self.check(catalog).map_err(|e| format!("上下文 {id}：{e}"))
     }
 
     /// Validate an already loaded catalog at the installation boundary.

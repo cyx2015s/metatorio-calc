@@ -2,10 +2,11 @@
 //! and its consumer deliberately have the same names in every configuration.
 use ecs_app::{App, order::Node};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeStore};
+use metatorio_factorio_catalog::{CatalogPass, CatalogPasses};
 use metatorio_games::{Capability, Game, Games, Preference, Provider, Service};
 use metatorio_runtime::{
     AppDocument, FactoryId, ProjectId, Runtime,
-    factorio::{self, CatalogPass, CatalogPasses, ProjectLoader},
+    factorio::{self, ProjectLoader},
     settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
 };
 use serde_json::json;
@@ -21,7 +22,7 @@ impl CatalogPass for Audit {
     }
 }
 impl Capability for Audit {
-    const GAME: &'static str = factorio::ID;
+    const GAME: &'static str = metatorio_factorio_catalog::ID;
     const ID: &'static str = "audit";
     type Provider = dyn Fn(&PrototypeStore) -> bool + Send + Sync;
 }
@@ -126,11 +127,18 @@ fn sibling_extensions_with_identical_ids_do_not_share_configured_imports() {
 
 #[test]
 fn failed_and_disabled_processes_cannot_share_an_empty_import() {
-    let failed =
-        factorio::processes::extend(factorio::bundled(), Err("invalid modes".into())).unwrap();
+    let failed = metatorio_factorio_catalog::processes::extend(
+        factorio::bundled(),
+        Err("invalid modes".into()),
+    )
+    .unwrap();
     let mut disabled = failed.clone();
     disabled
-        .set_preference(factorio::ID, "processes", Preference::Disabled)
+        .set_preference(
+            metatorio_factorio_catalog::ID,
+            "processes",
+            Preference::Disabled,
+        )
         .unwrap();
     assert!(!disabled.same_imports::<factorio::Project>(&failed));
     let mut runtime = Runtime::with_games(failed.clone()).unwrap();
@@ -306,7 +314,7 @@ fn choosing_another_planner_reuses_imports_but_stales_every_captured_task() {
     let mut physical = original.clone();
     physical
         .set_preference(
-            factorio::ID,
+            metatorio_factorio_catalog::ID,
             "plan",
             Preference::Provider("physical".into()),
         )
