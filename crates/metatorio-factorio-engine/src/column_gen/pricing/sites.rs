@@ -1,6 +1,7 @@
 use super::{Prices, price_using, pricing_group_io};
 use crate::column_gen::{
-    Algorithm, Coverage, FactoryInputs, Failure, LocationPricing, auction, failure::Gaps,
+    Algorithm, Coverage, FactoryInputs, Failure, LocationPricing, auction,
+    cone::{Cut, Graph},
     limits::Profiles,
 };
 use metatorio_core::{PlanColumn, dimensions::Dimensions};
@@ -68,25 +69,34 @@ impl auction::Domain for Sites<'_> {
         })
     }
 
-    fn exclude_supported(&self, gaps: &mut Gaps) -> Result<(), Failure> {
+    fn graph(&self) -> Result<Option<Graph<'_>>, Failure> {
+        let mut ports = Vec::new();
         for site in &self.sites {
             let ctx = self.inputs.lifts().context(self.inputs.store, &site.game);
             for (i, group) in site.groups.iter().enumerate() {
-                if gaps.is_empty() {
-                    return Ok(());
-                }
                 if i.is_multiple_of(256) {
                     metatorio_factorio_model::check_solve_cancelled()?;
                 }
-                let (inputs, outputs) = pricing_group_io(group, &ctx, site.location.as_ref());
-                for key in inputs {
-                    gaps.consumers.swap_remove(&key);
-                }
-                for key in outputs {
-                    gaps.providers.swap_remove(&key);
-                }
+                ports.push(pricing_group_io(group, &ctx, site.location.as_ref()));
             }
         }
+        Ok(Some(Graph::groups(ports)))
+    }
+
+    fn freeze(&mut self, cut: Option<Cut<'_>>) -> Result<(), Failure> {
+        if let Some(cut) = cut {
+            let mut keep = cut.keep.iter();
+            for site in &mut self.sites {
+                site.groups
+                    .retain(|_| *keep.next().expect("one support per group"));
+            }
+            debug_assert!(keep.next().is_none());
+        }
+        super::reserve_pricing_slots(
+            self.sites
+                .iter_mut()
+                .flat_map(|site| site.groups.iter_mut()),
+        );
         Ok(())
     }
 }

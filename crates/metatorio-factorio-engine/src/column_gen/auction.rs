@@ -3,7 +3,7 @@
 use super::{
     ColumnGenStats, Coverage, ExpandedVarId, Failure, PlanColumn, PriceRound, PricingState,
     Resource,
-    failure::Gaps,
+    cone::{Cut, Graph},
     limits::{Objective, Profiles, Quote},
     pricing::Markets,
 };
@@ -13,7 +13,14 @@ use super::{
 pub(super) trait Domain {
     fn describe(&self, profiles: &mut Profiles<'_>) -> Result<(), String>;
     fn search(&mut self, round: &mut Prices<'_>) -> Result<Coverage, Failure>;
-    fn exclude_supported(&self, gaps: &mut Gaps) -> Result<(), Failure>;
+    /// Describe signed support, without enumerating the priced product.
+    /// Returning None disables hard pruning and unsupported-flow claims.
+    fn graph(&self) -> Result<Option<Graph<'_>>, Failure> {
+        Ok(None)
+    }
+    fn freeze(&mut self, _cut: Option<Cut<'_>>) -> Result<(), Failure> {
+        Ok(())
+    }
 }
 
 pub(super) struct Prices<'a> {

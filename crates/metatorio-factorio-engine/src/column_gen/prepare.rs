@@ -4,7 +4,7 @@ use super::{
     Algorithm, ColumnGenStats, FactoryInputs, Failure, MechanicId, PlanColumn, Resource, auction,
     cone::prune_backward_cone,
     limits,
-    pricing::{self, PricingGroup, reserve_pricing_slots},
+    pricing::{self, PricingGroup},
     seeds,
 };
 use metatorio_core::Location;
@@ -56,6 +56,7 @@ pub(super) struct Initial<'a> {
     pub domains: Vec<Box<dyn auction::Domain + 'a>>,
     pub boundary: Boundary,
     pub model: crate::PhysicalProblem,
+    pub conversions: crate::support::ConversionSupport,
     pub useful_rows: Option<AIndexSet<Resource>>,
     pub stats: ColumnGenStats,
 }
@@ -203,6 +204,8 @@ pub(super) fn start<'a>(
 
     // Material reachability says nothing about production required by an
     // independent lower bound (or a negative coefficient on an upper bound).
+    let conversions = crate::support::ConversionSupport::collect(&seed_problem, &routing.vent)
+        .map_err(Failure::invalid)?;
     if budgets.is_empty() {
         seeds::defer_redundant(
             &mut seed_problem,
@@ -213,42 +216,6 @@ pub(super) fn start<'a>(
         );
     }
     let seed_candidates = seed_problem.activities.len();
-    let before_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
-    let useful_rows = if budgets.is_empty() {
-        prune_backward_cone(
-            &mut seed_problem,
-            &mut loc_pricings,
-            &mut transport_pool,
-            store,
-            lifts,
-        )
-    } else {
-        None
-    };
-    metatorio_factorio_model::check_solve_cancelled()?;
-    reserve_pricing_slots(loc_pricings.iter_mut().flat_map(|lp| lp.groups.iter_mut()));
-    if std::env::var_os("METATORIO_CG_TRACE").is_some() {
-        let after_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
-        eprintln!(
-            "[UNIV-CONE] flows: {} -> {}, groups: {} -> {}, useful_rows={}",
-            seed_candidates,
-            seed_problem.activities.len(),
-            before_groups,
-            after_groups,
-            useful_rows.as_ref().map_or(0, |u| u.len())
-        );
-    }
-
-    let stats = ColumnGenStats {
-        planning_notices: coverage.plan_notices(
-            !temp.mechanics.is_empty() || before_groups > 0 || !transport_pool.is_empty(),
-        ),
-        seed_candidates,
-        total_unique_candidates,
-        raw_full_candidates,
-        enumerate_ms,
-        ..ColumnGenStats::default()
-    };
 
     let mut domains: Vec<Box<dyn auction::Domain + '_>> = Vec::new();
     if loc_pricings.iter().any(|s| !s.groups.is_empty()) {
@@ -261,11 +228,33 @@ pub(super) fn start<'a>(
     if !transport_pool.is_empty() {
         domains.push(Box::new(transport_pool));
     }
+
+    let useful_rows = if budgets.is_empty() {
+        prune_backward_cone(&mut seed_problem, &mut domains)?
+    } else {
+        None
+    };
+    if useful_rows.is_none() {
+        for domain in &mut domains {
+            domain.freeze(None)?;
+        }
+    }
+    metatorio_factorio_model::check_solve_cancelled()?;
+    let stats = ColumnGenStats {
+        planning_notices: coverage.plan_notices(!temp.mechanics.is_empty() || !domains.is_empty()),
+        seed_candidates,
+        total_unique_candidates,
+        raw_full_candidates,
+        enumerate_ms,
+        ..ColumnGenStats::default()
+    };
+
     Ok(Some(Initial {
         frame: temp,
         boundary,
         domains,
         model: (seed_problem, routing),
+        conversions,
         useful_rows,
         stats,
     }))

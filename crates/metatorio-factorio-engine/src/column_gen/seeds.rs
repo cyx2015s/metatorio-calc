@@ -1,13 +1,14 @@
 //! Decide which empty loadouts can wait for pricing. This is a search
 //! heuristic, never a rule for physically deleting an operation. Both
 //! scopes use the same balance keys. Only a cargo pool adds transfer edges.
-use super::{LocationPricing, RouteIndex};
+use super::LocationPricing;
 use crate::ExpandedVarId;
 #[cfg(test)]
 use metatorio_core::DualVar;
 use metatorio_core::resource::FlowView;
 use metatorio_core::{LocalActivity, Location, Resource};
 use metatorio_data::store::PrototypeGroup;
+use metatorio_factorio_candidates::routes::RouteIndex;
 use metatorio_factorio_model::id::MechanicId;
 use metatorio_production::BalanceModel;
 use metatorio_production::IndexKey;

@@ -36,7 +36,6 @@ pub use pricing::{
 };
 mod seeds;
 mod transport;
-use metatorio_factorio_candidates::routes::RouteIndex;
 
 /// A unit-independent stopping test for the nonnegative Factorio objective.
 /// With an exact restricted dual, omitted prices r_j >= -eps*c_j imply
@@ -353,6 +352,7 @@ pub(crate) fn plan_selected(
         mut domains,
         boundary,
         model: (seed_problem, routing),
+        conversions,
         useful_rows,
         mut stats,
     }) = prepare::start(inputs, pricing)?
@@ -360,8 +360,6 @@ pub(crate) fn plan_selected(
         return Ok(None);
     };
     let lifts = inputs.lifts();
-    let conversions = crate::support::ConversionSupport::collect(&seed_problem, &routing.vent)
-        .map_err(Failure::invalid)?;
     let mut bindings = routing.bindings;
     let mut active_entries = temp.mechanics;
     let (side_rows, group_rows) =
@@ -453,12 +451,7 @@ pub(crate) fn plan_selected(
             temp.mechanics = active_entries;
             let problem = boundary.compile(inputs, &temp)?.0;
             let mut gaps = failure::Gaps::of(problem, &result.material)?;
-            for domain in &domains {
-                if gaps.is_empty() {
-                    break;
-                }
-                domain.exclude_supported(&mut gaps)?;
-            }
+            cone::exclude_supported(&domains, &mut gaps)?;
             return Err(gaps.infeasible(&stats.planning_notices));
         };
         stats.candidate_cols = master

@@ -5,7 +5,6 @@
 
 #[cfg(test)]
 use crate::fixtures::shipment;
-#[cfg(test)]
 use metatorio_core::DualVar;
 #[cfg(test)]
 use metatorio_core::Location;
@@ -21,7 +20,11 @@ use metatorio_factorio_candidates::routes::{LinkId, Parcel, RouteIndex};
 use metatorio_solver::AIndexMap;
 
 use super::pricing::{Markets, PortPrice};
-use super::{Coverage, Failure, auction, failure::Gaps, limits::Profiles};
+use super::{
+    Coverage, Failure, auction,
+    cone::{Cut, Graph},
+    limits::Profiles,
+};
 
 // In a dense repricing pass stop scanning after a productive page. The
 // common scheduler may defer some or all but one of its offers.
@@ -56,28 +59,99 @@ impl auction::Domain for RouteIndex {
         })
     }
 
-    fn exclude_supported(&self, gaps: &mut Gaps) -> Result<(), Failure> {
-        for (keys, output) in [(&mut gaps.providers, true), (&mut gaps.consumers, false)] {
-            for i in (0..keys.len()).rev() {
-                let key = &keys[i];
-                let Some(location) = key.location.as_ref() else {
-                    continue;
-                };
-                let at = Terminal {
-                    location,
-                    dimensions: &key.dimensions,
-                };
-                let mut supported = false;
-                self.visit_direction(at, &key.flow, output, |_, _| {
-                    supported = true;
-                    Ok(())
-                })
-                .map_err(Failure::backend)?;
-                if supported {
-                    keys.swap_remove_index(i);
+    fn graph(&self) -> Result<Option<Graph<'_>>, Failure> {
+        let mut fixed = (Vec::new(), Vec::new());
+        for (row, rate) in self.fixed_materials() {
+            if rate < 0. {
+                fixed.0.push(row.clone());
+            }
+            if rate > 0. {
+                fixed.1.push(row.clone());
+            }
+        }
+        Ok(Some(Graph {
+            groups: vec![fixed],
+            // Price witnesses protect collisions with a fixed input. A fixed
+            // output, exact debit or target can make the lane useful for an
+            // entirely different reason than delivery of its payload.
+            can_cut: Some(Box::new(|problem| {
+                !problem
+                    .target
+                    .iter()
+                    .flat_map(|t| t.coefficients.keys())
+                    .chain(&problem.exact_balance)
+                    .any(|k| k.flow.is::<port::RocketWeightCapacity>())
+                    && !self.fixed_materials().any(|(row, rate)| {
+                        !problem.unconstrained.contains(row)
+                            && (rate > 0.
+                                || problem.exact_balance.contains(row)
+                                || problem
+                                    .target
+                                    .iter()
+                                    .any(|t| t.coefficients.contains_key(row)))
+                    })
+            })),
+            probe: Some(Box::new(|row, output, push| {
+                let mut found = false;
+                if let Some(location) = row.location.as_ref() {
+                    let at = Terminal {
+                        location,
+                        dimensions: &row.dimensions,
+                    };
+                    self.visit_direction(at, &row.flow, output, |id, key| {
+                        found = true;
+                        let m = self.movement(id);
+                        if let Some(base) = self.fixed(id) {
+                            for port in base.flow.keys() {
+                                push(port.clone());
+                            }
+                        }
+                        // Either endpoint can require exact balance.
+                        push(if output { m.input } else { m.output }.resource(row.flow.clone()));
+                        if let Some(lift) = m.lift {
+                            push(lift.resource(DualVar::rocket_weight()));
+                            if let Some(class) = self.freight_class(key) {
+                                push(lift.resource(metatorio_factorio_candidates::lifts::freight(
+                                    class,
+                                )));
+                            }
+                        }
+                        Ok(())
+                    })
+                    .map_err(Failure::backend)?;
+                }
+                Ok(found)
+            })),
+        }))
+    }
+
+    fn freeze(&mut self, cut: Option<Cut<'_>>) -> Result<(), Failure> {
+        let Some(cut) = cut else {
+            return Ok(());
+        };
+        let mut exports = AIndexMap::<_, metatorio_solver::AIndexSet<_>>::default();
+        for row in cut.rows {
+            let Some(item) = row.flow.item_id().and_then(|item| self.parcel(item)) else {
+                continue;
+            };
+            let Some(location) = row.location.as_ref() else {
+                continue;
+            };
+            let at = Terminal {
+                location,
+                dimensions: &row.dimensions,
+            };
+            for id in self.incident(at) {
+                let m = self.movement(id);
+                if m.lift.is_some()
+                    && (m.output == at || (m.input == at && cut.bidirectional.contains(row)))
+                    && self.pending(id, item)
+                {
+                    exports.entry(id).or_default().insert(item);
                 }
             }
         }
+        self.restrict_exports(exports);
         Ok(())
     }
 }

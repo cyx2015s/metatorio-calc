@@ -8,124 +8,140 @@
 
 use std::collections::VecDeque;
 
-use metatorio_core::dual_var::role as port;
-use metatorio_core::{DualVar, Resource};
-use metatorio_data::store::PrototypeStore;
-use metatorio_production::BalanceModel;
-use metatorio_production::IndexKey;
+use super::{ExpandedVarId, Failure, auction::Domain, failure::Gaps};
+use metatorio_core::Resource;
+use metatorio_production::{BalanceModel, IndexKey};
 use metatorio_solver::{AIndexMap, AIndexSet};
 
-use super::pricing::pricing_group_io;
-use super::{LocationPricing, RouteIndex};
-use crate::ExpandedVarId;
-use metatorio_core::expand::Terminal;
+type Model = BalanceModel<Resource, ExpandedVarId>;
+type Ports = (Vec<Resource>, Vec<Resource>);
 
-pub(super) fn prune_backward_cone(
-    problem: &mut BalanceModel<Resource, ExpandedVarId>,
-    locations: &mut [LocationPricing],
-    transport: &mut RouteIndex,
-    store: &PrototypeStore,
-    lifts: &metatorio_factorio_candidates::lifts::Lifts,
-) -> Option<AIndexSet<Resource>> {
-    // Consuming a capacity target can require *any* item on that planet.
-    if transport.costs().validate().is_err()
-        || problem.target.iter().any(|t| {
-            t.coefficients
-                .keys()
-                .any(|key| key.flow.is::<port::RocketWeightCapacity>())
-        })
-    {
-        return None;
+/// A search can publish ordinary signed groups or answer incidence queries
+/// without materializing every possible edge. Both clients use the same signs.
+/// A probe returns whether there is such an edge and visits its prerequisites.
+type Probe<'a> = dyn Fn(&Resource, bool, &mut dyn FnMut(Resource)) -> Result<bool, Failure> + 'a;
+pub(super) struct Graph<'a> {
+    pub groups: Vec<Ports>,
+    pub probe: Option<Box<Probe<'a>>>,
+    pub can_cut: Option<Box<dyn Fn(&Model) -> bool + 'a>>,
+}
+
+impl Graph<'_> {
+    pub fn groups(groups: Vec<Ports>) -> Self {
+        Self {
+            groups,
+            probe: None,
+            can_cut: None,
+        }
     }
-    // A useful by-product or an exact/targeted draw may justify a
-    // shipment even when its payload goes nowhere. Do not certify an
-    // item-only closure in that case. Pricing itself stays sparse.
-    if transport.fixed_materials().any(|(row, rate)| {
-        !problem.unconstrained.contains(row)
-            && (rate > 0.
-                || problem.exact_balance.contains(row)
-                || problem
-                    .target
-                    .iter()
-                    .any(|t| t.coefficients.contains_key(row)))
-    }) {
-        return None;
-    }
-    let supports = locations.iter().flat_map(|local| {
-        let ctx = lifts.context(store, &local.game);
-        local
-            .groups
-            .iter()
-            .map(move |group| pricing_group_io(group, &ctx, local.location.as_ref()))
-    });
-    // With free surplus and no capacity target, an export outside this
-    // closure can be deleted: remove its draw from the freight chain and
-    // discard the same batch weight at the source. This also relieves W.
-    // Keep every possible export producing a useful orbital item or
-    // consuming a planet target, even if its output has no use.
-    let mut exports = AIndexMap::<_, AIndexSet<_>>::default();
-    let (rows, mut keep) = prune(problem, supports, |row, target, push| {
-        let Some(item) = row.flow.item_id() else {
-            return row.flow.is::<port::RocketWeightCapacity>()
-                || metatorio_factorio_candidates::lifts::freight_capacity(&row.flow).is_some();
+}
+
+pub(super) struct Cut<'a> {
+    pub keep: &'a [bool],
+    pub rows: &'a AIndexSet<Resource>,
+    pub bidirectional: &'a AIndexSet<Resource>,
+}
+
+pub(super) fn exclude_supported(
+    domains: &[Box<dyn Domain + '_>],
+    gaps: &mut Gaps,
+) -> Result<(), Failure> {
+    for domain in domains {
+        if gaps.is_empty() {
+            break;
+        }
+        let Some(graph) = domain.graph()? else {
+            // A negative claim is stronger than infeasibility of this order.
+            gaps.providers.clear();
+            gaps.consumers.clear();
+            break;
         };
-        let Some(key) = transport.parcel(item) else {
-            return true;
-        };
-        let Some(location) = row.location.as_ref() else {
-            return false;
-        };
-        let at = Terminal {
-            location,
-            dimensions: &row.dimensions,
-        };
-        for id in transport.incident(at) {
-            if !transport.pending(id, key) {
-                continue;
+        for (consumed, produced) in graph.groups {
+            for key in consumed {
+                gaps.consumers.swap_remove(&key);
             }
-            let movement = transport.movement(id);
-            if movement.output == at {
-                push(movement.input.resource(row.flow.clone()));
+            for key in produced {
+                gaps.providers.swap_remove(&key);
             }
-            if movement.output == at || (target && movement.input == at) {
-                if let Some(base) = transport.fixed(id) {
-                    for k in base.flow.keys() {
-                        push(k.clone());
+        }
+        if let Some(probe) = graph.probe {
+            for (keys, output) in [(&mut gaps.providers, true), (&mut gaps.consumers, false)] {
+                for i in (0..keys.len()).rev() {
+                    if probe(&keys[i], output, &mut |_| {})? {
+                        keys.swap_remove_index(i);
                     }
-                }
-                let Some(lift) = movement.lift else {
-                    continue;
-                };
-                exports.entry(id).or_default().insert(key);
-                push(lift.resource(DualVar::rocket_weight()));
-                if let Some(class) = transport.freight_class(key) {
-                    push(lift.resource(metatorio_factorio_candidates::lifts::freight(class)));
                 }
             }
         }
-        // Transport is priced separately from local production. Even a
-        // purchase in orbit with no local recipe may supply a later drop.
-        true
-    })?;
-    transport.restrict_exports(exports);
-    for local in locations {
-        local.groups.retain(|_| keep.next().unwrap());
     }
-    debug_assert!(keep.next().is_none());
-    Some(rows)
+    Ok(())
+}
+
+pub(super) fn prune_backward_cone(
+    problem: &mut Model,
+    domains: &mut [Box<dyn Domain + '_>],
+) -> Result<Option<AIndexSet<Resource>>, Failure> {
+    if problem.strict_sink || problem.target.is_empty() {
+        return Ok(None);
+    }
+    let mut groups = Vec::new();
+    let mut sizes = Vec::with_capacity(domains.len());
+    let mut probes = Vec::new();
+    for domain in domains.iter() {
+        let Some(graph) = domain.graph()? else {
+            return Ok(None);
+        };
+        if graph.can_cut.is_some_and(|ok| !ok(problem)) {
+            return Ok(None);
+        }
+        sizes.push(graph.groups.len());
+        groups.extend(graph.groups);
+        probes.extend(graph.probe);
+    }
+    let pruned = prune(problem, groups.into_iter(), |key, also_inputs, push| {
+        let mut touches = false;
+        for probe in &probes {
+            touches |= probe(key, true, push)?;
+            if also_inputs {
+                touches |= probe(key, false, push)?;
+            }
+        }
+        Ok(touches)
+    })?;
+    drop(probes);
+    let Some((rows, keep)) = pruned else {
+        return Ok(None);
+    };
+    let bidirectional = problem
+        .target
+        .iter()
+        .flat_map(|term| term.coefficients.keys().cloned())
+        .chain(problem.exact_balance.iter().cloned())
+        .collect();
+    let mut remaining = keep.as_slice();
+    for (domain, n) in domains.iter_mut().zip(sizes) {
+        let (keep, rest) = remaining.split_at(n);
+        domain.freeze(Some(Cut {
+            keep,
+            rows: &rows,
+            bidirectional: &bidirectional,
+        }))?;
+        remaining = rest;
+    }
+    Ok(Some(rows))
 }
 
 /// The unretained columns can all be set to zero: they contribute to no
 /// target, cannot supply a retained input, and dropping their consumption
 /// only increases free surplus. No negative cost or fixed column is allowed.
 /// The iterator preserves the order of the supplied pricing groups.
-/// `extra_inputs` also tells us if a separately priced route can touch
+/// `extra_inputs` also tells us if a separately indexed family can touch
 /// the row. Call only without side constraints (including supply budgets).
 fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
     problem: &mut BalanceModel<I, R>,
     groups: impl Iterator<Item = (Vec<I>, O)>,
-    mut extra_inputs: impl FnMut(&I, bool, &mut dyn FnMut(I)) -> bool,
-) -> Option<(AIndexSet<I>, std::vec::IntoIter<bool>)> {
+    mut extra_inputs: impl FnMut(&I, bool, &mut dyn FnMut(I)) -> Result<bool, Failure>,
+) -> Result<Option<(AIndexSet<I>, std::vec::IntoIter<bool>)>, Failure> {
     if problem.strict_sink
         || problem.target.is_empty()
         || problem
@@ -138,7 +154,7 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
             .chain(problem.sinks.values())
             .any(|&c| c < 0.0 || !c.is_finite())
     {
-        return None;
+        return Ok(None);
     }
     let mut targets = AIndexSet::default();
     let mut shared = AIndexSet::default();
@@ -148,7 +164,7 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
                 continue;
             }
             if problem.unconstrained.contains(item) {
-                return None;
+                return Ok(None);
             }
             if !targets.insert(item.clone()) {
                 shared.insert(item.clone());
@@ -156,7 +172,7 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
         }
     }
     if targets.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     // One dense index across seed columns followed by delayed groups.
@@ -164,7 +180,7 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
     let mut inputs = Vec::with_capacity(problem.activities.len() + groups.size_hint().0);
     for spec in problem.activities.iter() {
         if inputs.len() % 1024 == 0 && metatorio_tasks::check_cancelled().is_err() {
-            return None;
+            return Ok(None);
         }
         let mut consumed = Vec::new();
         for (key, rate) in spec.terms() {
@@ -183,7 +199,7 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
     }
     for (mut consumed, produced) in groups {
         if inputs.len() % 1024 == 0 && metatorio_tasks::check_cancelled().is_err() {
-            return None;
+            return Ok(None);
         }
         for key in &consumed {
             if targets.contains(key) || problem.exact_balance.contains(key) {
@@ -222,7 +238,12 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
             }
         }
         let target = targets.contains(&row);
-        if extra_inputs(&row, target, &mut push) && target {
+        if extra_inputs(
+            &row,
+            target || problem.exact_balance.contains(&row),
+            &mut push,
+        )? && target
+        {
             shared.insert(row);
         }
     }
@@ -255,7 +276,7 @@ fn prune<I: IndexKey, R: IndexKey, O: IntoIterator<Item = I>>(
     problem.sinks.retain(|k, _| {
         targets.contains(k) || (useful.contains(k) && problem.exact_balance.contains(k))
     });
-    Some((useful, keep))
+    Ok(Some((useful, keep)))
 }
 
 #[cfg(test)]
@@ -286,8 +307,9 @@ mod tests {
         expected.target.remove(0);
         expected.sources.shift_remove("isolated");
         let groups = [(vec!["consumed"], vec![]), (vec![], vec!["produced"])];
-        let (useful, kept) =
-            prune(&mut p, groups.into_iter(), |key, _, _| *key == "route").unwrap();
+        let (useful, kept) = prune(&mut p, groups.into_iter(), |key, _, _| Ok(*key == "route"))
+            .unwrap()
+            .unwrap();
         assert!(!useful.contains("isolated"));
         assert!(kept.eq([true, true]));
         assert_eq!(p.sources, expected.sources);
