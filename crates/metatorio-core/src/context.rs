@@ -107,22 +107,39 @@ impl GameState {
 impl GameState {
     /// Resolve the same site effects for previews, editing and production.
     pub fn at(&self, store: &PrototypeStore, location: &crate::Location) -> Self {
-        let (planet, surface) = location.environment();
         let mut local = self.clone();
-        local.bind_environment(store, planet, surface);
+        local.bind_site(store, location);
+        local
+    }
+
+    pub fn bind_factory(
+        &mut self,
+        store: &PrototypeStore,
+        environment: &crate::planet::FactoryEnvironment,
+    ) {
+        if let Some(site) = environment.default_location() {
+            self.bind_site(store, &site);
+        } else {
+            let (body, surface) = environment.prototypes(None);
+            self.bind_environment(store, body, surface);
+        }
+    }
+
+    fn bind_site(&mut self, store: &PrototypeStore, location: &crate::Location) {
+        let (planet, surface) = location.environment();
+        self.bind_environment(store, planet, surface);
         if let Some(site) = crate::Processes::active(store).worksite(location) {
-            local.solar_power_multiplier = site.solar_multiplier;
-            local.day_night_cycle = site.day_ticks.unwrap_or_default();
-            local.solar_continuous_daylight = site.day_ticks.is_none();
-            local.surface_properties = site.properties();
-            if local.launch_silos.values().any(|s| s.local.is_some()) {
+            self.solar_power_multiplier = site.solar_multiplier;
+            self.day_night_cycle = site.day_ticks.unwrap_or_default();
+            self.solar_continuous_daylight = site.day_ticks.is_none();
+            self.surface_properties = site.properties();
+            if self.launch_silos.values().any(|s| s.local.is_some()) {
                 let build = crate::planet::BuildSite::at(store, location, false);
-                for (name, silo) in &mut local.launch_silos {
+                for (name, silo) in &mut self.launch_silos {
                     silo.local = Some(store.entity(name).is_some_and(|r| build.allows(r)));
                 }
             }
         }
-        local
     }
 
     /// 只有实际平台采用所在地点的轨道日照，地表原型自身也能覆盖地面环境。

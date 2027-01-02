@@ -21,8 +21,8 @@ use metatorio_factorio_catalog::preset::SelectionEdit;
 
 use crate::ScopeAction;
 use crate::message::{
-    AppMessage, ExternalInputAction, FactoryContextAction, PlanningAction, SettingAction,
-    TargetAction, TargetExpressionAction,
+    AppMessage, ExternalInputAction, PlanningAction, SettingAction, TargetAction,
+    TargetExpressionAction,
 };
 use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, TemperatureEdit};
 use metatorio_factorio_model::RuntimeError;
@@ -97,16 +97,12 @@ fn validate_edit(store: Option<&PrototypeStore>, action: &ScopeAction) -> Result
         SetBudgets(edit) => check_indicators(store, edit.budgets.iter().map(|b| &b.metric)),
         SetDiscoverSites(_) => Ok(()),
         Context(context) => {
-            let Some(store) = store else { return Ok(()) };
-            match context {
-                FactoryContextAction::SetPlanet {
-                    planet: Some(planet),
-                } => require(store, PrototypeGroup::Planet, "星球", planet),
-                FactoryContextAction::SetSurface {
-                    surface: Some(surface),
-                } => require(store, PrototypeGroup::Surface, "地表", surface),
-                _ => Ok(()),
+            context.check().map_err(RuntimeError::InvalidValue)?;
+            check_site(store, context.location.as_ref())?;
+            if let (Some(store), Some(surface)) = (store, &context.surface) {
+                require(store, PrototypeGroup::Surface, "地表", surface)?;
             }
+            Ok(())
         }
         SetMechanicLocation { location, .. } => check_site(store, location.as_ref()),
         AddMechanic { location, mechanic } => validate_initial(store, location.as_ref(), mechanic),
@@ -922,9 +918,9 @@ mod tests {
         let bad_planet = AppMessage::edit(
             metatorio_factorio_model::id::ProjectId(1),
             metatorio_factorio_model::id::FactoryId(1),
-            ScopeAction::Context(FactoryContextAction::SetPlanet {
-                planet: Some("not-a-real-planet".to_string()),
-            }),
+            ScopeAction::Context(metatorio_factorio_model::FactoryEnvironment::at(
+                metatorio_core::Location::planet("not-a-real-planet"),
+            )),
         );
         assert!(validate_message(&store, &bad_planet).is_err());
     }
@@ -1219,9 +1215,11 @@ mod tests {
         assert!(
             edit_world(
                 &mut state,
-                edit(ScopeAction::Context(FactoryContextAction::SetPlanet {
-                    planet: Some("vulcanus".into()),
-                }))
+                edit(ScopeAction::Context(
+                    metatorio_factorio_model::FactoryEnvironment::at(
+                        metatorio_core::Location::planet("vulcanus")
+                    )
+                ))
             )
             .is_err()
         );

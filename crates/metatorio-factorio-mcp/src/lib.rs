@@ -29,8 +29,8 @@ use metatorio_factorio_model::AutoBeaconPlan;
 use metatorio_factorio_model::ExternalPrice;
 use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_project::message::{
-    AppMessage, ExternalInputAction, FactoryContextAction, NewTarget, PlanningAction, ScopeAction,
-    SettingAction, TargetAction,
+    AppMessage, ExternalInputAction, NewTarget, PlanningAction, ScopeAction, SettingAction,
+    TargetAction,
 };
 use metatorio_factorio_project::settings::fields;
 use planning::PlanningRead;

@@ -347,6 +347,10 @@ impl FactoryDocument {
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FactorySettings {
+    /// Formal files use `planet` for an unnamed ground environment. Only
+    /// other addresses need the factory-location capability.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<metatorio_core::Location>,
     pub planet: Option<String>,
     pub surface: Option<String>,
     /// 旧版工厂级主品质，加载时迁移为项目默认值或工厂本地值。
@@ -360,7 +364,10 @@ pub struct FactorySettings {
 impl FactorySettings {
     pub fn environment(&self) -> metatorio_factorio_model::FactoryEnvironment {
         metatorio_factorio_model::FactoryEnvironment {
-            planet: self.planet.clone(),
+            location: self
+                .location
+                .clone()
+                .or_else(|| self.planet.as_ref().map(metatorio_core::Location::planet)),
             surface: self.surface.clone(),
         }
     }

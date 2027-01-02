@@ -21,32 +21,90 @@ use crate::id::{IdWithQuality, NORMAL_QUALITY};
 /// Keep catalogue order for deterministic iteration.
 pub type NaturalSources = metatorio_sparse::AIndexSet<DualVar>;
 
-/// Physical inputs of an ordinary factory. File-only legacy preferences
-/// are neither ECS environment data nor part of a numerical cache key.
+/// The location owns inventory. A raw surface override describes physical
+/// conditions in a local workshop without inventing an address for it.
+/// A complete edit carries both values, including explicit nulls.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct FactoryEnvironment {
-    pub planet: Option<String>,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    #[cfg_attr(feature="specta", specta(type=Option<crate::Location>))]
+    #[schemars(with = "Option<crate::Location>")]
+    pub location: Option<crate::Location>,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    #[cfg_attr(feature="specta", specta(type=Option<String>))]
+    #[schemars(with = "Option<String>")]
     pub surface: Option<String>,
 }
 
 impl FactoryEnvironment {
-    /// A surface override can describe a workshop that has no portable
-    /// address. In particular platform physics alone do not grant access
-    /// to asteroids in shared space.
+    pub fn at(location: crate::Location) -> Self {
+        Self {
+            location: Some(location),
+            surface: None,
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(site) = &self.location {
+            site.check()?;
+            if self.surface.is_some() && (site.planet_name().is_none() || site.site().is_some()) {
+                return Err("指定的站点已有物理环境，不能同时覆盖地表".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Old saves can place a platform over a planet via its surface. A
+    /// different surface override carries no transferable inventory.
     pub fn default_location(&self) -> Option<crate::Location> {
-        let body = self.planet.as_ref()?;
         match self.surface.as_deref() {
-            None => Some(crate::Location::planet(body)),
-            Some(DEFAULT_PLATFORM) => Some(crate::Location::orbit(body)),
+            None => self.location.clone(),
+            Some(DEFAULT_PLATFORM) => self
+                .location
+                .as_ref()?
+                .planet_name()
+                .map(crate::Location::orbit),
             Some(_) => None,
         }
     }
 
+    /// Prototype properties for an explicit row or the factory environment.
+    /// Keep the actual address for worksite, stock and placement queries.
+    pub fn prototypes<'a>(
+        &'a self,
+        explicit: Option<&'a crate::Location>,
+    ) -> (Option<&'a str>, Option<&'a str>) {
+        if let Some(site) = explicit {
+            return site.environment();
+        }
+        let (body, surface) = self
+            .location
+            .as_ref()
+            .map(crate::Location::environment)
+            .unwrap_or_default();
+        (body, self.surface.as_deref().or(surface))
+    }
+
+    pub fn build_site<'s>(
+        &self,
+        store: &'s PrototypeStore,
+        explicit: Option<&crate::Location>,
+        ignore: bool,
+    ) -> BuildSite<'s> {
+        let (planet, surface) = self.prototypes(explicit);
+        BuildSite::new(store, planet, surface, ignore).placed(explicit.or(self.location.as_ref()))
+    }
+
     pub fn natural_sources(&self, store: &PrototypeStore) -> NaturalSources {
-        self.planet
-            .as_deref()
-            .map(|name| implicit_source_flows(store, name, self.surface.as_deref()))
+        if let Some(site) = self.default_location() {
+            return site.natural_sources(store);
+        }
+        let (body, surface) = self.prototypes(None);
+        body.map(|name| implicit_source_flows(store, name, surface))
             .unwrap_or_default()
     }
 }

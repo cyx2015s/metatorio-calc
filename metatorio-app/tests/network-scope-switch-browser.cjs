@@ -18,7 +18,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
      const created={};
      if(args.message.scope==='project' && a['add-factory']) {
       const id=next++;
-      const other={id, discover_sites:false, settings:{planet:null,surface:null},name:a['add-factory'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false};
+      const other={id, discover_sites:false, settings:{location:null,surface:null},name:a['add-factory'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false};
       project.scopes.push(other);
       created.scopes=[other.id];
       edits.publishChange(project,[other]);

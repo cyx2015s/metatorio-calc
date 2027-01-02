@@ -180,7 +180,7 @@ fn a_relative_budget_term_binds_to_home_and_a_missing_origin_is_rejected() {
         Err(RuntimeError::InvalidValue(_))
     ));
     set_origin(&mut c.frame, None);
-    c.frame.environment.planet = Some("nauvis".into());
+    c.frame.environment.location = Some(metatorio_core::Location::planet("nauvis"));
     c.expect_cost(3.);
 }
 

@@ -221,9 +221,9 @@ impl Edit<'_> {
         w.insert(
             id,
             metatorio_factorio_model::FactoryEnvironment {
-                planet: store
+                location: store
                     .is_none_or(|catalog| catalog.get(PrototypeGroup::Planet, "nauvis").is_some())
-                    .then(|| "nauvis".into()),
+                    .then(|| metatorio_core::Location::planet("nauvis")),
                 ..Default::default()
             },
         );
@@ -423,6 +423,11 @@ impl Node for FactoryDocument {
     fn read(w: &World, id: Entity) -> Self {
         let c = part::<Constraints>(w, id);
         let site = part::<metatorio_factorio_model::FactoryEnvironment>(w, id);
+        let planet = site
+            .location
+            .as_ref()
+            .filter(|l| l.site().is_none())
+            .and_then(|l| l.planet_name());
         Self {
             id: *part(w, id),
             name: part::<Title>(w, id).0.clone(),
@@ -431,7 +436,8 @@ impl Node for FactoryDocument {
                 .expect("committed scope settings"),
             inspection_settings: InspectionSettings::read(w, id),
             settings: crate::FactorySettings {
-                planet: site.planet.clone(),
+                location: site.location.clone().filter(|_| planet.is_none()),
+                planet: planet.map(str::to_owned),
                 surface: site.surface.clone(),
                 debug: w.get::<LegacyDebug>(id).is_some(),
                 legacy_major_quality: String::new(),

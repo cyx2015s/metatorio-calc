@@ -10,7 +10,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
     const p = window.__layoutDocument.projects[0];
     const located = (i, name) => ({location: {kind: 'planet', name}, flow: {Entity: {id: `source-${i}`, quality:'normal'}}});
     const sources = Array.from({length: 300}, (_, i) => [located(i, 'nauvis'), located(i, 'fulgora')]).flat();
-    p.scopes.push({id: 9, discover_sites:true, settings:{planet:null,surface:null}, name: 'Large sources', mechanics: [], target_expressions: [],
+    p.scopes.push({id: 9, discover_sites:true, settings:{location:null,surface:null}, name: 'Large sources', mechanics: [], target_expressions: [],
       targets:[{id:10, ...located(0, 'fulgora'), amount:0}],
       external_inputs: Array.from({length: 300}, (_, i) => ({id: i + 100, ...located(i, 'nauvis'),
         penalty: i === 0 ? 0 : i === 1 ? 1e12 : 1})), strict_source: true, strict_sink: false});

@@ -1432,41 +1432,30 @@ export type FactoryClusterZone_Serialize = {
 	members: FactoryClusterMember[],
 };
 
-export type FactoryContextAction = FactoryContextAction_Serialize | FactoryContextAction_Deserialize;
-
-export type FactoryContextAction_Deserialize = ({ "set-planet": {
-	planet: string | null,
-} }) & { "set-surface"?: never } | ({ "set-surface": {
-	surface: string | null,
-} }) & { "set-planet"?: never };
-
-export type FactoryContextAction_Serialize = ({ "set-planet": {
-	planet: string | null,
-} }) & { "set-surface"?: never } | ({ "set-surface": {
-	surface: string | null,
-} }) & { "set-planet"?: never };
-
 /**
- *  Physical inputs of an ordinary factory. File-only legacy preferences
- *  are neither ECS environment data nor part of a numerical cache key.
+ *  The location owns inventory. A raw surface override describes physical
+ *  conditions in a local workshop without inventing an address for it.
+ *  A complete edit carries both values, including explicit nulls.
  */
 export type FactoryEnvironment = FactoryEnvironment_Serialize | FactoryEnvironment_Deserialize;
 
 /**
- *  Physical inputs of an ordinary factory. File-only legacy preferences
- *  are neither ECS environment data nor part of a numerical cache key.
+ *  The location owns inventory. A raw surface override describes physical
+ *  conditions in a local workshop without inventing an address for it.
+ *  A complete edit carries both values, including explicit nulls.
  */
 export type FactoryEnvironment_Deserialize = {
-	planet?: string | null,
-	surface?: string | null,
+	location: Location_Deserialize | null,
+	surface: string | null,
 };
 
 /**
- *  Physical inputs of an ordinary factory. File-only legacy preferences
- *  are neither ECS environment data nor part of a numerical cache key.
+ *  The location owns inventory. A raw surface override describes physical
+ *  conditions in a local workshop without inventing an address for it.
+ *  A complete edit carries both values, including explicit nulls.
  */
 export type FactoryEnvironment_Serialize = {
-	planet: string | null,
+	location: Location_Serialize | null,
 	surface: string | null,
 };
 
@@ -3246,8 +3235,7 @@ export type ProcessSite = ProcessSite_Serialize | ProcessSite_Deserialize;
  *  relaxation changes admission, never the site's heating requirement.
  */
 export type ProcessSite_Deserialize = {
-	planet?: string | null,
-	surface?: string | null,
+	environment: FactoryEnvironment_Deserialize,
 	heating_watts: number | null,
 	missing_tile?: string | null,
 	machine_allowed: boolean,
@@ -3259,8 +3247,7 @@ export type ProcessSite_Deserialize = {
  *  relaxation changes admission, never the site's heating requirement.
  */
 export type ProcessSite_Serialize = {
-	planet: string | null,
-	surface: string | null,
+	environment: FactoryEnvironment_Serialize,
 	heating_watts: number | null,
 	missing_tile: string | null,
 	machine_allowed: boolean,
@@ -4123,7 +4110,7 @@ export type SavedRowAnnotation = {
 export type ScopeAction = ScopeAction_Serialize | ScopeAction_Deserialize;
 
 /**  直接寻址工厂内的组件。 */
-export type ScopeAction_Deserialize = ({ context: FactoryContextAction_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-discover-sites": boolean }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-mechanic-location": {
+export type ScopeAction_Deserialize = ({ context: FactoryEnvironment_Deserialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-discover-sites": boolean }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-mechanic-location": {
 	mechanic: MechanicId,
 	/**  null restores the factory environment for local work. */
 	location: Location_Deserialize | null,
@@ -4152,7 +4139,7 @@ export type ScopeAction_Deserialize = ({ context: FactoryContextAction_Deseriali
 } }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; target?: never };
 
 /**  直接寻址工厂内的组件。 */
-export type ScopeAction_Serialize = ({ context: FactoryContextAction_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-discover-sites": boolean }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-mechanic-location": {
+export type ScopeAction_Serialize = ({ context: FactoryEnvironment_Serialize }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-discover-sites"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-discover-sites": boolean }) & { "add-mechanic"?: never; "external-input"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-mechanic-location"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-mechanic-location": {
 	mechanic: MechanicId,
 	/**  null restores the factory environment for local work. */
 	location: Location_Serialize | null,

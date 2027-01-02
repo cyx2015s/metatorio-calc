@@ -1011,8 +1011,9 @@ impl ProjectSnapshot {
     /// Use the already selected project layer, including the quality floor
     /// contributed by sibling factories. A draft row cannot replace it.
     pub fn factory_game_state(&self, environment: &FactoryEnvironment) -> GameState {
-        let game = self.base_game_state();
-        metatorio_factorio_candidates::with_factory_environment(&self.store, environment, game)
+        let mut game = self.base_game_state();
+        game.bind_factory(&self.store, environment);
+        game
     }
 }
 

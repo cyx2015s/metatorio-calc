@@ -27,7 +27,7 @@ fn a_strict_sink_disposes_the_coproduct_at_its_actual_quality() {
     let gear = DualVar::item(IdWithQuality::new("gear", "legendary"));
 
     let mut c = Case::new(PrototypeStore::load(&dump).unwrap());
-    c.frame.environment.planet = Some("nauvis".into());
+    c.frame.environment.location = Some(metatorio_core::Location::planet("nauvis"));
     c.frame.strict_sink = true;
     c.demand(gear, 1.);
     c.buy(ore, 2.);
@@ -54,7 +54,7 @@ fn a_recipe_ban_still_allows_imports_but_a_plant_ban_stops_growth() {
     let wood = DualVar::item("wood".into());
 
     let mut c = Case::new(PrototypeStore::load(&data).unwrap());
-    c.frame.environment.planet = Some("nauvis".into());
+    c.frame.environment.location = Some(metatorio_core::Location::planet("nauvis"));
     c.demand(wood.clone(), 2.);
     c.buy(wood, 100.);
     c.buy(seed, 50.);

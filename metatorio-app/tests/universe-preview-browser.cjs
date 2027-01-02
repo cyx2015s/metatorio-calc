@@ -19,7 +19,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     mechanics[1].mechanic = {type:'solar', machine:item('solar-panel'), accumulator:item('accumulator')};
     mechanics[2].mechanic = {type:'process',process:window.__testRoutes[0].process,peer:{kind:'space'},item:item('iron-plate')};
     const located = {location:at('vulcanus'), flow:{Item:item('iron-plate')}};
-    const u = {id:12, discover_sites:true, settings:{planet:null,surface:null},name:'分页验证',mechanics,strict_source:true,strict_sink:false,
+    const u = {id:12, discover_sites:true, settings:{location:null,surface:null},name:'分页验证',mechanics,strict_source:true,strict_sink:false,
       external_inputs:[{id:8,...located,penalty:1}],targets:[{id:9,...located,amount:1}],target_expressions:[]};
     p.scopes.push(u);
     const s = window.__pages = {p,u,revision:0,session:'browser',game:1,level:0,calls:[],updates:[],sources:0,invalid:0,

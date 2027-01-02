@@ -303,7 +303,7 @@ async function checkProcessEdits(browser, url) {
     const project = window.__layoutDocument.projects[0];
     const row = project.scopes[0].mechanics[14];
     const placed = {id:101,enabled:true,location:{kind:'planet',name:'fulgora'}, mechanic:structuredClone(row.mechanic)};
-    project.scopes.push({id:7, discover_sites:true, settings:{planet:null,surface:null},name:'外星',external_inputs:[],targets:[],target_expressions:[],
+    project.scopes.push({id:7, discover_sites:true, settings:{location:null,surface:null},name:'外星',external_inputs:[],targets:[],target_expressions:[],
       strict_source:true,strict_sink:false,mechanics:[placed]});
     const game = window.game = {revision:3, writes:[], reads:[], row, placed};
     const [water,brine,boiler,high,closed] = window.__testProcesses;

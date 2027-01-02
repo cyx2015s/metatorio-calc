@@ -198,18 +198,18 @@
     };
   };
 
-  function editEnvironment(kind: "planet" | "surface", clear = false) {
+  function setEnvironment(scope: ScopeAddress, location: Location | null, surface: string | null, expected: EditGuard) {
+    return runtime.send(scopeMessage(scope, {context: {location, surface}}), expected).catch(() => {});
+  }
+
+  function editSurface(clear = false) {
     const scope = runtime.selectedAddress;
     if (!scope) return;
     const expected = runtime.captureEdit(scope.project);
-    const apply = (name: string | null) => runtime.send(scopeMessage(scope, {
-      context: kind === "planet" ? { "set-planet": { planet: name } } : { "set-surface": { surface: name } },
-    }), expected).catch(() => {});
+    const location = factory?.settings.location ?? null;
+    const apply = (name: string | null) => setEnvironment(scope, location, name, expected);
     if (clear) return apply(null);
-    openSettingsSelector({
-      kind, title: kind === "planet" ? "选择星球" : "选择地表",
-      projectDefaults: false, onSelect: apply,
-    });
+    openSettingsSelector({kind: "surface", title: "选择地表", projectDefaults: false, onSelect: apply});
   }
 
   function renameContextPrompt(context: ContextInfo) {
@@ -1051,22 +1051,16 @@
 
 <svelte:window onkeydown={handleGlobalKeydown} />
 
-{#snippet environmentControl(kind: "planet" | "surface", value: string | null | undefined)}
-  {@const label = kind === "planet" ? "星球" : "地表"}
-  {@const text = `${label}：${value ? runtime.localizedName(kind, value) : "未选择"}`}
+{#snippet surfaceOverride(value: string | null | undefined)}
+  {@const text = `地表：${value ? runtime.localizedName("surface", value) : "未选择"}`}
   <div class="env-row">
-    <button
-      class="icon-btn"
-      class:empty={!value}
-      aria-label={text}
-      title={value ? undefined : text}
-      onclick={() => editEnvironment(kind)}
-    >
-      <HoverIcon type={kind} name={value || kind} size={24} detailKind={value ? kind : undefined} hint={`点击选择${label}`} />
+    <button class="icon-btn" class:empty={!value} aria-label={text}
+      title={value ? undefined : text} onclick={() => editSurface()}>
+      <HoverIcon type="surface" name={value || "surface"} size={24} detailKind={value ? "surface" : undefined} hint="点击选择地表" />
     </button>
     <span class="sub">{text}</span>
     {#if value}
-      <button class="btn ghost" title={`清除${label}`} onclick={() => editEnvironment(kind, true)}>×</button>
+      <button class="btn ghost" title="清除地表" onclick={() => editSurface(true)}>×</button>
     {/if}
   </div>
 {/snippet}
@@ -1204,9 +1198,20 @@
                 环境与约束
                 <span>{locationLabel(factory.default_location, (k,n) => runtime.localizedName(k,n))}</span>
               </summary>
-              {@render environmentControl("planet", factory.settings.planet)}
-              {@render environmentControl("surface", factory.settings.surface)}
-              <p class="muted">跟随默认的行随此环境移动，指定地点的行保持原位。</p>
+              {#key runtime.settingsOwner}
+                {@const address = actions.commands.scope}
+                {@const anchor = factory.settings.location}
+                <div class="env-row">
+                  <span>默认地点</span>
+                  <LocationPicker label="工厂默认地点" emptyLabel="本地" showName
+                    project={address.project} value={anchor ?? undefined}
+                    onChange={(place: Location | undefined, expected: EditGuard) => setEnvironment(address, place ?? null, null, expected)} />
+                </div>
+                {#if !anchor || (anchor.kind === "planet" && !anchor.site)}
+                  {@render surfaceOverride(factory.settings.surface)}
+                {/if}
+              {/key}
+              <p class="muted">选择地点会重置地表。跟随默认的行随工厂移动，指定地点的行保持原位。</p>
               {#if factorioEnabled("plan")}
                 {@const owner = actions.commands.scope}
                 <label class="check" title="关闭时仅使用表内地点和显式货运网络。开启后，自动规划还能在其他已解锁地点安排生产。">

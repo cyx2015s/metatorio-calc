@@ -14,7 +14,7 @@ use metatorio_core::{
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_factorio_model::{
-    FactoryEnvironment, FactoryFrame, MechanicId, ProjectId, RuntimeError,
+    FactoryFrame, MechanicId, ProjectId, RuntimeError,
     budget::{Budget, Indicator, Measure},
     check_solve_cancelled,
 };
@@ -219,7 +219,9 @@ impl<'a> FactoryInputs<'a> {
         match site {
             Some(location) => self.game.at(self.store, location),
             None => {
-                with_factory_environment(self.store, &self.frame().environment, self.game.clone())
+                let mut game = self.game.clone();
+                game.bind_factory(self.store, &self.frame().environment);
+                game
             }
         }
     }
@@ -376,12 +378,7 @@ impl<'s> CandidateSites<'s> {
 
     fn select_environment(&mut self, location: Option<&Location>) {
         let universe = self.inputs.frame();
-        let (planet, surface) = location.map(Location::environment).unwrap_or_else(|| {
-            (
-                universe.environment.planet.as_deref(),
-                universe.environment.surface.as_deref(),
-            )
-        });
+        let (planet, surface) = universe.environment.prototypes(location);
         self.options.planet = planet.map(str::to_owned);
         self.options.surface = surface.map(str::to_owned);
     }
@@ -418,19 +415,6 @@ impl<'s> CandidateSites<'s> {
             },
         )
     }
-}
-
-pub fn with_factory_environment(
-    store: &PrototypeStore,
-    environment: &FactoryEnvironment,
-    mut game: GameState,
-) -> GameState {
-    game.bind_environment(
-        store,
-        environment.planet.as_deref(),
-        environment.surface.as_deref(),
-    );
-    game
 }
 
 impl FactoryInputs<'_> {

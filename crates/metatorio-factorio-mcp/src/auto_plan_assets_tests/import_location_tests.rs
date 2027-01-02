@@ -213,7 +213,7 @@ async fn run_case(
             .unwrap();
         let (_, factory) = project.factories().next().unwrap();
         assert_eq!(
-            factory.factory_environment().planet.as_deref(),
+            factory.factory_environment().prototypes(None).0,
             Some(item.planet.as_str())
         );
         assert_eq!(

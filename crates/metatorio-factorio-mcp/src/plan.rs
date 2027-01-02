@@ -148,9 +148,9 @@ pub(super) fn auto_plan_body_messages(
     let edit = |action| AppMessage::edit(project, factory, action);
     if let Some(planet) = &params.planet {
         messages.push(edit(ScopeAction::Context(
-            FactoryContextAction::SetPlanet {
-                planet: Some(planet.clone()),
-            },
+            metatorio_factorio_model::FactoryEnvironment::at(metatorio_core::Location::planet(
+                planet,
+            )),
         )));
     }
     let defaults = |action| AppMessage::Settings {

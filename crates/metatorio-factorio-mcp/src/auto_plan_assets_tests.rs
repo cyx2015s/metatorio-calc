@@ -947,7 +947,7 @@ async fn auto_plan_draft_publishes_ordered_resources_and_project_defaults() {
     let factory = project.scope(ids.single_factory().unwrap().into()).unwrap();
     assert_eq!(project.scopes().len(), 1);
     assert_eq!(
-        factory.factory_environment().planet.as_deref(),
+        factory.factory_environment().prototypes(None).0,
         Some("vulcanus")
     );
     assert_eq!(factory.target_count(), 2);

@@ -685,16 +685,10 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) 
         let Some(work) = entry.mechanic.components().recipe else {
             continue;
         };
-        let (planet, surface) = entry
-            .mechanic
-            .location()
-            .map(metatorio_core::Location::environment)
-            .unwrap_or((
-                factory.environment.planet.as_deref(),
-                factory.environment.surface.as_deref(),
-            ));
-        let Some(properties) =
-            metatorio_core::planet::surface_properties_of(store, planet, surface)
+        let Some(properties) = factory
+            .environment
+            .build_site(store, entry.mechanic.location(), false)
+            .properties
         else {
             continue;
         };
@@ -747,7 +741,7 @@ mod tests {
             "surface":{"space-platform":{"type":"surface","name":"space-platform","surface_properties":{"gravity":0}}}
         })).unwrap();
         let mut factory = FactoryFrame::default();
-        factory.environment.planet = Some("nauvis".into());
+        factory.environment.location = Some(metatorio_core::Location::planet("nauvis"));
         factory
             .mechanics
             .push(metatorio_factorio_model::ProductionEntry {
@@ -763,11 +757,11 @@ mod tests {
             });
         let note = existing_recipe_surface_note(&store, &factory);
         assert!(note.contains("space-only") && note.contains("gravity"));
-        factory.environment.planet = None;
+        factory.environment.location = None;
         factory.environment.surface = Some("space-platform".into());
         assert!(existing_recipe_surface_note(&store, &factory).is_empty());
         factory.environment.surface = None;
-        factory.environment.planet = Some("nauvis".into());
+        factory.environment.location = Some(metatorio_core::Location::planet("nauvis"));
         factory.mechanics[0].enabled = false;
         assert!(existing_recipe_surface_note(&store, &factory).is_empty());
     }

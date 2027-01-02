@@ -89,7 +89,7 @@ function installServer({fixture, games}) {
     Object.assign(project.settings, {all_accessible:false, quality_limit:null});
     const mechanism = structuredClone(rows[0].mechanic);
     mechanism.machine.quality = 'rare';
-    project.scopes.push({id:5, discover_sites:true, settings:{planet:null,surface:null}, name:'高品质', targets:[], external_inputs:[], target_expressions:[],
+    project.scopes.push({id:5, discover_sites:true, settings:{location:null,surface:null}, name:'高品质', targets:[], external_inputs:[], target_expressions:[],
       mechanics:[{id:6, enabled:false, location:{kind:'space'}, mechanic:mechanism}]});
   }
   const universeVersions = new Map(), transports = [];
@@ -98,7 +98,7 @@ function installServer({fixture, games}) {
   });
   const regional = new Set([7, 9]);
   if (games) for (const id of regional) project.scopes.push({
-    id:id, discover_sites:true, settings:{planet:null,surface:null}, name:'外星' + id, strict_source:true, strict_sink:false,
+    id:id, discover_sites:true, settings:{location:null,surface:null}, name:'外星' + id, strict_source:true, strict_sink:false,
     external_inputs:['Electricity','Heat'].map((flow, i) => ({
       id:10 * id + i, location:i ? {kind:'planet', name:'nauvis'} : {kind:'space'}, flow, penalty:0,
     })),

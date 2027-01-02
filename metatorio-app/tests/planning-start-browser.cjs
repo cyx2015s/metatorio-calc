@@ -19,7 +19,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       {id:2, name:'铸造', strict_source:true},
       {id:3, name:'另一条生产线', strict_source:true},
       // 2A + B = 6, prices 1 and 3. Buying 3 A needs no machines or net production.
-      {id:4, discover_sites:true, settings:{planet:null,surface:null}, name:'表达式外供',
+      {id:4, discover_sites:true, settings:{location:null,surface:null}, name:'表达式外供',
         external_inputs:[{id:5, flow:a, penalty:1}, {id:6, flow:b, penalty:3}],
         target_expressions:[{id:7, constant:6, terms:[
           {id:8, flow:a, coefficient:2}, {id:9, flow:b, coefficient:1},

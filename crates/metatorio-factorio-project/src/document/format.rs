@@ -259,6 +259,10 @@ impl ProjectDocument {
         self.any_saved_flow(|flow| flow.fuel_categories().is_some())
     }
 
+    fn uses_factory_location(&self) -> bool {
+        self.factories().any(|f| f.settings.location.is_some())
+    }
+
     fn uses_sites(&self) -> bool {
         self.planning.orbital_links.is_some()
             || self
@@ -406,6 +410,10 @@ fn features(
             "inventory-sites",
             projects.iter().any(ProjectDocument::uses_sites),
         )
+        .uses(
+            "factory-location",
+            projects.iter().any(ProjectDocument::uses_factory_location),
+        )
         .uses("launch-selection", launch)
         .uses("process-keys", process)
         .uses(
@@ -506,6 +514,7 @@ impl<'de> Deserialize<'de> for AppDocument {
                         || p.uses_filters()
                         || p.uses_connections()
                         || p.process_plans.is_some()
+                        || p.uses_factory_location()
                         || p.uses_mode_limits()
                         || p.uses_resources()
                 }) {

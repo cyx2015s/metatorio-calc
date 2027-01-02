@@ -47,9 +47,9 @@ use serde::{Deserialize, Serialize};
 use crate::document::FactoryDocument;
 use crate::document::{AppDocument, ProjectDocument};
 use crate::message::{
-    AppMessage, ApplicationAction, CleanupAction, ExternalInputAction, FactoryContextAction,
-    HistoryAction, MechanicListAction, PlanningAction, ProjectAction, RuntimeCommand, SolveAction,
-    TargetAction, TargetExpressionAction,
+    AppMessage, ApplicationAction, CleanupAction, ExternalInputAction, HistoryAction,
+    MechanicListAction, PlanningAction, ProjectAction, RuntimeCommand, SolveAction, TargetAction,
+    TargetExpressionAction,
 };
 use metatorio_factorio_catalog::preset::{MechanicAction, ModuleAction, TemperatureEdit};
 use metatorio_factorio_model::id::{
@@ -1432,7 +1432,7 @@ mod tests {
         assert_eq!(factory.external_input_count(), 0);
         assert_eq!(factory.expression_count(), 0);
         assert_eq!(
-            factory.factory_environment().planet.as_deref(),
+            factory.factory_environment().prototypes(None).0,
             Some("nauvis")
         );
         assert_ne!(project.0, factory_id.0);
@@ -2614,9 +2614,11 @@ mod tests {
         }
         let before = state.read_snapshot();
         let move_site = || {
-            edit(ScopeAction::Context(FactoryContextAction::SetPlanet {
-                planet: Some("vulcanus".into()),
-            }))
+            edit(ScopeAction::Context(
+                metatorio_factorio_model::FactoryEnvironment::at(metatorio_core::Location::planet(
+                    "vulcanus",
+                )),
+            ))
         };
         let error =
             metatorio_factorio_model::Diagnostic::from(state.dispatch(move_site()).unwrap_err());

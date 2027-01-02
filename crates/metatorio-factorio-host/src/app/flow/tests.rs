@@ -198,7 +198,7 @@ async fn template_and_recommendation_bind_site_heating_and_gross_returns_before_
         .await
         .unwrap();
     let cold = single.site.unwrap();
-    assert_eq!(cold.planet.as_deref(), Some("cold"));
+    assert_eq!(cold.environment.prototypes(None).0, Some("cold"));
     assert_eq!(cold.heating_watts, 3000.);
     assert_eq!(cold.missing_tile.as_deref(), Some("coast"));
     assert!(!cold.machine_allowed && !cold.ignore_surface_conditions);
@@ -207,7 +207,7 @@ async fn template_and_recommendation_bind_site_heating_and_gross_returns_before_
         .unwrap()
         .site
         .unwrap();
-    assert_eq!(orbit.surface.as_deref(), Some("space-platform"));
+    assert_eq!(orbit.environment.prototypes(None).1, Some("space-platform"));
     assert_eq!(orbit.heating_watts, 0.);
     let unplaced = preview(ambient, None).await.unwrap().expansion;
     assert!(unplaced.flows.unwrap().contains(&(item("die"), -2.)));
@@ -222,7 +222,7 @@ async fn template_and_recommendation_bind_site_heating_and_gross_returns_before_
         .await
         .unwrap();
     let site = warm.site.unwrap();
-    assert_eq!(site.planet.as_deref(), Some("warm"));
+    assert_eq!(site.environment.prototypes(None).0, Some("warm"));
     assert!(site.heating_watts == 0. && site.missing_tile.is_none() && site.machine_allowed);
     let flows = warm.expansion.flows.unwrap();
     assert!(flows.contains(&(at("warm", "die"), -2.)));

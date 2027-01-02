@@ -98,6 +98,9 @@ fn check_references(
             }
             Ok::<_, RuntimeError>(())
         };
+        if let Some(site) = &default {
+            check(site)?;
+        }
         for (position, row) in scope.rows().enumerate() {
             let fields = row.content;
             for site in row.location.into_iter().chain(fields.peer) {

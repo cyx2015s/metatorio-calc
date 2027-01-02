@@ -13,8 +13,7 @@ use metatorio_factorio_catalog::preset::SelectionEdit;
 use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{ExternalInputId, FactoryId, FlowTarget, MechanicId, TargetId};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ExternalInputAction, FactoryContextAction, ProjectDocument,
-    ScopeAction,
+    AppDocument, AppMessage, ExternalInputAction, ProjectDocument, ScopeAction,
 };
 use metatorio_solver::LpSolver;
 use planner::PlanMode;
@@ -161,9 +160,9 @@ fn moving_a_planned_pump_rebinds_only_relative_orders_and_natural_sources() {
         rt.dispatch(AppMessage::edit(
             P,
             scope,
-            ScopeAction::Context(FactoryContextAction::SetPlanet {
-                planet: Some("colony".into()),
-            }),
+            ScopeAction::Context(metatorio_factorio_model::FactoryEnvironment::at(
+                metatorio_core::Location::planet("colony"),
+            )),
         ))
         .unwrap();
     }

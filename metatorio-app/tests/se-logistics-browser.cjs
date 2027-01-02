@@ -80,6 +80,22 @@ withBrowser({port:Number(process.env.UI_TEST_PORT||5273)}, async (browser,url)=>
     assert.equal(result?.status?.status,"solved",JSON.stringify(result).slice(0,940));
     const used=result.report.supplies.find(s=>s.resource.flow.Item?.id==="iron-plate");
     assert.ok(used?.amount>1 && used.amount<1.1, JSON.stringify(result.report.supplies).slice(0,630));
+    // Moving the default inventory moves the unpinned supply to orbit.
+    // The route stays pinned to the ground. Undo must restore its losses.
+    const sitePanel=page.locator("details.panel").filter({hasText:"环境与约束"});
+    if (!await sitePanel.evaluate(n=>n.open)) await sitePanel.locator("summary").click();
+    await click(sitePanel,"工厂默认地点");
+    await page.locator('.location-choice[aria-label="Nauvis Orbit"]').click();
+    await page.waitForFunction(()=>window.editor.defaultLocation?.kind==="custom");
+    await idle();
+    const moved=await page.evaluate(()=>window.editor.solve.report.supplies.find(s=>s.resource.flow.Item?.id==="iron-plate"));
+    assert.equal(moved.resource.location.kind,"custom");
+    assert.ok(Math.abs(moved.amount-1)<1e-8);
+    await page.evaluate(()=>window.editor.undo());
+    await idle();
+    const restored=await page.evaluate(()=>window.editor.solve.report.supplies.find(s=>s.resource.flow.Item?.id==="iron-plate"));
+    assert.ok(Math.abs(restored.amount-used.amount)<1e-8);
+
     await click(page,"编辑太空探索物流");
     assert.equal(await panel.getByLabel("装货数量 1").inputValue(),"1000");
     await click(panel,"投送炮");

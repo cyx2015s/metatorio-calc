@@ -38,7 +38,7 @@ fn new_factories_use_their_project_catalog_for_the_starting_planet() {
         assert_eq!(
             owner
                 .factories()
-                .map(|(_, f)| f.factory_environment().planet.as_deref())
+                .map(|(_, f)| f.factory_environment().prototypes(None).0)
                 .collect::<Vec<_>>(),
             [expected, expected]
         );

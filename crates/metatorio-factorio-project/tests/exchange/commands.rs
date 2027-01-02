@@ -1,8 +1,6 @@
 //! Commands are edits, not partial save documents. A reset is always explicit.
 use metatorio_factorio_catalog::preset::ModuleAction;
-use metatorio_factorio_project::{
-    AppMessage, FactoryContextAction, ProjectAction, ScopeAction, SettingAction,
-};
+use metatorio_factorio_project::{AppMessage, ProjectAction, ScopeAction, SettingAction};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -36,8 +34,14 @@ fn reset_requires_a_present_nullable_field() {
         json!({"set-mechanic-location":{"mechanic":2,"location":{"kind":"space"}}}),
         "location",
     );
-    nullable::<FactoryContextAction>(json!({"set-planet":{"planet":"nauvis"}}), "planet");
-    nullable::<FactoryContextAction>(json!({"set-surface":{"surface":"orbit"}}), "surface");
+    nullable::<ScopeAction>(
+        json!({"context":{"location":{"kind":"planet","name":"nauvis"},"surface":null}}),
+        "location",
+    );
+    nullable::<ScopeAction>(
+        json!({"context":{"location":null,"surface":"orbit"}}),
+        "surface",
+    );
     nullable::<ModuleAction>(
         json!({"set-module-slot":{"slot":0,"module":{"id":"speed-module","quality":"normal"}}}),
         "module",
@@ -155,7 +159,7 @@ fn debug_flag_survives_legacy_files_without_a_live_edit_command() {
         true
     );
     assert!(
-        serde_json::from_value::<FactoryContextAction>(json!({"set-debug":{"enabled":false}}))
+        serde_json::from_value::<ScopeAction>(json!({"context":{"set-debug":{"enabled":false}}}))
             .is_err()
     );
 }

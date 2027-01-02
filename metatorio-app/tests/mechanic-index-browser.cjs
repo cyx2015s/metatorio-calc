@@ -10,7 +10,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
   await seed(page, 1);
   await page.addInitScript(() => {
     const project = window.__layoutDocument.projects[0];
-    const universe = {id:7, discover_sites:true, settings:{planet:null,surface:null}, name:'分批构图', mechanics:[], external_inputs:[], targets:[],
+    const universe = {id:7, discover_sites:true, settings:{location:null,surface:null}, name:'分批构图', mechanics:[], external_inputs:[], targets:[],
       target_expressions:[], strict_source:true, strict_sink:false};
     project.scopes.push(universe);
     const control = window.__index = {

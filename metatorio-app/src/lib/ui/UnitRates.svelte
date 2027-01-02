@@ -13,7 +13,9 @@
 </script>
 
 {#if site}
-  <p>地点 · {[site.planet, site.surface].filter(Boolean).join(" / ") || "未指定"}</p>
+  <p>地点 · {locationLabel(site.environment.location,(k,n)=>runtime.localizedName(k,n))}
+    {#if site.environment.surface} / {runtime.localizedName("surface",site.environment.surface)}{/if}
+  </p>
   {#if site.missing_tile || !site.machine_allowed}
     <p role="status">
       {#if site.missing_tile}此地点缺少地格 {site.missing_tile}。{/if}

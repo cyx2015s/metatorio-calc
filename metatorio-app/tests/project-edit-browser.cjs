@@ -10,7 +10,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   await page.addInitScript(() => {
     const doc = window.__layoutDocument, p = doc.projects[0];
     p.scopes.push({ ...structuredClone(p.scopes[0]), id: 3, name: 'empty', mechanics: [] });
-    p.scopes.push({ id: 9, discover_sites:true, settings:{planet:null,surface:null}, name: 'universe', mechanics: [], targets: [], external_inputs: [], target_expressions: [], strict_source: true, strict_sink: false });
+    p.scopes.push({ id: 9, discover_sites:true, settings:{location:null,surface:null}, name: 'universe', mechanics: [], targets: [], external_inputs: [], target_expressions: [], strict_source: true, strict_sink: false });
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__sourceCalls = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
@@ -108,9 +108,9 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     // is identical but a read made against the intermediate site is obsolete.
     r.clearMechanicFlowCache();
     await paint();
-    const original = factory.settings.planet;
-    for (const site of ['vulcanus',original]) {
-      factory.settings.planet = site;
+    const original = factory.settings.location;
+    for (const site of [{kind:'planet',name:'vulcanus'},original]) {
+      factory.settings.location = site;
       window.__layoutEdits.publishChange(project, [factory]);
     }
     await r.refresh();

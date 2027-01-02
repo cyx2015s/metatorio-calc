@@ -758,7 +758,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, 
   await page.addInitScript(()=>{
    const doc=window.__layoutDocument,p=doc.projects[0],planet=name=>({kind:'planet',name}),q=id=>({id,quality:'normal'}),flow={Item:q('iron-plate')};
    const local=(id,location)=>({id,enabled:true,location,mechanic:structuredClone(p.scopes[0].mechanics[0].mechanic)});
-   const u={id:7, discover_sites:true, settings:{planet:null,surface:null},name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,
+   const u={id:7, discover_sites:true, settings:{location:null,surface:null},name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,
     mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),
      {id:103,enabled:true,location:planet('nauvis'),mechanic:{type:'process',process:window.__testRoutes[0].process,peer:{kind:'space'},item:q('iron-plate')}}],
     targets:[{id:201,location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,15]}},amount:1},

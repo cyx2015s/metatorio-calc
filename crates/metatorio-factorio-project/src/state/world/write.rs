@@ -126,7 +126,7 @@ impl Edit<'_> {
         &mut self,
         p: ProjectId,
         scope: FactoryId,
-        action: FactoryContextAction,
+        environment: metatorio_factorio_model::FactoryEnvironment,
         store: Option<&PrototypeStore>,
     ) -> Result<bool, RuntimeError> {
         let e = self.world.owner(p, Some(scope))?;
@@ -136,10 +136,7 @@ impl Edit<'_> {
             .get_mut::<metatorio_factorio_model::FactoryEnvironment>(e)
             .expect("factory environment");
         let previous = settings.default_location();
-        let changed = match action {
-            FactoryContextAction::SetPlanet { planet } => replace(&mut settings.planet, planet),
-            FactoryContextAction::SetSurface { surface } => replace(&mut settings.surface, surface),
-        };
+        let changed = replace(settings, environment);
         if changed {
             let default = settings.default_location();
             if default != previous {

@@ -27,23 +27,18 @@ pub fn planning_notices<'a>(
         if !checked.insert((location, supply)) {
             continue;
         }
-        let (planet, surface) = if let Some(here) = location {
-            if here
+        if let Some(here) = location
+            && here
                 .planet_name()
                 .is_some_and(|p| !access.is_accessible(&Accessible::planet(p.into())))
-            {
-                continue;
-            }
-            here.environment()
-        } else if let Some(f) = factory {
-            (
-                f.environment.planet.as_deref(),
-                f.environment.surface.as_deref(),
-            )
-        } else {
-            (None, None)
-        };
-        let environment = SurfaceEnvironment::at(store, planet, surface, ignore_surface);
+        {
+            continue;
+        }
+        let environment = factory.map(|f| &f.environment);
+        let site =
+            environment
+                .unwrap_or(&Default::default())
+                .build_site(store, location, ignore_surface);
         let affected: Vec<_> = store
             .group(PrototypeGroup::Entity)
             .filter_map(|r| {
@@ -51,7 +46,7 @@ pub fn planning_notices<'a>(
                 (accepts_abstract(s, supply)
                     && !lossless(store, s)
                     && access.is_accessible(&Accessible::entity(r.name.clone()))
-                    && environment.site.allows(r))
+                    && site.allows(r))
                 .then_some(r.identity().name.as_str())
             })
             .collect();

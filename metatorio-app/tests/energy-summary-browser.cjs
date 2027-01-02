@@ -16,7 +16,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
     const local = (id,location) => ({id, enabled:true, location,
       mechanic:structuredClone(project.scopes[0].mechanics[0].mechanic),
     });
-    const u = {id:7, discover_sites:true, settings:{planet:null,surface:null},name:'分站供能', strict_source:false,strict_sink:false,
+    const u = {id:7, discover_sites:true, settings:{location:null,surface:null},name:'分站供能', strict_source:false,strict_sink:false,
       mechanics:[local(101,a),local(102,b)],
       external_inputs:[{id:201,location:b,flow:'Electricity',penalty:12e-6},
         {id:204,location:b,flow:plate,penalty:1}],

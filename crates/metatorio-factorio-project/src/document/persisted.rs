@@ -28,6 +28,17 @@ impl ProjectDocument {
 
 impl FactoryDocument {
     fn check_storage(&self, legacy_lists: bool) -> Result<(), RuntimeError> {
+        if self.settings.location.is_some() {
+            if self.settings.planet.is_some() {
+                return Err(RuntimeError::InvalidValue(
+                    "工厂不能同时声明 location 和旧版 planet".into(),
+                ));
+            }
+            self.settings
+                .environment()
+                .check()
+                .map_err(RuntimeError::InvalidValue)?;
+        }
         builtin_settings().validate_layer(&self.overrides)?;
         Budget::validate_persisted(&self.budgets)?;
         if !legacy_lists {

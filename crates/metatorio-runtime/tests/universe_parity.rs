@@ -183,15 +183,14 @@ fn invalid_location_parity() {
         json!({"id":3,"mechanics":[{"id":20,"mechanic":{"type":"local","location":location(),"mechanic":local()}}]}),
     );
     use metatorio_factorio_model::MechanicId;
-    use metatorio_factorio_project::FactoryContextAction;
     let project = ProjectId(1);
     let bad_planet = "not-a-planet";
     let a = AppMessage::edit(
         project,
         FactoryId(2),
-        ScopeAction::Context(FactoryContextAction::SetPlanet {
-            planet: Some(bad_planet.into()),
-        }),
+        ScopeAction::Context(metatorio_factorio_model::FactoryEnvironment::at(
+            metatorio_core::Location::planet(bad_planet),
+        )),
     );
     let b = AppMessage::edit(
         project,

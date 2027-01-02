@@ -587,7 +587,7 @@ async function checkInspectionSettings(browser, url, errors) {
   await seed(page, 1);
   await page.addInitScript(() => {
     const document = window.__layoutDocument, project = document.projects[0];
-    project.scopes.push({ id: 9, discover_sites:true, settings:{planet:null,surface:null}, name: '星港', targets: [], target_expressions: [], mechanics: [], external_inputs: [] });
+    project.scopes.push({ id: 9, discover_sites:true, settings:{location:null,surface:null}, name: '星港', targets: [], target_expressions: [], mechanics: [], external_inputs: [] });
     const probe = window.probe = { writes: [], revision: 0 };
     let history = window.__layoutEdits.history;
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;

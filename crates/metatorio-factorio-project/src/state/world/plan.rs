@@ -172,7 +172,7 @@ impl Edit<'_> {
             ..Default::default()
         };
         let site = rows.factory_environment();
-        game.bind_environment(store, site.planet.as_deref(), site.surface.as_deref());
+        game.bind_factory(store, site);
         let ctx = Context::new(store, &game);
         let default = site.default_location();
         // Solver selections already carry physical coordinates. Only a

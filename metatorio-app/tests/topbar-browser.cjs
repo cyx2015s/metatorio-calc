@@ -14,7 +14,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
     p.scopes.push({ ...structuredClone(p.scopes[0]), id: 4, name: '物流用品与电路板生产基地' });
     p.scopes.push({ ...structuredClone(p.scopes[0]), id: 3, name: '齿轮' });
     // Same numeric id, distinct operation destinations.
-    p.scopes.push({ id: 13, discover_sites:true, settings:{planet:null,surface:null}, name: '轨道', mechanics: [], targets: [], external_inputs: [],
+    p.scopes.push({ id: 13, discover_sites:true, settings:{location:null,surface:null}, name: '轨道', mechanics: [], targets: [], external_inputs: [],
       target_expressions: [], strict_source: true, strict_sink: false });
     p.settings.milestones = [{ node: { Item: 'iron-plate' }, unlocked: true }];
     const api = window.__TAURI_INTERNALS__, raw = api.invoke;

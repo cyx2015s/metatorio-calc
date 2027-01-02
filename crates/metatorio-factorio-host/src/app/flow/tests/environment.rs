@@ -145,7 +145,7 @@ async fn worker_holds_one_coherent_read_without_the_runtime_mutex() {
         let store = task.store();
         *concurrent.runtime.try_lock().unwrap() = Runtime::new();
         assert!(store.entity("panel").is_some());
-        assert_eq!(settings.planet.as_deref(), Some("home"));
+        assert_eq!(settings.prototypes(None).0, Some("home"));
         assert_eq!(scope.index(MechanicId(13)), Some(3));
         Err::<(Option<ProjectSnapshot>, ()), _>("worker diagnostic".to_owned())
     })
@@ -159,7 +159,8 @@ async fn late_surface_reads_cannot_cross_an_unpublished_edit_and_undo() {
     let host = host(4);
     let before = request(host.as_ref(), PROJECT, FACTORY);
     let original = natural_sources(&host, before.clone()).await.unwrap();
-    let set = metatorio_factorio_project::FactoryContextAction::SetSurface { surface: None };
+    let set =
+        metatorio_factorio_model::FactoryEnvironment::at(metatorio_core::Location::planet("home"));
     {
         let mut runtime = host.runtime.lock().unwrap();
         runtime

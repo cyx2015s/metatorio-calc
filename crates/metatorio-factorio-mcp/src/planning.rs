@@ -304,8 +304,8 @@ fn scope_summary((id, scope): (FactoryId, ReadScope<'_>)) -> Value {
     {
         let site = scope.factory_environment();
         summary["discover_sites"] = json!(scope.discover_sites());
-        summary["planet"] = json!(site.planet);
-        summary["surface"] = json!(site.surface);
+        summary["environment"] = json!(site);
+        summary["default_location"] = json!(site.default_location());
     }
     summary
 }

@@ -13,7 +13,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
     const p = window.__layoutDocument.projects[0], f = p.scopes[0];
     const location = {kind: 'planet', name: 'nauvis'}, air = {Pollution: {name: 'pollution'}};
     f.mechanics[1].mechanic = {type: 'item-fuel', item: {id: 'coal', quality: 'normal'}};
-    p.scopes.push({id: 12, discover_sites:true, settings:{planet:null,surface:null}, name: '燃料复核', strict_source: f.strict_source, strict_sink: f.strict_sink,
+    p.scopes.push({id: 12, discover_sites:true, settings:{location:null,surface:null}, name: '燃料复核', strict_source: f.strict_source, strict_sink: f.strict_sink,
       targets: [], external_inputs: [], target_expressions: [], mechanics: f.mechanics.map(row => ({
       ...row, location,
     }))});

@@ -165,7 +165,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
     const p = window.__layoutDocument.projects[0];
     const location = {kind:'planet', name:'nauvis'};
-    p.scopes.push({id:7, discover_sites:true, settings:{planet:null,surface:null}, name:'跨星球工厂', targets:[], target_expressions:[], external_inputs:[],
+    p.scopes.push({id:7, discover_sites:true, settings:{location:null,surface:null}, name:'跨星球工厂', targets:[], target_expressions:[], external_inputs:[],
       strict_source:true, strict_sink:false, budgets:[{metric:'power', min:null, max:15, penalty:null}],
       mechanics:[{id:101, enabled:true, location, mechanic:p.scopes[0].mechanics[0].mechanic}]});
     await runtime.refresh();

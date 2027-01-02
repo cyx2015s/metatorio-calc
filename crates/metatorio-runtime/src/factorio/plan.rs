@@ -166,7 +166,9 @@ impl Plan {
         if let Some(surface) = environment.surface.as_deref() {
             view.fact("地表", surface);
         }
-        let local_site = environment.planet.as_deref().unwrap_or("本地");
+        let local_site = environment
+            .default_location()
+            .or_else(|| environment.location.clone());
         view.table_first(
             "方案中的生产方式",
             ["地点", "类型", "对象", "配置"],
@@ -175,7 +177,9 @@ impl Plan {
             |row| {
                 let (location, content) = row.parts();
                 [
-                    location.map_or_else(|| local_site.to_owned(), ToString::to_string),
+                    location
+                        .or(local_site.as_ref())
+                        .map_or_else(|| "本地".into(), ToString::to_string),
                     labels::activity(content).to_owned(),
                     labels::title(content).to_owned(),
                     labels::details(content, Some(document.store())).join(" · "),

@@ -215,7 +215,7 @@ fn orders_balance_heating_against_net_reactor_output() {
         ("cold", Some("space-platform"), 50_000., 10_000_000.),
     ] {
         let mut c = Case::new(fixture());
-        c.frame.environment.planet = Some(planet.into());
+        c.frame.environment.location = Some(metatorio_core::Location::planet(planet));
         c.frame.environment.surface = surface.map(str::to_owned);
         c.game = environment(&c.store, Some(planet), surface);
         c.demand(DualVar::item("product".into()), 1.);

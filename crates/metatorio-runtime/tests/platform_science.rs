@@ -6,8 +6,8 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_engine::SolveStatus;
 use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_factorio_project::{
-    AppDocument, AppMessage, ApplicationAction, ExternalInputAction, FactoryContextAction,
-    HistoryAction, ProjectAction, ScopeAction, SettingAction, TargetAction, settings,
+    AppDocument, AppMessage, ApplicationAction, ExternalInputAction, HistoryAction, ProjectAction,
+    ScopeAction, SettingAction, TargetAction, settings,
 };
 use metatorio_runtime::*;
 use serde_json::json;
@@ -60,7 +60,8 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
         &mut runtime,
         project,
         factory,
-        ScopeAction::Context(FactoryContextAction::SetSurface {
+        ScopeAction::Context(metatorio_factorio_model::FactoryEnvironment {
+            location: Some(metatorio_core::Location::planet("nauvis")),
             surface: Some("space-platform".into()),
         }),
     );
@@ -151,7 +152,9 @@ fn implicit_source_promotion_overrides_zero_cost_and_supports_history_and_reload
         &mut runtime,
         project,
         factory,
-        ScopeAction::Context(FactoryContextAction::SetSurface { surface: None }),
+        ScopeAction::Context(metatorio_factorio_model::FactoryEnvironment::at(
+            metatorio_core::Location::planet("nauvis"),
+        )),
     );
     let input = runtime
         .state()

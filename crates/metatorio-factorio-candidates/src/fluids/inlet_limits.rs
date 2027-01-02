@@ -70,20 +70,17 @@ pub(super) fn candidate_limits(
                 return;
             }
             if environments.is_empty() {
-                let mut add = |planet, surface| {
-                    environments.push(SurfaceEnvironment::at(
-                        store,
-                        planet,
-                        surface,
-                        ignore_surface,
-                    ));
-                };
                 if let Some(f) = factory {
-                    add(
-                        f.environment.planet.as_deref(),
-                        f.environment.surface.as_deref(),
-                    );
+                    environments.push(f.environment.build_site(store, None, ignore_surface));
                 } else {
+                    let mut add = |planet, surface| {
+                        environments.push(metatorio_core::planet::BuildSite::new(
+                            store,
+                            planet,
+                            surface,
+                            ignore_surface,
+                        ))
+                    };
                     for p in store.group(PrototypeGroup::Planet) {
                         if access.is_accessible(&Accessible::planet(p.name.clone())) {
                             add(Some(p.identity().name.as_str()), None);
@@ -92,7 +89,7 @@ pub(super) fn candidate_limits(
                     add(None, Some(metatorio_core::planet::DEFAULT_PLATFORM));
                 }
             }
-            if environments.iter().any(|e| e.site.allows(r)) {
+            if environments.iter().any(|e| e.allows(r)) {
                 notes.push(issue);
             }
         };

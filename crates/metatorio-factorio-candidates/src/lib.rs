@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod factory;
-pub use factory::{FactoryInputs, MeasuredGrades, Search, with_factory_environment};
+pub use factory::{FactoryInputs, MeasuredGrades, Search};
 pub mod lifts;
 pub mod routes;
 #[cfg(test)]

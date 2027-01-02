@@ -19,7 +19,7 @@ test('the registered toggles retain their typed messages and project projections
 });
 
 function table(id, overrides) {
-  return { id, discover_sites:true, settings:{planet:null,surface:null}, name: String(id), overrides, targets: [], target_expressions: [], mechanics: [], external_inputs: [],
+  return { id, discover_sites:true, settings:{location:null,surface:null}, name: String(id), overrides, targets: [], target_expressions: [], mechanics: [], external_inputs: [],
     strict_source: true, strict_sink: false };
 }
 function fixture(overrides) {

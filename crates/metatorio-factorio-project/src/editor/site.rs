@@ -2,7 +2,7 @@
 //! inspect one before adding a row, including on an otherwise empty planet.
 //! No accessibility traversal, candidate enumeration or solve is needed.
 use crate::{settings::fields::IgnoreSurfaceConditions, state::read::ReadScope};
-use metatorio_core::{Location, planet::BuildSite, process::FrozenProcess};
+use metatorio_core::{Location, process::FrozenProcess};
 use metatorio_data::store::PrototypeStore;
 
 /// Check the physical site even in a relaxed search. An explicit
@@ -10,8 +10,7 @@ use metatorio_data::store::PrototypeStore;
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProcessSite {
-    pub planet: Option<String>,
-    pub surface: Option<String>,
+    pub environment: metatorio_factorio_model::FactoryEnvironment,
     pub heating_watts: f64,
     pub missing_tile: Option<String>,
     pub machine_allowed: bool,
@@ -29,9 +28,7 @@ impl ReadScope<'_> {
         let env = self.factory_environment();
         let home = env.default_location();
         mode.check_site(store, location.or(home.as_ref()))?;
-        let (planet, surface) = location
-            .map(Location::environment)
-            .unwrap_or_else(|| (env.planet.as_deref(), env.surface.as_deref()));
+        let (planet, surface) = env.prototypes(location);
         let machine = mode
             .machine()
             .map(|machine| {
@@ -40,7 +37,7 @@ impl ReadScope<'_> {
                     .ok_or_else(|| format!("找不到设备 {}", machine.id))
             })
             .transpose()?;
-        let site = BuildSite::new(store, planet, surface, false).placed(location);
+        let site = env.build_site(store, location, false);
         let heating_watts = if let Some(machine) = machine
             && metatorio_core::planet::requires_heating(store, planet, surface)
         {
@@ -60,8 +57,10 @@ impl ReadScope<'_> {
             }
         });
         Ok(ProcessSite {
-            planet: planet.map(str::to_owned),
-            surface: surface.map(str::to_owned),
+            environment: location
+                .cloned()
+                .map(metatorio_factorio_model::FactoryEnvironment::at)
+                .unwrap_or_else(|| env.clone()),
             heating_watts,
             missing_tile: missing_tile.map(str::to_owned),
             machine_allowed,

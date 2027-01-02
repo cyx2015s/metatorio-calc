@@ -130,7 +130,10 @@ async fn add_and_preview_rated(
         location,
     )
     .await?;
-    assert_eq!(preview.site.unwrap().planet.as_deref(), Some("nauvis"));
+    assert_eq!(
+        preview.site.unwrap().environment.prototypes(None).0,
+        Some("nauvis")
+    );
     assert_eq!(preview.configuration.machine, focus.machine);
     let item = |name: &str| Resource::new(Location::planet("nauvis"), DualVar::item(name.into()));
     assert!(

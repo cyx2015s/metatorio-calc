@@ -193,12 +193,13 @@ async function environmentControls(browser, url) {
     const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
     const doc = window.__layoutDocument, project = doc.projects[0], factory = project.scopes[0];
     project.scopes.push({ ...structuredClone(factory), id: 3, name: '另一个工厂' });
-    project.scopes.push({ id: 12, discover_sites:true, settings:{planet:null,surface:null}, name: '外星工厂', mechanics: [], targets: [], external_inputs: [],
+    project.scopes.push({ id: 12, discover_sites:true, settings:{location:null,surface:null}, name: '外星工厂', mechanics: [], targets: [], external_inputs: [],
       target_expressions: [], strict_source: true, strict_sink: true });
     const probe = window.probe = { revision: 1, game: 5, requests: [], solves: [], nextId: 20 };
     api.invoke = async (command, args) => {
       if (command === 'catalog_index') {
         const index = structuredClone(await invoke(command, args));
+        index.locations.push({kind:'planet',name:'gleba'});
         for (const [kind, name] of [['planet', 'gleba'], ['surface', 'orbit']]) {
           index.entries.push({ ...index.entries[0], kind, name, localized_name: name });
         }
@@ -236,7 +237,7 @@ async function environmentControls(browser, url) {
         const copy = key === 'clone-scope';
         if (!copy && key !== 'add-factory') throw Error('Unexpected project edit: ' + key);
         const source = copy ? window.__layoutEdits.findScope(project, options.target) : {
-          settings:{planet:null,surface:null}, discover_sites:false, mechanics:[], targets:[],
+          settings:{location:null,surface:null}, discover_sites:false, mechanics:[], targets:[],
           external_inputs:[], target_expressions:[], strict_source:true, strict_sink:false,
         };
         if (!source) throw Error('Unknown source: ' + options.target);
@@ -279,7 +280,8 @@ async function environmentControls(browser, url) {
       }
       const row = window.__layoutEdits.findScope(project, target);
       if (action.context) {
-        Object.assign(row.settings, Object.values(action.context)[0]);
+        row.settings = structuredClone(action.context);
+        row.default_location = action.context.surface ? undefined : action.context.location ?? undefined;
       } else {
         if ('set-strict-source' in action) row.strict_source = action['set-strict-source'].strict;
         else if ('set-strict-sink' in action) row.strict_sink = action['set-strict-sink'].strict;
@@ -304,10 +306,9 @@ async function environmentControls(browser, url) {
     await page.locator('.sg-items > button[aria-label="' + name + '"]').click();
     await done();
   };
-  const initialPlanet = await page.evaluate(() => window.probe.runtime.selectedScope.settings.planet);
-  await open(/^星球：/);
+  await open('工厂默认地点');
   await select(3);
-  await pick('gleba');
+  await page.locator('.location-choice[aria-label="gleba"]').waitFor({state:'hidden'});
   await open(/^地表：/);
   await select(2);
   await select(3);
@@ -321,26 +322,32 @@ async function environmentControls(browser, url) {
   await select(2);
   if (!await panel.evaluate(p => p.open)) await panel.locator('summary').click();
   for (const [field, value, guard] of [['revision', 3, 'revision'], ['game', 6, 'context_generation']]) {
-    await open(/^星球：/);
+    await open(/^地表：/);
     await page.evaluate(async ({ field, value }) => {
       // A write/undo pair can restore the same data under a later revision.
       window.probe[field] = value;
       await window.probe.runtime.refresh();
     }, { field, value });
-    await pick('gleba');
+    await pick('orbit');
     assert.equal((await requests()).at(-1).expected[guard], field === 'revision' ? 1 : 5);
     assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'stale-edit');
-    assert.equal(await page.evaluate(() => window.probe.runtime.selectedScope.settings.planet), initialPlanet);
+    assert.equal(await page.evaluate(() => window.probe.runtime.selectedScope.settings.surface), null);
   }
-  for (const [label, key, name] of [['星球', 'planet', 'gleba'], ['地表', 'surface', 'orbit']]) {
-    await open(new RegExp('^' + label + '：'));
-    await pick(name);
-    const current = () => page.evaluate(key => window.probe.runtime.selectedScope.settings[key], key);
-    assert.equal(await current(), name);
-    await panel.getByTitle('清除' + label).click();
-    await done();
-    assert.equal(await current(), null);
-  }
+  await open('工厂默认地点');
+  await page.locator('.location-choice[aria-label="gleba"]').click();
+  await done();
+  const settings = () => page.evaluate(() => window.probe.runtime.selectedScope.settings);
+  assert.deepEqual((await settings()).location, {kind:'planet',name:'gleba'});
+  await open(/^地表：/);
+  await pick('orbit');
+  assert.equal((await settings()).surface, 'orbit');
+  await panel.getByTitle('清除地表').click();
+  await done();
+  assert.deepEqual(await settings(), {location:{kind:'planet',name:'gleba'},surface:null});
+  await open('工厂默认地点');
+  await page.locator('button.location-choice').filter({hasText:'本地'}).first().click();
+  await done();
+  assert.equal((await settings()).location, null);
 
   const checkboxes = panel.getByRole('checkbox', {name:/严格/});
   // A pending native toggle must not carry over into B when A and B have

@@ -379,7 +379,7 @@ fn old_display_flags_and_migrated_preferences_do_not_enter_frozen_environments()
     )
     .unwrap();
     let site = FactoryEnvironment {
-        planet: Some("fulgora".into()),
+        location: Some(metatorio_core::Location::planet("fulgora")),
         surface: Some("storm".into()),
     };
     let check = |s: &RuntimeState, key| {

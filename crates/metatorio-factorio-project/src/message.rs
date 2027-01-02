@@ -277,7 +277,7 @@ pub struct BudgetEdit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ScopeAction {
-    Context(FactoryContextAction),
+    Context(metatorio_factorio_model::FactoryEnvironment),
     SetDiscoverSites(bool),
     SetMechanicLocation {
         mechanic: MechanicId,
@@ -360,23 +360,6 @@ impl ScopeAction {
     pub fn place(mechanic: NewMechanic, location: Option<Location>) -> Self {
         Self::AddMechanic { location, mechanic }
     }
-}
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum FactoryContextAction {
-    SetPlanet {
-        #[serde(deserialize_with = "Option::deserialize")]
-        #[schemars(schema_with = "Option::<String>::json_schema")]
-        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
-        planet: Option<String>,
-    },
-    SetSurface {
-        #[serde(deserialize_with = "Option::deserialize")]
-        #[schemars(schema_with = "Option::<String>::json_schema")]
-        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
-        surface: Option<String>,
-    },
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]

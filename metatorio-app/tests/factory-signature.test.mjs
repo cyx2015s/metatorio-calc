@@ -6,7 +6,7 @@ import { inventoryKey, unpricedSources } from '../src/lib/mechanics/sources.ts';
 const site = project => inventoryKey(project, 2, 0, true);
 
 const fixture = () => ({projects:[{id:1,context_id:'test',settings:{time_scale:'seconds',reactor_neighbours:{}},scopes:[{
-  id:2, discover_sites:false,name:'factory',settings:{planet:'nauvis',surface:null},strict_source:true,strict_sink:false,
+  id:2, discover_sites:false,name:'factory',settings:{location:{kind:'planet',name:'nauvis'},surface:null},strict_source:true,strict_sink:false,
   mechanics:[{id:3,enabled:true,mechanic:{type:'recipe',recipe:{id:'iron',quality:'normal'}}},{id:4,enabled:true,mechanic:{type:'solar'}}],
   targets:[{id:5,flow:'Electricity',amount:1}],external_inputs:[],target_expressions:[],
 }]}]});
@@ -66,7 +66,7 @@ test('the catalog binding, planet, arbitrary surfaces belong to the selected fac
   };
   assert.equal(same((_,p) => p.id++),false);
   assert.equal(same((_,p) => p.context_id = 'other'),false);
-  assert.equal(same(f => f.settings.planet = 'other'),false);
+  assert.equal(same(f => f.settings.location = {kind:'planet',name:'other'}),false);
   assert.equal(same(f => f.settings.surface = 'mod:terra-2'),false);
   assert.equal(same(f => f.settings.surface = 'space-platform'),false);
   assert.equal(same(f => f.external_inputs[0].flow.Entity.quality = 'rare'),true);
@@ -74,7 +74,7 @@ test('the catalog binding, planet, arbitrary surfaces belong to the selected fac
   assert.equal(same(f => f.external_inputs.reverse()),true);
   assert.equal(same((f,p) => {
     f.settings = {...f.settings};
-    p.scopes[1].settings.planet = 'other';
+    p.scopes[1].settings.location = {kind:'planet',name:'other'};
     p.scopes[2].external_inputs = [];
     p.scopes.reverse();
   }),true);
