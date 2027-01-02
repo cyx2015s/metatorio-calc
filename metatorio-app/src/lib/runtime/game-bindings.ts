@@ -216,8 +216,9 @@ export type GameDocumentTicket_Deserialize = {
 	warnings: string[],
 	unavailable: UnavailableCommand[],
 	data_name?: string | null,
-	can_undo: boolean,
-	can_redo: boolean,
+	/**  The action to show in each direction. None means unavailable. */
+	undo?: string | null,
+	redo?: string | null,
 	/**  Relative to the last successful write or open. A download does not confirm a save. */
 	modified: boolean,
 };
@@ -233,8 +234,9 @@ export type GameDocumentTicket_Serialize = {
 	warnings: string[],
 	unavailable?: UnavailableCommand[],
 	data_name: string | null,
-	can_undo: boolean,
-	can_redo: boolean,
+	/**  The action to show in each direction. None means unavailable. */
+	undo: string | null,
+	redo: string | null,
 	/**  Relative to the last successful write or open. A download does not confirm a save. */
 	modified: boolean,
 };

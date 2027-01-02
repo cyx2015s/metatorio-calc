@@ -631,7 +631,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     .await
     .unwrap();
     assert_eq!(
-        undo.history.focus.unwrap().target,
+        undo.focus.unwrap().target,
         Some(metatorio_factorio_model::FactoryId(2).into())
     );
     let restored = metatorio_factorio_host::app::sync_document(&mcp.host, Some(delta.revision))
@@ -639,7 +639,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         .unwrap()
         .snapshot;
     assert_eq!(restored.revision, undo.revision);
-    assert!(restored.history.workspace.redo.is_some());
+    assert!(restored.timeline.redo.is_some());
     assert_eq!(
         serde_json::to_value(&restored.update).unwrap(),
         editor_delta(delta.revision, None)

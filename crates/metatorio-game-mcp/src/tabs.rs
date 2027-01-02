@@ -26,7 +26,7 @@ struct Close {
 
 fn tab(ticket: &GameDocumentTicket) -> Value {
     json!({"title":ticket.title,"expected":ticket.stamp(),"file":ticket.file,
-            "can_undo":ticket.can_undo,"can_redo":ticket.can_redo})
+            "undo":ticket.undo,"redo":ticket.redo})
 }
 
 fn rejected(message: String) -> McpError {

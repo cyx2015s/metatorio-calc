@@ -126,11 +126,11 @@ async fn assert_conflict_result(target: FactoryId) {
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert!(receipt.changed);
     assert_eq!(receipt.revision, previous + 1);
-    assert!(receipt.history.workspace.undo.is_some());
     {
         let runtime = app.runtime.lock().unwrap();
         let state = runtime.state();
         assert_eq!(state.revision(), receipt.revision);
+        assert!(state.history_status().workspace.undo.is_some());
         assert!(state.is_modified(P));
         let written = state.read_scope(P, target).unwrap();
         assert!(written.strict_source() && !written.is_empty());

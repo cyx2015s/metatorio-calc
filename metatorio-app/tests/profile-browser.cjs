@@ -31,7 +31,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5268)}, async (browser, url
       game_version:'2.1.22', mods:[], groups:[], icon_root:null,
     };
     const contexts = [source];
-    const history = () => window.__layoutEdits.projectHistory(project.id,
+    window.__history = () => window.__layoutEdits.projectHistory(project.id,
       project.context_id === derived ? '切换上下文' : null,
       state.revision > 11 && project.context_id === base ? '切换上下文' : null);
     const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -60,7 +60,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5268)}, async (browser, url
         return {...index, context_id:args.contextId, entries:[...index.entries, {...recipe, name}]};
       }
       if (cmd === 'sync_document') return {
-        ...await invoke(cmd, args), session:'profile-ui', revision:state.revision, history:history(),
+        ...await invoke(cmd, args), session:'profile-ui', revision:state.revision,
         context_generations:[[1, project.context_id === base ? 7 : 9]],
         solve_generations:[[1,2,state.revision]],
       };
@@ -86,7 +86,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5268)}, async (browser, url
         } else if (message.scope === 'history' && message.action.project === project.id && message.action.action === 'undo') {
           project.context_id = base;
         } else throw Error('unexpected edit');
-        return {revision:++state.revision, changed:true, history:history(), created:{}, commands:[]};
+        return {revision:++state.revision, changed:true, created:{}, commands:[]};
       }
       return invoke(cmd, args);
     };

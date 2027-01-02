@@ -109,7 +109,7 @@ fn a_note_is_one_persistent_edit_without_a_numerical_invalidation() {
     for redo in [false, true] {
         let receipt = if redo { s.redo() } else { s.undo() }.unwrap();
         assert_eq!(
-            receipt.history.focus,
+            receipt.focus,
             Some(HistoryFocus {
                 project: P,
                 target: Some(FactoryId(2)),

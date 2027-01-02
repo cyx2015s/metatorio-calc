@@ -146,7 +146,7 @@ struct Review {
 
 #[derive(Clone)]
 enum Action {
-    Version(Arc<Session>),
+    Version(Arc<Session>, &'static str),
     Editor(Arc<metatorio_games::ProposedEdit>),
 }
 
@@ -160,7 +160,10 @@ impl Review {
         let mut actions = HashMap::new();
         if let Some(version) = proposed {
             let id = Publication::issue()?.wire();
-            actions.insert(id.clone(), Action::Version(Arc::new(version.next)));
+            actions.insert(
+                id.clone(),
+                Action::Version(Arc::new(version.next), version.label),
+            );
             reply.actions.push(metatorio_games::PreparedEdit {
                 id,
                 label: version.label.into(),
@@ -188,6 +191,7 @@ impl Review {
 // saved state but must never restore authority to an old query or writer.
 struct Revision {
     created: Publication,
+    label: String,
     document: Arc<Session>,
 }
 
@@ -223,8 +227,8 @@ impl OpenGame {
             warnings: self.document().warnings().to_vec(),
             unavailable: self.document().unavailable().to_vec(),
             data_name: self.data_name.clone(),
-            can_undo: self.cursor > 0,
-            can_redo: self.cursor + 1 < self.versions.len(),
+            undo: (self.cursor > 0).then(|| self.revision().label.clone()),
+            redo: self.versions.get(self.cursor + 1).map(|r| r.label.clone()),
             modified: Some(self.revision().created) != self.saved,
         }
     }
@@ -273,8 +277,9 @@ pub struct GameDocumentTicket {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unavailable: Vec<metatorio_games::UnavailableCommand>,
     pub data_name: Option<String>,
-    pub can_undo: bool,
-    pub can_redo: bool,
+    /// The action to show in each direction. None means unavailable.
+    pub undo: Option<String>,
+    pub redo: Option<String>,
     /// Relative to the last successful write or open. A download does not confirm a save.
     pub modified: bool,
 }
@@ -441,6 +446,7 @@ async fn open_selected(
         file: binding.map(|file| file.opened(&session)),
         versions: VecDeque::from([Revision {
             created: ticket,
+            label: String::new(),
             document: session,
         }]),
         cursor: 0,
@@ -536,7 +542,7 @@ pub enum GameDocumentEdit {
 }
 
 enum Change {
-    Edit(Option<Arc<Session>>),
+    Edit(Option<Arc<Session>>, String),
     Undo,
     Redo,
 }
@@ -556,16 +562,21 @@ pub async fn edit_game_document(
         GameDocumentEdit::Adopt { id } => {
             let action = state.documents()?.current(&session)?.action(&id)?.clone();
             adopted = Some(id);
-            let next = match action {
-                Action::Version(version) => Some(version),
-                Action::Editor(edit) => running
-                    .compute(move || {
-                        reader.edited(&edit.capability, Some(&edit.provider), &edit.input)
-                    })
-                    .await?
-                    .map(Arc::new),
-            };
-            Change::Edit(next)
+            match action {
+                Action::Version(version, label) => Change::Edit(Some(version), label.into()),
+                Action::Editor(edit) => {
+                    running
+                        .compute(move || {
+                            let next = reader.edited(
+                                &edit.capability,
+                                Some(&edit.provider),
+                                &edit.input,
+                            )?;
+                            Ok::<_, String>(Change::Edit(next.map(Arc::new), edit.label.clone()))
+                        })
+                        .await?
+                }
+            }
         }
         GameDocumentEdit::Undo {} => Change::Undo,
         GameDocumentEdit::Redo {} => Change::Redo,
@@ -577,7 +588,7 @@ pub async fn edit_game_document(
             let result = running
                 .compute(move || reader.edited(&capability, provider.as_deref(), &input))
                 .await?;
-            Change::Edit(result.map(Arc::new))
+            Change::Edit(result.map(Arc::new), "修改文档".into())
         }
     };
     let (reply, autosave) = {
@@ -592,7 +603,7 @@ pub async fn edit_game_document(
             live.action(&id)?;
         }
         let mut retired = VecDeque::new();
-        if !matches!(change, Change::Edit(None)) {
+        if !matches!(change, Change::Edit(None, _)) {
             let ticket = Publication::issue()?;
             let append = match change {
                 Change::Undo => {
@@ -606,12 +617,13 @@ pub async fn edit_game_document(
                     live.cursor += 1;
                     None
                 }
-                Change::Edit(next) => next,
+                Change::Edit(next, label) => next.map(|doc| (doc, label)),
             };
-            if let Some(document) = append {
+            if let Some((document, label)) = append {
                 retired = live.versions.split_off(live.cursor + 1);
                 live.versions.push_back(Revision {
                     created: ticket,
+                    label,
                     document,
                 });
                 if live.versions.len() > MAX_VERSIONS {

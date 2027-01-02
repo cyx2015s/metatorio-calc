@@ -83,10 +83,10 @@ pub(crate) async fn run_dispatch_commands(
     outcome.changed = result.changed;
     with_runtime(host, |runtime| {
         // Keep the focus returned by same-revision undo/redo. A later
-        // publication needs the history and revision from the same read.
+        // publication invalidates the navigation hint.
         if outcome.revision != runtime.state().revision() {
             outcome.revision = runtime.state().revision();
-            outcome.history = runtime.state().history_status();
+            outcome.focus = None;
         }
         Ok(())
     })?;

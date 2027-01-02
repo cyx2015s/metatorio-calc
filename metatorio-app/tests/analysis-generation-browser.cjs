@@ -16,7 +16,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
     const state = window.originTest = {game:1, rev:1, generation:1, jobs:[], tickets:[], cancelled:[], edits:[], applied:[]};
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__catalogSource = () => ({session:'analysis', installation:state.game});
-    const reply = {revision:1, changed:true, created:{}, commands:[], history:window.__layoutEdits.history};
+    const reply = {revision:1, changed:true, created:{}, commands:[]};
     window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
       if (cmd === 'sync_document') return {
         ...await invoke(cmd, args), session:'analysis', revision:state.rev, context_generations:[[1,state.game]],

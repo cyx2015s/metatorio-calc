@@ -139,34 +139,33 @@ impl History {
         projects
     }
 
-    pub(super) fn status(&self, live: &DocumentWorld) -> HistoryStatus {
+    pub(super) fn project_actions<'a>(
+        &'a self,
+        live: &'a DocumentWorld,
+    ) -> impl Iterator<Item = (ProjectId, HistoryActions)> + 'a {
         let label = |i: &usize| self.frames[*i].entry.label.to_owned();
         let mut available = self.actions();
-        let projects = live
-            .project_ids()
-            .filter_map(|id| available.remove(&id).map(|a| (id, a)))
-            .map(|(id, actions)| {
-                (
-                    id,
-                    HistoryActions {
-                        undo: actions.undo.last().map(label),
-                        redo: actions.redo.last().map(label),
-                    },
-                )
-            })
-            .collect();
+        live.project_ids().map(move |id| {
+            let actions = available.remove(&id).unwrap_or_default();
+            (
+                id,
+                HistoryActions {
+                    undo: actions.undo.last().map(label),
+                    redo: actions.redo.last().map(label),
+                },
+            )
+        })
+    }
+
+    pub(super) fn timeline(&self) -> HistoryActions {
         let name = |frame: &Frame| match frame.entry.effect {
             Effect::Replay(_, HistoryAction::Undo) => format!("撤销「{}」", frame.entry.label),
             Effect::Replay(_, HistoryAction::Redo) => format!("重做「{}」", frame.entry.label),
             _ => frame.entry.label.to_owned(),
         };
-        HistoryStatus {
-            workspace: HistoryActions {
-                undo: (self.cursor > 0).then(|| name(&self.frames[self.cursor])),
-                redo: self.frames.get(self.cursor + 1).map(name),
-            },
-            projects,
-            focus: None,
+        HistoryActions {
+            undo: (self.cursor > 0).then(|| name(&self.frames[self.cursor])),
+            redo: self.frames.get(self.cursor + 1).map(name),
         }
     }
 

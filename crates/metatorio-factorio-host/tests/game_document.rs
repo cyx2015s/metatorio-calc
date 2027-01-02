@@ -177,12 +177,12 @@ async fn native_parameter_edits_survive_undo_redo_and_reopen_with_the_selected_o
             .await
             .unwrap()
             .unwrap();
-        assert!(!t.modified && !t.can_undo && !t.can_redo);
+        assert!(!t.modified && t.undo.is_none() && t.redo.is_none());
         assert_eq!(form(t.session.clone()).await, before);
 
         let change = || parameters(&json!({ (field): after }).to_string());
         let next = edit(t.session.clone(), change()).await.unwrap();
-        assert!(next.modified && next.can_undo && !next.can_redo);
+        assert!(next.modified && next.undo.is_some() && next.redo.is_none());
         assert_eq!(form(next.session.clone()).await, after);
         assert!(
             save_game_document(&state, "save".into(), t.session)
@@ -192,7 +192,7 @@ async fn native_parameter_edits_survive_undo_redo_and_reopen_with_the_selected_o
         let undone = edit(next.session.clone(), GameDocumentEdit::Undo {})
             .await
             .unwrap();
-        assert!(!undone.modified && !undone.can_undo && undone.can_redo);
+        assert!(!undone.modified && undone.undo.is_none() && undone.redo.is_some());
         assert_eq!(form(undone.session.clone()).await, before);
         // Stale and failed requests cannot invalidate the redo tail.
         assert!(edit(next.session.clone(), change()).await.is_err());
@@ -215,7 +215,7 @@ async fn native_parameter_edits_survive_undo_redo_and_reopen_with_the_selected_o
         state.close_tab(&redone.stamp()).unwrap();
         let opened = load(copy.document, copy.selection).await.unwrap().unwrap();
         assert!(opened.warnings.is_empty());
-        assert!(!opened.modified && !opened.can_undo);
+        assert!(!opened.modified && opened.undo.is_none());
         assert_eq!(form(opened.session.clone()).await, after);
         if game == "foundry" {
             // The native order retains its approximation requirement across save.
@@ -270,7 +270,7 @@ async fn native_import_warns_before_the_first_query_without_any_registered_edito
         };
         let opened = load(file.to_string(), LOCAL.into()).await.unwrap().unwrap();
         assert!(!opened.warnings.is_empty());
-        assert!(!opened.modified && !opened.can_undo);
+        assert!(!opened.modified && opened.undo.is_none());
         assert!(
             edit_game_document(
                 &state,

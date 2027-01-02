@@ -160,7 +160,7 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
         GameDocumentEdit::Adopt { id: action.id },
     )
     .await?;
-    assert!(next.modified && next.can_undo);
+    assert!(next.modified && next.undo.is_some());
     let saved = save_game_document(&host, "save".into(), next.session).await?;
     let reopened = games().open(
         GAME,
@@ -296,7 +296,7 @@ async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Resu
             ],
         )
         .await?;
-        assert!(!branch.can_redo);
+        assert!(branch.redo.is_none());
         let order = read(branch.session).await?;
         assert_eq!(order["lines"], actual["lines"]);
         assert_eq!(

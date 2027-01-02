@@ -408,13 +408,13 @@ async fn undo_redo_and_rejection_keep_provenance_and_the_published_solver_limit(
         .await
         .unwrap();
     assert!(save(ticket.session).await.is_err());
-    assert!(new.can_undo && new.modified);
+    assert!(new.undo.is_some() && new.modified);
     let saved = save(new.session.clone()).await.unwrap();
     assert!((objective(new.session.clone()).await - 51.).abs() < 1e-7);
     let undo = edit_game_document(&host, "u".into(), new.session, Edit::Undo {})
         .await
         .unwrap();
-    assert!(undo.can_redo && !undo.modified);
+    assert!(undo.redo.is_some() && !undo.modified);
     assert_eq!(
         save(undo.session.clone()).await.unwrap().document,
         old.document

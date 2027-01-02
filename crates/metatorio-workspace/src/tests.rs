@@ -465,12 +465,12 @@ async fn undo_reissues_authority_while_rejected_edits_preserve_redo() {
     let old = open(&state, "A").await.unwrap();
     let opened = state.read_tabs().unwrap().tabs[0].stamp();
     let b = change(&state, &old, rename("B")).await.unwrap();
-    assert!(b.can_undo && !b.can_redo && b.modified);
+    assert!(b.undo.is_some() && b.redo.is_none() && b.modified);
     assert_eq!(b.data_name.as_deref(), Some("attachment"));
     let a = change(&state, &b.session, GameDocumentEdit::Undo {})
         .await
         .unwrap();
-    assert!(!a.can_undo && a.can_redo && !a.modified);
+    assert!(a.undo.is_none() && a.redo.is_some() && !a.modified);
     assert_ne!(a.session, old);
     assert!(state.close_tab(&opened).is_err());
     assert!(state.close_tab(&b.stamp()).is_err());
@@ -490,7 +490,7 @@ async fn undo_reissues_authority_while_rejected_edits_preserve_redo() {
     );
     let same = change(&state, &a.session, rename("A")).await.unwrap();
     assert_eq!(same.session, a.session);
-    assert!(same.can_redo);
+    assert!(same.redo.is_some());
     let redo = change(&state, &a.session, GameDocumentEdit::Redo {})
         .await
         .unwrap();
@@ -506,7 +506,7 @@ async fn undo_reissues_authority_while_rejected_edits_preserve_redo() {
         .await
         .unwrap();
     let fork = change(&state, &a.session, rename("branch")).await.unwrap();
-    assert!(!fork.can_redo && fork.modified && fork.can_undo);
+    assert!(fork.redo.is_none() && fork.modified && fork.undo.is_some());
     assert_eq!(read(&state, &fork.session).await.unwrap(), "branch");
 }
 

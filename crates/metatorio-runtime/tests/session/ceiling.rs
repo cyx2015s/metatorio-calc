@@ -452,7 +452,7 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
             .unwrap();
             let branch = r.dispatch(remove).unwrap();
             assert_peers(&r, &branch, None, true);
-            assert!(branch.history.workspace.redo.is_none());
+            assert!(r.state().history_status().workspace.redo.is_none());
         }
     }
 }

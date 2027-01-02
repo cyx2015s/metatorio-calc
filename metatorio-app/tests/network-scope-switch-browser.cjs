@@ -33,7 +33,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
       edits.publishChange(project,[factory]);
      }
      else return raw(command,args);
-     return {revision:edits.revision,changed:true,created,commands:[],history:edits.history};
+     return {revision:edits.revision,changed:true,created,commands:[]};
     }
     return raw(command,args);
    };

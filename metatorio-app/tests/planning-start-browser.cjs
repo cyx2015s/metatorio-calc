@@ -53,7 +53,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
           no_provider: [{flow:f.targets[0].flow, location:null}], no_consumer: [], flows: []};
       }
       planned = true;
-      return {changed:false, revision:frame.revision, history:frame.history, created:{}, commands:[]};
+      return {changed:false, revision:frame.revision, created:{}, commands:[]};
     };
     api.transformCallback = fn => {
       const id = transform(fn);

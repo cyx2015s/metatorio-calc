@@ -170,7 +170,7 @@ impl FactoryTools {
         .await
         .map_err(|e| McpError::invalid_params(e, None))?;
         Ok(CallToolResult::structured(serde_json::json!({
-            "revision":result.revision,"changed":result.changed,"history":result.history
+            "revision":result.revision,"changed":result.changed,"focus":result.focus
         })))
     }
 

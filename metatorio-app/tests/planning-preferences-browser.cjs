@@ -40,7 +40,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
     window.probe = { plans, writes: [], stale: 0, advance() { revision++; } };
     api.invoke = async (command, args) => {
       if (command === 'sync_document') return {
-        ...window.__catalogFrame(), revision, history, context_generations: [[1, 6]],
+        ...window.__catalogFrame(), revision, timeline:history.workspace, context_generations: [[1, 6]],
         offline_generations: [],
         solve_generations: window.__scopeVersions(doc),
         update: { kind: 'full', document: structuredClone(doc) },
@@ -99,7 +99,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
       window.probe.writes.push(action);
       const changed = before !== JSON.stringify(planning);
       if (changed) revision++;
-      return { revision, history, changed, created: {}, commands: [] };
+      return { revision, changed, created: {}, commands: [] };
     };
   });
   await page.goto(url);

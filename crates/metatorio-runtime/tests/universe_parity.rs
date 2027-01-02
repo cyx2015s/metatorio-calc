@@ -171,7 +171,7 @@ fn auto_plan_commit_parity() {
             .unwrap(),
         )
         .unwrap();
-    assert_eq!(undone.history.focus.unwrap().target, Some(FactoryId(3)));
+    assert_eq!(undone.focus.unwrap().target, Some(FactoryId(3)));
     let rows = universe_rows(&r);
     assert_eq!(rows.len(), 1);
     assert!(!rows.strict_source());

@@ -18,8 +18,6 @@ type Controls = {
   readonly blocked?: boolean;
   readonly writable?: boolean;
   readonly confirming?: boolean;
-  readonly undoLabel?: string | null;
-  readonly redoLabel?: string | null;
   busy(id: string | null): boolean;
   history?(action: History): void;
   flush?(): Promise<boolean>;
@@ -188,8 +186,7 @@ export class DocumentTabs {
 
   canHistory(action: History) {
     const pane = this.current;
-    return !!pane?.view?.history && !pane.blocked &&
-      !!(action === "undo" ? pane.ticket?.can_undo : pane.ticket?.can_redo);
+    return !!pane?.view?.history && !pane.blocked && pane.ticket?.[action] != null;
   }
 
   history(action: History) {

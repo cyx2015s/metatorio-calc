@@ -107,7 +107,7 @@ fn a_tab_follows_its_own_history_even_when_another_project_uses_the_vacated_slot
     assert_ne!(revived, deleted);
     verify(&s);
     assert_eq!(s.export_project(P).unwrap(), disabled);
-    assert_eq!(undo.history.focus.unwrap().project, P);
+    assert_eq!(undo.focus.unwrap().project, P);
     assert!(s.dirty_projects().is_empty());
     assert!(!s.world().contains(deleted));
 
@@ -165,7 +165,10 @@ fn metadata_is_undoable_without_dirtying_files_or_invalidating_solve() {
     let (_, _, m) = entities(&s);
     let r = annotate(&mut s);
     assert!(r.changed && r.commands.is_empty());
-    assert_eq!(r.history.workspace.undo.as_deref(), Some("添加标注"));
+    assert_eq!(
+        s.history_status().workspace.undo.as_deref(),
+        Some("添加标注")
+    );
     assert_eq!(versions(&s.read_snapshot()), versions(&stale));
     assert!(s.dirty_projects().is_empty());
     assert_eq!(s.read_snapshot().export_document(), stale.export_document());
@@ -230,7 +233,7 @@ fn a_successful_batch_with_no_net_change_keeps_the_branch_and_the_original_frame
         })
         .unwrap();
     assert!(!result.changed && result.commands.is_empty());
-    assert_eq!(result.history, history);
+    assert_eq!(s.history_status(), history);
     assert!(before.is_current(&s));
     verify(&s);
     assert!(s.redo().unwrap().changed);

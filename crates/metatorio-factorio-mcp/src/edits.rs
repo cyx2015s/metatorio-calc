@@ -132,8 +132,7 @@ impl FactoryTools {
         **所有流量都是「每秒」**。项目或工厂的 time_scale 只影响界面显示。  \
         传 `request_id` 让重试幂等（同一个 id 只应用一次，重复调用回放上次的载荷）。  \
         撤销或重做用 scope=history，action 中传 project 和 action（undo 或 redo）。显式 project=null 才会移动整个工作区的历史。建议先读项目索引，核对动作后\
-        把 `history_cursor` 原样传给 `expected`。省略凭据会操作最新共享记录。返回里的 `history` \
-        字段分别给出 workspace 和 projects 的 undo、redo 标签（null 表示不可用）与聚焦对象。  \
+        把 `history_cursor` 原样传给 `expected`。省略凭据会操作最新共享记录。返回里的 `focus` 可用于定位受影响的工厂。操作后重新读取项目索引获取各项目和全部 Factorio 项目的可用操作。  \
         `solve` 的输出始终有界：`mechanics`/`flows` 按 `limit`（默认 50、上限 1000）+\
         `offset` 分页，`page.totals`/`page.truncated` 如实说明被截断的集合。  \
     常规规划可直接使用 auto_plan。"
@@ -231,7 +230,7 @@ async fn execute_dispatch(
         "changed": outcome.changed,
         "created": &outcome.created,
         "existing_external_input": outcome.existing_external_input,
-        "history": &outcome.history,
+        "focus": outcome.focus,
         "solve": solve,
         "errors": errors, "diagnostics": diagnostics,
         "page": report.value(page),

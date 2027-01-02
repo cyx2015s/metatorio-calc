@@ -73,7 +73,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5221) }, async (browser, 
   const snapshot = id => page.evaluate(id => {
     const { runtime } = window.probe;
     const project = runtime.document.projects.find(p => p.id === id);
-    return { settings: project.settings, guard: runtime.captureEdit(id), history: runtime.history };
+    return { settings: project.settings, guard: runtime.captureEdit(id), timeline: runtime.timeline };
   }, id);
   const changeProject = id => page.evaluate(id => window.probe.runtime.selectProject(id), id);
   const idle = () => page.waitForFunction(() => !window.probe.runtime.busy);

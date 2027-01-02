@@ -93,14 +93,14 @@ async fn check(position: usize, id: u64) {
     let edit =
         |ticket: &str, action| edit_game_document(&host, "batch".into(), ticket.into(), action);
     let c = edit(&a.session, batch(&[rename("C")])).await.unwrap();
-    assert!(c.modified && c.can_undo && !c.can_redo);
+    assert!(c.modified && c.undo.is_some() && c.redo.is_none());
     assert_ne!(c.session, a.session);
     let mut renamed = original.clone();
     renamed["projects"][0]["scopes"][position]["name"] = json!("C");
     assert_eq!(saved(&host, &c.session).await, renamed);
 
     let restored = edit(&c.session, Undo {}).await.unwrap();
-    assert!(!restored.modified && !restored.can_undo && restored.can_redo);
+    assert!(!restored.modified && restored.undo.is_none() && restored.redo.is_some());
     assert_ne!(restored.session, a.session);
     assert_ne!(restored.session, c.session);
     assert!(edit(&a.session, batch(&[rename("stale")])).await.is_err());
@@ -110,7 +110,7 @@ async fn check(position: usize, id: u64) {
         .unwrap();
     assert_eq!(saved(&host, &unchanged.session).await, original);
     assert_eq!(unchanged.session, restored.session);
-    assert!(!unchanged.modified && !unchanged.can_undo && unchanged.can_redo);
+    assert!(!unchanged.modified && unchanged.undo.is_none() && unchanged.redo.is_some());
     // Equal effective values can have different inheritance behaviour.
     let key = fields::TimeScale::KEY;
     let local = || ScopeAction::LocalizeSettings { fields: vec![key] };
@@ -121,11 +121,11 @@ async fn check(position: usize, id: u64) {
     .await
     .unwrap();
     assert_eq!(inherited.session, restored.session);
-    assert!(inherited.can_redo);
+    assert!(inherited.redo.is_some());
     let redone = edit(&restored.session, Redo {}).await.unwrap();
     assert_ne!(redone.session, c.session);
     assert_ne!(redone.session, restored.session);
-    assert!(redone.modified && redone.can_undo && !redone.can_redo);
+    assert!(redone.modified && redone.undo.is_some() && redone.redo.is_none());
     assert_eq!(saved(&host, &redone.session).await, renamed);
 
     // The same title round trip with one other field changed is a single
@@ -142,18 +142,18 @@ async fn check(position: usize, id: u64) {
     .await
     .unwrap();
     assert_ne!(changed.session, base.session);
-    assert!(changed.modified && changed.can_undo && !changed.can_redo);
+    assert!(changed.modified && changed.undo.is_some() && changed.redo.is_none());
     assert!(edit(&changed.session, Redo {}).await.is_err());
     let mut expected = original.clone();
     expected["projects"][0]["scopes"][position]["strict_source"] = json!(true);
     assert_eq!(saved(&host, &changed.session).await, expected);
     let undo = edit(&changed.session, Undo {}).await.unwrap();
-    assert!(!undo.modified && !undo.can_undo && undo.can_redo);
+    assert!(!undo.modified && undo.undo.is_none() && undo.redo.is_some());
     assert_eq!(saved(&host, &undo.session).await, original);
     let owned = edit(&undo.session, batch(&[rename("B"), local(), rename("A")]))
         .await
         .unwrap();
-    assert!(owned.modified && !owned.can_redo);
+    assert!(owned.modified && owned.redo.is_none());
     let localized = saved(&host, &owned.session).await;
     assert_eq!(
         localized["projects"][0]["scopes"][position]["overrides"][0]["field"],

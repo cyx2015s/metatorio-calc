@@ -906,8 +906,11 @@ export type DispatchResult_Deserialize = {
 	 *  供调用方（尤其 MCP agent）免去「创建后再读一遍文档」的往返。
 	 */
 	created: CreatedIds_Deserialize,
-	/**  撤销/重做可用性；撤销/重做时还带受影响对象的聚焦提示。 */
-	history: HistoryStatus_Deserialize,
+	/**
+	 *  Navigation hint for the completed step. Availability belongs to
+	 *  the current document publication, not to the command receipt.
+	 */
+	focus?: HistoryFocus_Deserialize | null,
 };
 
 export type DispatchResult_Serialize = {
@@ -921,8 +924,11 @@ export type DispatchResult_Serialize = {
 	 *  供调用方（尤其 MCP agent）免去「创建后再读一遍文档」的往返。
 	 */
 	created: CreatedIds_Serialize,
-	/**  撤销/重做可用性；撤销/重做时还带受影响对象的聚焦提示。 */
-	history: HistoryStatus_Serialize,
+	/**
+	 *  Navigation hint for the completed step. Availability belongs to
+	 *  the current document publication, not to the command receipt.
+	 */
+	focus?: HistoryFocus_Serialize,
 };
 
 /**
@@ -951,7 +957,8 @@ export type DocumentSync_Deserialize = {
 	offline_generations: ([ProjectId, number])[],
 	inspection_catalog: InspectionControl[],
 	revision: number,
-	history: HistoryStatus_Deserialize,
+	/**  Moves the entire Factorio World, including membership changes. */
+	timeline: HistoryActions_Deserialize,
 	/**
 	 *  Project IDs paired with their effective in-memory game version.
 	 *  No entry for unavailable games or a standalone document-only reader.
@@ -980,7 +987,8 @@ export type DocumentSync_Serialize = {
 	offline_generations: ([ProjectId, number])[],
 	inspection_catalog?: InspectionControl[],
 	revision: number,
-	history: HistoryStatus_Serialize,
+	/**  Moves the entire Factorio World, including membership changes. */
+	timeline: HistoryActions_Serialize,
 	/**
 	 *  Project IDs paired with their effective in-memory game version.
 	 *  No entry for unavailable games or a standalone document-only reader.
@@ -1939,34 +1947,6 @@ export type HistoryFocus_Deserialize = {
 export type HistoryFocus_Serialize = {
 	project: ProjectId,
 	target?: FactoryId,
-};
-
-/**
- *  The chronological timeline includes membership changes. A project's
- *  actions only move that document, independently of the current tab order.
- */
-export type HistoryStatus = HistoryStatus_Serialize | HistoryStatus_Deserialize;
-
-/**
- *  The chronological timeline includes membership changes. A project's
- *  actions only move that document, independently of the current tab order.
- */
-export type HistoryStatus_Deserialize = {
-	workspace: HistoryActions_Deserialize,
-	projects: ([ProjectId, HistoryActions_Deserialize])[],
-	/**  本次若是撤销/重做，受影响的对象（供前端聚焦）；其余为 None。 */
-	focus?: HistoryFocus_Deserialize | null,
-};
-
-/**
- *  The chronological timeline includes membership changes. A project's
- *  actions only move that document, independently of the current tab order.
- */
-export type HistoryStatus_Serialize = {
-	workspace: HistoryActions_Serialize,
-	projects: ([ProjectId, HistoryActions_Serialize])[],
-	/**  本次若是撤销/重做，受影响的对象（供前端聚焦）；其余为 None。 */
-	focus?: HistoryFocus_Serialize,
 };
 
 /**

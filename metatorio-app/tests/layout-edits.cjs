@@ -140,7 +140,7 @@ function installLayoutEdits(host = globalThis) {
         throw error;
       }
       if (changed) publishChange(project, affected);
-      return {revision, changed, created, commands:[], history};
+      return {revision, changed, created, commands:[]};
     };
     if (scope === 'application' && address?.['new-project']) {
       const id = Math.max(0, ...projects.map(p => p.id)) + 10;

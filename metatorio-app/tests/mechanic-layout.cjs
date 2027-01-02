@@ -186,13 +186,14 @@ async function seed(page, count, withHeat = false, routes = []) {
     if(command==='plugin:app|version') return '1.5.33';
     if(command==='take_open_requests') return [];
     if(command==='workspace_tabs') {
-      const {revision, history, dirty}=window.__layoutEdits;
+      const {revision, dirty}=window.__layoutEdits;
+      const history=window.__history?.() ?? window.__layoutEdits.history;
       const actions=new Map(history.projects);
       const {session}=window.__catalogFrame();
       return {editors:['factorio'],tabs:doc.projects.map(p=>({
         id:String(p.id),game:'factorio',title:p.name,session:session+':'+revision,
-        modified:dirty.includes(p.id),file:null,can_undo:!!actions.get(p.id)?.undo,
-        can_redo:!!actions.get(p.id)?.redo,warnings:[],data_name:null,
+        modified:dirty.includes(p.id),file:null,undo:actions.get(p.id)?.undo ?? null,
+        redo:actions.get(p.id)?.redo ?? null,warnings:[],data_name:null,
       }))};
     }
     if(command==='game_capabilities') {
@@ -208,7 +209,7 @@ async function seed(page, count, withHeat = false, routes = []) {
     if(command==='sync_document') {
      // One publication owns both the history cursor and the displayed rows.
      const {revision, history}=window.__layoutEdits;
-     return {...window.__catalogFrame(),revision,history,offline_generations:[],context_generations:[],
+     return {...window.__catalogFrame(),revision,timeline:history.workspace,offline_generations:[],context_generations:[],
        solve_generations:window.__scopeVersions(doc),update:{kind:'full',document:structuredClone(doc)}};
     }
     if(command==='list_contexts') return {active:'test',contexts:[ctx]};

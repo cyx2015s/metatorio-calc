@@ -168,10 +168,10 @@ async fn desktop_history_checks_the_shared_stack_even_when_no_project_is_open() 
     };
     assert!(step(&both, Undo).await.unwrap().changed);
     let one = sync_document(&host, None).await.unwrap().snapshot;
-    assert!(one.history.workspace.redo.is_some());
+    assert!(one.timeline.redo.is_some());
     assert!(step(&one, Undo).await.unwrap().changed);
     let empty = sync_document(&host, None).await.unwrap().snapshot;
-    assert!(empty.history.workspace.redo.is_some());
+    assert!(empty.timeline.redo.is_some());
     assert_eq!(host.runtime.lock().unwrap().state().project_rows().len(), 0);
     assert_eq!(step(&one, Redo).await.unwrap_err().code, "stale-edit");
     assert!(step(&empty, Redo).await.unwrap().changed);

@@ -42,6 +42,7 @@ fn async_selection_matches_the_synchronous_transaction_across_sibling_edits() {
         let applied = prepared.publish(&mut r).unwrap();
         let edited = r.state().read_snapshot();
         assert!(applied.changed);
+        let history = r.state().history_status();
         assert_eq!(
             r.settings_snapshot(P, target)
                 .unwrap()
@@ -76,8 +77,8 @@ fn async_selection_matches_the_synchronous_transaction_across_sibling_edits() {
             edited.export_document()
         );
         assert_eq!(sync.commands, applied.commands);
-        assert_eq!(sync.history.focus, applied.history.focus);
-        assert_eq!(sync.history.workspace.undo, applied.history.workspace.undo);
+        assert_eq!(sync.focus, applied.focus);
+        assert_eq!(r.state().history_status(), history);
     }
 }
 

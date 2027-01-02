@@ -6,7 +6,6 @@ use metatorio_factorio_catalog::ID;
 use metatorio_factorio_project::state::HistoryActions;
 use metatorio_workspace::{Editor, GameDocumentTicket, TabStamp, TabStore, files::Directory};
 use std::{
-    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -44,8 +43,8 @@ fn ticket(
             guard.session, project.0, revision, guard.context_generation
         ),
         modified: state.is_modified(project),
-        can_undo: history.undo.is_some(),
-        can_redo: history.redo.is_some(),
+        undo: history.undo,
+        redo: history.redo,
         file: files.info(project),
         warnings: vec![],
         unavailable: vec![],
@@ -65,9 +64,7 @@ pub(super) fn verify(
 fn receipt(runtime: &Runtime, files: &Files, id: ProjectId) -> Result<GameDocumentTicket, String> {
     let history = runtime
         .state()
-        .history_status()
-        .projects
-        .into_iter()
+        .project_actions()
         .find(|(p, _)| *p == id)
         .map(|(_, h)| h)
         .unwrap_or_default();
@@ -77,20 +74,9 @@ fn receipt(runtime: &Runtime, files: &Files, id: ProjectId) -> Result<GameDocume
 impl TabStore for Projects {
     fn tabs(&self, wait: bool, out: &mut Vec<GameDocumentTicket>) -> Result<(), String> {
         self.runtime.read(wait, |runtime| {
-            let mut history = runtime
-                .state()
-                .history_status()
-                .projects
-                .into_iter()
-                .collect::<HashMap<_, _>>();
             let files = files_for(&self.files, runtime)?;
-            for row in runtime.state().project_rows() {
-                out.push(ticket(
-                    runtime,
-                    &files,
-                    row.id(),
-                    history.remove(&row.id()).unwrap_or_default(),
-                )?);
+            for (id, actions) in runtime.state().project_actions() {
+                out.push(ticket(runtime, &files, id, actions)?);
             }
             Ok(())
         })

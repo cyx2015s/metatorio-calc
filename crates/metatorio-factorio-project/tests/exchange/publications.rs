@@ -45,7 +45,7 @@ fn project() -> RuntimeState {
 fn publish(s: &RuntimeState, base: &ReadSnapshot) -> DocumentUpdate {
     let sync = s.sync_document(Some(base.revision()));
     assert_eq!(sync.revision, s.revision());
-    assert_eq!(sync.history, s.history_status());
+    assert_eq!(sync.timeline, s.history_status().workspace);
     let stamps = s.project_rows().flat_map(|p| {
         p.scopes()
             .map(move |(id, scope)| (p.id(), id, scope.solve_version()))

@@ -1,6 +1,6 @@
 //! IPC updates come from the committed frame. Ignore session-only edits
 //! when deciding whether a row or one ordered flow table is sufficient.
-use super::{HistoryStatus, RuntimeState, history::Delta};
+use super::{HistoryActions, RuntimeState, history::Delta};
 use crate::editor::{EditorDocument, ExpressionRow, ProductionRow, SiteRow};
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_model::{
@@ -24,7 +24,8 @@ pub struct DocumentSync {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inspection_catalog: Vec<crate::settings::InspectionControl>,
     pub revision: u64,
-    pub history: HistoryStatus,
+    /// Moves the entire Factorio World, including membership changes.
+    pub timeline: HistoryActions,
     /// Project IDs paired with their effective in-memory game version.
     /// No entry for unavailable games or a standalone document-only reader.
     pub context_generations: Vec<(ProjectId, u64)>,
@@ -127,7 +128,7 @@ impl RuntimeState {
     ) -> impl FnOnce() -> DocumentSync + use<> {
         let world = self.world.clone();
         let revision = self.session.revision;
-        let history = self.history_status();
+        let timeline = self.history.timeline();
         let delta = base
             .filter(|&b| b != revision)
             .map_or(Delta::Full, |b| self.history.delta_since(b));
@@ -152,7 +153,7 @@ impl RuntimeState {
                     Vec::new()
                 },
                 revision,
-                history,
+                timeline,
                 context_generations: Vec::new(),
                 solve_generations,
                 update,

@@ -46,7 +46,7 @@ async function verifyGameTools(browser, url) {
   function formTicket(id, modified = false) {
     synthetic.add(id);
     session = id;
-    return {session, modified, can_undo:modified, can_redo:id === 'restored',
+    return {session, modified, undo:modified ? '修改文档' : null, redo:id === 'restored' ? '修改文档' : null,
       warnings:id === 'weigh' ? ['称量数据只供本次查询'] : [],
       data_name:id === 'weigh' ? 'weight.dat' : null};
   }

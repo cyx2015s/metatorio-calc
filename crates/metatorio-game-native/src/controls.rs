@@ -61,13 +61,13 @@ impl Bar {
                 };
                 button(
                     "撤销",
-                    ticket.can_undo,
+                    ticket.undo.is_some(),
                     shortcut(Key::Z, false),
                     Action::History(History::Undo),
                 );
                 button(
                     "重做",
-                    ticket.can_redo,
+                    ticket.redo.is_some(),
                     shortcut(Key::Z, true) || shortcut(Key::Y, false),
                     Action::History(History::Redo),
                 );

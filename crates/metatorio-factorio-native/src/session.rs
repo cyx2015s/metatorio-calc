@@ -279,7 +279,7 @@ impl Session {
                     .as_ref()
                     .ok()
                     .and_then(|r| r.created.projects.first().copied()),
-                status: receipt.map(|r| (r.revision, r.changed, r.history.focus)),
+                status: receipt.map(|r| (r.revision, r.changed, r.focus)),
             });
         });
     }
@@ -604,7 +604,7 @@ mod tests {
                 source: Submission::Command,
                 created: None,
                 opened: None,
-                status: Ok((receipt.revision, receipt.changed, receipt.history.focus)),
+                status: Ok((receipt.revision, receipt.changed, receipt.focus)),
             });
             session.drain();
             assert_eq!(session.pending(), 0);

@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             panic!("the first request must return a full document");
         };
         json!({"document":document,"revision":start.revision,
-            "history":start.history,"session":start.session,"offline_generations":start.offline_generations,
+            "timeline":start.timeline,"session":start.session,"offline_generations":start.offline_generations,
             "solve_generations":start.solve_generations,
             "context_generations":start.context_generations})
     };

@@ -370,8 +370,6 @@
     get writing() { return runtime.writing; },
     get draft() { return !!planningInputs?.hasDraft; },
     get writable() { return !!project; },
-    get undoLabel() { return runtime.activeHistory?.undo; },
-    get redoLabel() { return runtime.activeHistory?.redo; },
     history(action) { void runtime[action]().catch(() => {}); },
     async flush() {
       const inputs = planningInputs, owner = runtime.settingsOwner;

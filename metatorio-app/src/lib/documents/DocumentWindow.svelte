@@ -155,9 +155,9 @@
       {/if}
       {#if current}
         <div class="actions" role="group" aria-label="当前文档操作">
-          <button aria-label="撤销" title={`撤销 ${current.view?.undoLabel ?? ""} (Ctrl+Z)`}
+          <button aria-label="撤销" title={`撤销 ${current.ticket?.undo ?? ""} (Ctrl+Z)`}
             disabled={!tabs.canHistory("undo")} onclick={() => tabs.history("undo")}>↶</button>
-          <button aria-label="重做" title={`重做 ${current.view?.redoLabel ?? ""} (Ctrl+Shift+Z)`}
+          <button aria-label="重做" title={`重做 ${current.ticket?.redo ?? ""} (Ctrl+Shift+Z)`}
             disabled={!tabs.canHistory("redo")} onclick={() => tabs.history("redo")}>↷</button>
           <button title={current.ticket?.file && !current.ticket.file.protected ? `保存到 ${current.ticket.file.name} (Ctrl+S)` : "保存 (Ctrl+S)"} disabled={!current.canSave} onclick={() => tabs.save()}>保存</button>
           <button title="另存为 (Ctrl+Shift+S)" disabled={!current.canSave} onclick={() => tabs.save(true)}>另存为…</button>

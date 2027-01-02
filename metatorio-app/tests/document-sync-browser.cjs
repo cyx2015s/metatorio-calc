@@ -6,7 +6,7 @@
 // Generate the UTF-8 fixtures from the workspace root for N = 32 and 10000:
 //   cargo run --release --locked -p metatorio-factorio-native --example document_replay -- N > fixture.json
 // Set PLAYWRIGHT_MODULE if playwright is installed outside the app.
-// A fixture is {document, revision, history, edits: DocumentSync[], tasks: string[]}.
+// A fixture is {document, revision, timeline, edits: DocumentSync[], tasks: string[]}.
 // Use matching Rust replies in order, never synthesize edits for those runs.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -117,7 +117,8 @@ function installServer({fixture, games}) {
   let inputs = fixture?.solve_generations, untouchedFactoryStamp;
   let revision = fixture?.revision ?? 0;
   const {projectHistory} = window.__layoutEdits;
-  let history = fixture?.history ?? window.__layoutEdits.history;
+  let history = window.__layoutEdits.history;
+  window.__history = () => history;
   let patch, forced, hold, changed, response, rejectSolve = false;
   const previous = [], future = [];
   const stats = [];
@@ -140,7 +141,7 @@ function installServer({fixture, games}) {
     if (update.kind !== 'row' || update.base !== revision ||
         update.project !== project.id || update.scope !== factory.id ||
         update.entry.id !== rows[update.index]?.id) throw Error('incompatible fixture at ' + i);
-    ({revision, history, context_generations: versions, solve_generations: inputs, update: patch} = next);
+    ({revision, context_generations: versions, solve_generations: inputs, update: patch} = next);
     rows[patch.index] = patch.entry;
     return patch;
   }
@@ -270,7 +271,7 @@ function installServer({fixture, games}) {
           : patch?.kind === 'revision-only' ? patch.base
           : regional.has(patch?.scope) ? untouchedFactoryStamp : revision,
       ]);
-      const value = {...window.__catalogFrame(), revision, history, offline_generations:fixture?.offline_generations
+      const value = {...window.__catalogFrame(), revision, timeline:history.workspace, offline_generations:fixture?.offline_generations
           ?? (games && !versions.length ? [[project.id,44],[8,89]] : []),
         context_generations: versions, solve_generations, update,
         implicit_quality: implicit() ? [[project.id, factory.id, 1]] : undefined};
@@ -336,7 +337,7 @@ function installServer({fixture, games}) {
         const move = action['external-input']?.reorder;
         const price = action['external-input']?.['set-penalty'];
         const cargo = action['add-mechanic'];
-        const receipt = {revision, history, changed:false, commands:[], created:{mechanics:[]}};
+        const receipt = {revision, changed:false, commands:[], created:{mechanics:[]}};
         const solution = cost => ({session, revision, project:1, scope:u.id,
           report:{context_generation:versions[0]?.[1]},
           status:{status:'solved', cost, mechanics:[], flows:[]}});
@@ -416,10 +417,10 @@ function installServer({fixture, games}) {
         revision++;
         patch = undefined;
       } else if (!action?.solve) throw Error('unexpected dispatch ' + JSON.stringify(message));
-      const receipt = await reply(command, structuredClone({ revision, history, changed:!action?.solve, commands:[], created:{} }));
+      const receipt = await reply(command, structuredClone({ revision, changed:!action?.solve, commands:[], created:{} }));
       // The host refreshes the stack head if another edit committed during effects.
       if (message.scope === 'history' && receipt.revision !== revision)
-        return {...receipt, revision, history:structuredClone(history)};
+        return {...receipt, revision};
       return receipt;
     }
     if (command === 'mechanic_preview_batch') {

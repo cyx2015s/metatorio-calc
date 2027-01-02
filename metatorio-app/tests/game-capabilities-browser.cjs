@@ -19,8 +19,8 @@ async function verifyIndependentGame(browser, url) {
     let title = '星空';
     let opened = 0;
     let session = 'card';
-    const receipt = () => ({session, modified:title !== '星空', can_undo:title !== '星空',
-      can_redo:session === 'restored', data_name:null, warnings:title === '北极星' ? ['名称与已有卡片相同'] : []});
+    const receipt = () => ({session, modified:title !== '星空', undo:title !== '星空' ? '重命名' : null,
+      redo:session === 'restored' ? '重命名' : null, data_name:null, warnings:title === '北极星' ? ['名称与已有卡片相同'] : []});
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, args) {
         if (cmd === 'workspace_tabs') return {editors:[], tabs:[]};
@@ -155,7 +155,7 @@ async function verifyDocumentWriters(browser, url) {
           {id:'disabled',label:'专表',description:'编辑器已禁用',document,capabilities:[editor]},
         ];
         if (cmd === 'open_game_document')
-          return {session:args.game,modified:false,can_undo:false,can_redo:false,data_name:null,
+          return {session:args.game,modified:false,undo:null,redo:null,data_name:null,
             warnings:warnings(args.game)};
         if (cmd === 'query_game_document' && args.capability === null && args.provider === null)
           return {raw:JSON.stringify({result:{game:args.session,cost:12}}),view:null};
@@ -236,7 +236,7 @@ async function verifyGameReport(browser, url) {
           document:{has_example:true,writable:false,selection_schema:schema,solve_schema:schema},
         }];
         if (cmd === 'open_game_document')
-          return {session:'readings', warnings:[], data_name:null, modified:false, can_undo:false, can_redo:false};
+          return {session:'readings', warnings:[], data_name:null, modified:false, undo:null, redo:null};
         if (cmd === 'query_game_document') {
           const index = ++serial;
           if (index === 2) await new Promise(resolve => { window.releaseOldView = resolve; });
@@ -335,7 +335,7 @@ async function verifyDocumentSources(browser, url) {
         if (cmd === 'open_game_document') {
           opened.push(args);
           if (opened.length === 1) return null;
-          return {session:String(opened.length),modified:false,can_undo:false,can_redo:false,
+          return {session:String(opened.length),modified:false,undo:null,redo:null,
             warnings:[],data_name:args.directory ? '本机数据' : 'table.bin'};
         }
         if (cmd === 'save_game_document') return {document:opened.at(-1).document ?? example,selection:'{}',warnings:[]};
@@ -500,7 +500,7 @@ async function verifyDocumentServiceInWorkspace(browser, url) {
         }],
       }];
       if (cmd === 'open_game_document') return {session:'test',warnings:[],data_name:null,
-        modified:false,can_undo:false,can_redo:false};
+        modified:false,undo:null,redo:null};
       if (cmd === 'query_game_document' && args.session === 'test' && args.capability === 'pigments'
         && args.provider === 'blue') return {raw:'{"result":"blue"}',view:null};
       if (cmd === 'query_game_document' && args.session === 'test' && args.capability === 'summary'

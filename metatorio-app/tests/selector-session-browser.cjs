@@ -256,7 +256,7 @@ async function checkInitialChoices(browser, url) {
         owner.mechanics.push({id:50, enabled:true, mechanic:{type:'plant', item:{id:'',quality:'normal'}}});
         const edits = window.__layoutEdits;
         edits.publishChange(project,[owner]);
-        return {revision:edits.revision,history:edits.history,changed:true,commands:[],created:{mechanics:[50]}};
+        return {revision:edits.revision,changed:true,commands:[],created:{mechanics:[50]}};
       }
       return invoke(command,args);
     };
@@ -372,7 +372,7 @@ async function checkProcessEdits(browser, url) {
         owner.mechanics.push({id:102, enabled:true, ...(add.location && {location:add.location}), mechanic});
         created.mechanics.push(102);
       }
-      return {revision:++game.revision,changed:true,commands:[],created,history:window.__layoutEdits.history};
+      return {revision:++game.revision,changed:true,commands:[],created};
     };
   });
   await page.goto(url);
@@ -798,7 +798,7 @@ async function checkMechanicEdits(browser, url) {
           machine:{id:'assembling-machine-2',quality:recipe.quality}, modules:{modules:[],beacons:[]}, fuel:null}});
         game.revision++;
         await new Promise(resolve => game.releaseAdd = resolve);
-        return {revision:game.revision, changed:true, history:window.__layoutEdits.history, commands:[], created:{mechanics:[901]}};
+        return {revision:game.revision, changed:true, commands:[], created:{mechanics:[901]}};
       }
       const edit = args?.message?.action?.action?.mechanic;
       if (command !== 'dispatch' || !edit) return invoke(command, args);

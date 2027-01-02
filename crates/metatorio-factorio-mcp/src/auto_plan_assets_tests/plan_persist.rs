@@ -98,7 +98,16 @@ async fn conflict(target: FactoryId) {
     );
     assert_eq!(first["changed"], true);
     assert_eq!(first["revision"], before + 1);
-    assert!(first["history"]["workspace"]["undo"].is_string());
+    assert!(
+        runtime
+            .lock()
+            .unwrap()
+            .state()
+            .history_status()
+            .workspace
+            .undo
+            .is_some()
+    );
     assert_line(&first, target);
 
     // Repeating the same plan could otherwise look like a successful no-op.
@@ -142,9 +151,10 @@ async fn failed_plan_without_a_commit_can_retry_with_the_same_key() {
     let mcp = fixture(false);
     let failure = failed(plan(&mcp, FACTORY).await);
     assert_eq!(failure["changed"], false);
-    assert_eq!(
-        failure["history"]["workspace"].get("undo"),
-        Some(&Value::Null)
+    assert!(
+        mcp.host
+            .read(|r| r.state().history_status().workspace.undo.is_none())
+            .unwrap()
     );
     let repaired = {
         let mut runtime = mcp.host.test_runtime().lock().unwrap();

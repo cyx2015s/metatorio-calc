@@ -184,10 +184,10 @@ async function hiddenProjectRequests(browser, url, clean) {
       await page.locator('.project-trigger').click();
       await page.getByRole('button', {name}).click();
     };
-    await projectAction(/^撤销工作区操作/);
+    await projectAction(/^撤销跨项目历史/);
     await page.waitForFunction(() => !window.editor.busy && window.editor.document.projects.length === 1);
     assert.deepEqual(await workspace(), [1,'原项目','恢复后的名称',false]);
-    await projectAction(/^重做工作区操作/);
+    await projectAction(/^重做跨项目历史/);
     await page.waitForFunction(() => !window.editor.busy && window.editor.document.projects.length === 2);
     await tabs.getByTitle('正常',{exact:true}).waitFor();
 

@@ -316,9 +316,20 @@ impl RuntimeState {
         edit.commit_edit(outcome, label, store)
     }
 
-    /// 当前撤销/重做可用性（随每次 DispatchResult 回传，也供只读查询）。
+    /// Only an explicit index read needs every project's history.
     pub fn history_status(&self) -> HistoryStatus {
-        self.history.status(&self.world)
+        HistoryStatus {
+            workspace: self.history.timeline(),
+            projects: self
+                .project_actions()
+                .filter(|(_, a)| a.undo.is_some() || a.redo.is_some())
+                .collect(),
+        }
+    }
+
+    /// One pass over the shared history, in the same order as the open projects.
+    pub fn project_actions(&self) -> impl Iterator<Item = (ProjectId, HistoryActions)> + '_ {
+        self.history.project_actions(&self.world)
     }
 
     /// Document-only history. With loaded game data, dispatch the history
@@ -386,7 +397,7 @@ impl RuntimeState {
         self.world = next;
         self.session.revision = rev;
         let mut result = self.finish(outcome)?;
-        result.history.focus = focus;
+        result.focus = focus;
         Ok(result)
     }
 
@@ -461,7 +472,7 @@ impl RuntimeState {
             changed: outcome.changed,
             commands: outcome.commands,
             created: outcome.created,
-            history: self.history_status(),
+            focus: None,
         })
     }
 
@@ -790,8 +801,10 @@ pub struct DispatchResult {
     ///
     /// 供调用方（尤其 MCP agent）免去「创建后再读一遍文档」的往返。
     pub created: CreatedIds,
-    /// 撤销/重做可用性；撤销/重做时还带受影响对象的聚焦提示。
-    pub history: HistoryStatus,
+    /// Navigation hint for the completed step. Availability belongs to
+    /// the current document publication, not to the command receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<HistoryFocus>,
 }
 
 /// A missing label means this direction is unavailable.
@@ -809,9 +822,6 @@ pub struct HistoryActions {
 pub struct HistoryStatus {
     pub workspace: HistoryActions,
     pub projects: Vec<(ProjectId, HistoryActions)>,
-    /// 本次若是撤销/重做，受影响的对象（供前端聚焦）；其余为 None。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub focus: Option<HistoryFocus>,
 }
 
 /// 撤销/重做后前端应聚焦的对象。
@@ -1329,10 +1339,7 @@ mod tests {
             })
             .unwrap();
         let undone = state.undo().unwrap();
-        assert_eq!(
-            undone.history.focus.map(|focus| focus.project),
-            Some(project)
-        );
+        assert_eq!(undone.focus.map(|focus| focus.project), Some(project));
     }
 
     #[test]
@@ -1444,10 +1451,7 @@ mod tests {
         let undone = state.undo().unwrap();
         assert_eq!(state.project_rows().len(), 1);
         assert!(state.is_modified(project));
-        assert_eq!(
-            undone.history.focus.map(|focus| focus.project),
-            Some(project)
-        );
+        assert_eq!(undone.focus.map(|focus| focus.project), Some(project));
     }
 
     #[test]

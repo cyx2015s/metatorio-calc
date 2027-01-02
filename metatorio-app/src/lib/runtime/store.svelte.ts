@@ -1,4 +1,4 @@
-import { documents, refreshTabs } from "$lib/documents/session.svelte";
+import { documents, documentTab, refreshTabs } from "$lib/documents/session.svelte";
 import type { ChosenDocument } from "./game-bindings";
 import { factorioService } from "./games.svelte";
 import { editorFacts } from "./client";
@@ -66,7 +66,7 @@ import type {
   DispatchResult,
   ProductionTable,
   Location,
-  HistoryStatus,
+  HistoryActions,
   IdWithQuality,
   InfiniteTechLevel,
   MechanicId,
@@ -241,15 +241,13 @@ class RuntimeStore {
     this.lastError = diagnostic.message;
   }
   ready = $state(false);
-  /** 撤销/重做可用性（随文档一同发布）。 */
-  history = $state.raw<HistoryStatus>({
-    workspace: { undo: null, redo: null },
-    projects: [],
+  // Only the cross-project timeline belongs to this shared World. The
+  // selected project's available actions are those of its workspace tab.
+  timeline = $state.raw<HistoryActions>({undo: null, redo: null});
+  readonly activeHistory = $derived.by(() => {
+    const tab = this.selectedProjectId == null ? null : documentTab("factorio", this.selectedProjectId);
+    return tab && {undo: tab.undo, redo: tab.redo};
   });
-  private historyFor(project: ProjectId | null) {
-    return project == null ? this.history.workspace : this.history.projects.find(([id]) => id === project)?.[1];
-  }
-  readonly activeHistory = $derived(this.historyFor(this.selectedProjectId));
 
   private registeredContexts = $state.raw<ContextInfo[]>([]);
   profileCompilers = $state<ContextList["profile_compilers"]>([]);
@@ -462,7 +460,7 @@ class RuntimeStore {
     // The active game can be replaced without a document edit, including
     // while a solve event is queued. Always process a 'current' receipt too.
     this.updateGameVersions(games, newSession);
-    this.history = reply.history;
+    this.timeline = reply.timeline;
     if (newSession || reply.revision >= this.revision) this.revision = reply.revision;
     this.signatures = versions;
     if (!this.document) {
@@ -576,15 +574,17 @@ class RuntimeStore {
   }
 
   private async applyHistory(action: "undo" | "redo", project: ProjectId | null) {
-    if (this.pendingSends || this.planningProject(project) || this.historyFor(project)?.[action] == null) return;
+    const available = project == null ? this.timeline : project === this.selectedProjectId
+      ? this.activeHistory : documentTab("factorio", project);
+    if (this.pendingSends || this.planningProject(project) || available?.[action] == null) return;
     const selected = this.selectedProjectId;
     const cursor = {session: this.session, revision: this.publishedRevision};
     const result = await this.send({scope: "history", action: {project, action}});
     // A user can switch documents while the shell is writing the result.
     // A membership change may itself have selected a different project.
-    if (result.history.focus && cursor.session === this.session && this.isCurrentStep(cursor.revision, result)
+    if (result.focus && cursor.session === this.session && this.isCurrentStep(cursor.revision, result)
       && (project === null || selected === this.selectedProjectId)) {
-      this.navigate(result.history.focus.project, result.history.focus.target);
+      this.navigate(result.focus.project, result.focus.target);
     }
   }
 
