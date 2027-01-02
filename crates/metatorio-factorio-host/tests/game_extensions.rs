@@ -61,7 +61,7 @@ async fn check_editor(host: &Arc<FactorioEditor>) {
     .unwrap()
     .unwrap();
     assert_eq!(facts.module_slots, Some(3));
-    let index = app::catalog_index(host, "press".into())
+    let index = app::catalog_index(host, "press".into(), None)
         .await
         .unwrap()
         .index;
@@ -94,7 +94,9 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
     assert!(
         app::suggest(
             host.as_ref(),
-            "press",
+            &app::CatalogPin::resolve(host.as_ref(), Some("press"), None)
+                .await
+                .unwrap(),
             DualVar::item("plate".into()),
             None,
             0,
@@ -130,17 +132,28 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
         )
         .unwrap_err();
         assert!(error.contains("factorio/browse"), "{error}");
-        let error = app::suggest(bare.as_ref(), context, DualVar::electricity(), None, 0, 50)
-            .await
-            .unwrap_err();
-        assert!(error.contains("factorio/recommend"), "{error}");
     }
+    let error = app::suggest(
+        bare.as_ref(),
+        &app::CatalogPin::resolve(bare.as_ref(), Some("press"), None)
+            .await
+            .unwrap(),
+        DualVar::electricity(),
+        None,
+        0,
+        50,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("factorio/recommend"), "{error}");
     let contract = local(
         Extensions::assemble(base().add(metatorio_runtime::suggestion::install_service)).unwrap(),
     );
     let error = app::suggest(
         contract.as_ref(),
-        "press",
+        &app::CatalogPin::resolve(contract.as_ref(), Some("press"), None)
+            .await
+            .unwrap(),
         DualVar::electricity(),
         None,
         0,
@@ -152,14 +165,11 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
 
     let installed =
         local(Extensions::assemble(base().add(metatorio_factorio::install_recommend)).unwrap());
-    assert!(
-        app::suggest(installed.as_ref(), "", DualVar::electricity(), None, 0, 50)
-            .await
-            .is_err()
-    );
     let none = app::suggest(
         installed.as_ref(),
-        "press",
+        &app::CatalogPin::resolve(installed.as_ref(), Some("press"), None)
+            .await
+            .unwrap(),
         DualVar::electricity(),
         None,
         0,
@@ -171,7 +181,9 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
     assert!(none.is_empty());
     let hits = app::suggest(
         installed.as_ref(),
-        "press",
+        &app::CatalogPin::resolve(installed.as_ref(), Some("press"), None)
+            .await
+            .unwrap(),
         DualVar::item("plate".into()),
         None,
         0,
@@ -306,7 +318,9 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
     assert!(
         app::suggest(
             host.as_ref(),
-            "press",
+            &app::CatalogPin::resolve(host.as_ref(), Some("press"), None)
+                .await
+                .unwrap(),
             DualVar::item("plate".into()),
             None,
             0,
@@ -319,7 +333,9 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
     );
     let catalog = app::suggest(
         host.as_ref(),
-        "press",
+        &app::CatalogPin::resolve(host.as_ref(), Some("press"), None)
+            .await
+            .unwrap(),
         DualVar::item("plate".into()),
         Some("catalog"),
         0,

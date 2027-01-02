@@ -68,10 +68,7 @@ pub fn visit_for_flow(
 fn catalog(store: &PrototypeStore, resource: &Resource, out: &mut dyn Suggestions) {
     // Stock devices operate in a single unqualified local inventory.
     if resource.dimensions.is_empty()
-        && !resource
-            .location
-            .as_ref()
-            .is_some_and(|p| p.custom_id().is_some())
+        && !metatorio_core::Processes::active(store).depot(resource.location.as_ref())
     {
         native(store, &resource.flow, out);
     }

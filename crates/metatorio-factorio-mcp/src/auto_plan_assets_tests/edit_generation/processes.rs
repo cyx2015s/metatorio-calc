@@ -32,6 +32,7 @@ fn workshop() -> FactoryTools {
                     id: (9_007_199_254_740_992_u64 + i as u64).to_string().into(),
                     title: "Sort".into(),
                     facets: vec![Facet {
+                        catalog: None,
                         key: "drive".into(),
                         label: "档位".into(),
                         value: mode.into(),

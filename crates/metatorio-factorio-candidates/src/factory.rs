@@ -353,6 +353,7 @@ impl<'s> CandidateSites<'s> {
                     .iter()
                     .flat_map(|edge| [&edge.from, &edge.to]),
             )
+            .chain(metatorio_core::Processes::active(store).project_sites())
             .chain(declared)
         {
             if site.accessible(store, access) {

@@ -38,7 +38,7 @@ pub use connections::{Connection, Connections, Relation};
 mod inventory;
 pub mod offshore;
 mod terrain;
-pub use inventory::{Inventory, Place};
+pub use inventory::{Inventory, Place, Worksite};
 use terrain::Sources;
 pub use terrain::{Alternatives, TileOutput, TileProducts};
 mod registry;
@@ -88,6 +88,11 @@ pub struct Facet {
     pub label: String,
     pub value: String,
     pub text: String,
+    /// When present the value names a prototype in this namespace.
+    /// Localize it like any other selector, without inspecting the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature="specta",specta(type=Option<String>))]
+    pub catalog: Option<PrototypeGroup>,
 }
 
 /// Checked operating basis. A mod can reuse a real device model with its
@@ -761,9 +766,9 @@ impl FrozenProcess {
 
 /// A single immutable ECS resource. Every advertised mode must have a
 /// physical implementation. No per-candidate callback runs in the LP.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Processes {
-    modes: AIndexMap<ProcessKey, FrozenProcess>,
+    modes: AIndexMap<ProcessKey, Arc<FrozenProcess>>,
     // Disjoint placement indexes. Offsets preserve declaration order.
     anchors: AIndexMap<Location, Vec<usize>>,
     portable: Vec<usize>,
@@ -771,10 +776,12 @@ pub struct Processes {
     by_relation: AIndexMap<ResourceId, Vec<usize>>,
     independent_ports: bool,
     remote_fluids: bool,
+    project_sites: metatorio_sparse::AIndexSet<Location>,
     unavailable: AIndexMap<ProcessKey, (String, String)>,
     sources: Sources,
     resources: metatorio_sparse::AIndexSet<ResourceId>,
     sites: AIndexMap<ResourceId, Option<Place>>,
+    worksites: AIndexMap<Location, Worksite>,
     relations: AIndexMap<ResourceId, Relation>,
     dimensions: metatorio_sparse::AIndexSet<DimensionValue>,
 }
@@ -915,13 +922,15 @@ impl Processes {
     /// Catalog-local offsets are valid only with this exact installation.
     /// Persist, edit and preview by ProcessKey, never by position.
     pub fn at(&self, row: usize) -> Option<(&ProcessKey, &FrozenProcess)> {
-        self.modes.get_index(row)
+        self.modes
+            .get_index(row)
+            .map(|(key, mode)| (key, mode.as_ref()))
     }
 
     /// Inspect a reference without requesting diagnostics for absent names.
     /// Use ProcessKey::get for an actual edit or expansion.
     pub fn by_key(&self, key: &ProcessKey) -> Option<&FrozenProcess> {
-        self.modes.get(key)
+        self.modes.get(key).map(Arc::as_ref)
     }
 
     pub fn position(&self, key: &ProcessKey) -> Option<usize> {
@@ -989,8 +998,12 @@ impl Processes {
                 self.portable.push(row);
             }
         }
-        self.modes.insert(key, mode);
+        self.modes.insert(key, Arc::new(mode));
         Ok(())
+    }
+
+    pub fn project_sites(&self) -> impl Iterator<Item = &Location> {
+        self.project_sites.iter()
     }
 
     pub fn publish(self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
@@ -1000,7 +1013,10 @@ impl Processes {
     pub fn modes(
         store: &PrototypeStore,
     ) -> impl ExactSizeIterator<Item = (&ProcessKey, &FrozenProcess)> {
-        Self::active(store).modes.iter()
+        Self::active(store)
+            .modes
+            .iter()
+            .map(|(key, mode)| (key, mode.as_ref()))
     }
 
     /// One entry per route declaration, independent of items and placement.
@@ -1013,7 +1029,7 @@ impl Processes {
     /// Rows with no edge or equipment shortlist to join. The caller binds
     /// any remaining ports (including a device-free terrain output).
     pub fn at_host<'a>(&'a self, site: Option<&Location>) -> impl Iterator<Item = usize> + use<'a> {
-        let portable = !site.is_some_and(|s| s.custom_id().is_some());
+        let portable = !self.depot(site);
         let mut mobile = portable
             .then_some(&self.portable)
             .into_iter()

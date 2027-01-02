@@ -21,12 +21,71 @@ pub struct Place {
     pub requires: Option<Location>,
 }
 
+/// An inventory may also be a factory floor. Existing addresses without a
+/// floor remain depots. Tiles, mineable deposits and daylight are independent:
+/// paving an orbit does not import the parent planet's water or minerals.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Worksite {
+    pub location: Location,
+    pub tiles: Vec<String>,
+    #[serde(default)]
+    pub deposits: Vec<String>,
+    pub solar_multiplier: f64,
+    /// Continuous daylight has no accumulator cycle.
+    pub day_ticks: Option<f64>,
+}
+
+impl Worksite {
+    pub(crate) fn properties(&self) -> std::collections::BTreeMap<String, f64> {
+        let mut properties = std::collections::BTreeMap::from([(
+            "solar-power".into(),
+            100. * self.solar_multiplier,
+        )]);
+        if let Some(ticks) = self.day_ticks {
+            properties.insert("day-night-cycle".into(), ticks);
+        }
+        properties
+    }
+
+    fn check(&self, catalog: &PrototypeCatalog) -> Result<(), String> {
+        check_address(&self.location)?;
+        if self.tiles.is_empty()
+            || !self.solar_multiplier.is_finite()
+            || self.solar_multiplier < 0.
+            || self.day_ticks.is_some_and(|d| !d.is_finite() || d <= 0.)
+        {
+            return Err(format!("{} 需要有效地格、日照和昼夜周期", self.location));
+        }
+        for name in &self.tiles {
+            if catalog
+                .get(PrototypeGroup::Tile, name)
+                .and_then(|r| r.component::<metatorio_data::TileComponent>())
+                .is_none()
+            {
+                return Err(format!("{} 的地格 {name} 不存在", self.location));
+            }
+        }
+        for name in &self.deposits {
+            if catalog
+                .entity(name)
+                .and_then(|r| r.component::<metatorio_data::ResourceEntityComponent>())
+                .is_none()
+            {
+                return Err(format!("{} 的矿藏 {name} 不存在", self.location));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Coordinates can be declared even if no operating point uses them yet.
 /// A bare reference never overrides a definition from another family.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Inventory {
     pub sites: Vec<ResourceId>,
+    pub worksites: Vec<Worksite>,
     pub places: Vec<Place>,
     pub relations: Vec<Relation>,
     pub dimensions: Vec<DimensionValue>,
@@ -35,6 +94,7 @@ pub struct Inventory {
 impl Inventory {
     pub fn extend(&mut self, other: Self) {
         self.sites.extend(other.sites);
+        self.worksites.extend(other.worksites);
         self.places.extend(other.places);
         self.relations.extend(other.relations);
         self.dimensions.extend(other.dimensions);
@@ -68,6 +128,17 @@ impl Processes {
             }
             *slot = Some(place);
         }
+        for worksite in inventory.worksites {
+            check()?;
+            worksite.check(catalog)?;
+            let site = &worksite.location;
+            if !site.custom_id().is_some_and(|id| self.knows_site(id))
+                || self.worksites.contains_key(site)
+            {
+                return Err(format!("生产环境 {site} 对应的物流地点未声明或重复"));
+            }
+            self.worksites.insert(site.clone(), worksite);
+        }
         for relation in inventory.relations {
             check()?;
             if relation.title.trim().is_empty() || relation.title.contains(char::is_control) {
@@ -91,6 +162,20 @@ impl Processes {
 
     pub fn sites(&self) -> impl ExactSizeIterator<Item = &ResourceId> {
         self.sites.keys()
+    }
+
+    pub fn worksites(&self) -> impl Iterator<Item = &Worksite> {
+        self.worksites.values()
+    }
+
+    pub fn worksite(&self, site: &Location) -> Option<&Worksite> {
+        self.worksites.get(site)
+    }
+
+    /// Only an address without a physical environment needs a mode to
+    /// explicitly opt into that depot. Connections already have such a grant.
+    pub fn depot(&self, site: Option<&Location>) -> bool {
+        site.is_some_and(|s| s.custom_id().is_some() && !self.worksites.contains_key(s))
     }
 
     pub fn knows_site(&self, id: &ResourceId) -> bool {

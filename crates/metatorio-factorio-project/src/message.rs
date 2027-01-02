@@ -183,6 +183,19 @@ pub enum ProjectAction {
         target: FactoryId,
         position: usize,
     },
+    /// Replace one provider's data without letting a panel overwrite another.
+    ConfigureProcesses {
+        provider: String,
+        /// Optionally place one fixed point from this plan in the same edit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        install: Option<(FactoryId, metatorio_core::ProcessKey)>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[cfg_attr(feature = "specta", specta(type = Option<metatorio_factorio_catalog::processes::ProcessPlan>))]
+        #[schemars(
+            schema_with = "Option::<metatorio_factorio_catalog::processes::ProcessPlan>::json_schema"
+        )]
+        plan: Option<metatorio_factorio_catalog::processes::ProcessPlan>,
+    },
     /// 把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。
     SetContext {
         #[serde(deserialize_with = "Option::deserialize")]

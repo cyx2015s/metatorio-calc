@@ -406,6 +406,7 @@ fn point_environment<'a>(
 ) -> SurfaceEnvironment<'a> {
     let mut environment = SurfaceEnvironment::new(store, options, providers);
     environment.exclusions = inputs.exclusions.clone();
+    environment.site = environment.site.placed(inputs.placement.as_ref());
     environment.placement = inputs.placement.clone();
     environment
 }
@@ -569,7 +570,8 @@ fn pick_sources<'s, 'c>(
         &metatorio_core::process::FrozenProcess,
         f64,
     )| {
-        mode.check_site(environment.placement.as_ref()).is_ok()
+        mode.check_site(ctx.prototype, environment.placement.as_ref())
+            .is_ok()
             && environment.processes.allows(key)
             && !environment.exclusions.blocks(
                 ctx,
@@ -772,9 +774,7 @@ pub struct SurfaceEnvironment<'a> {
 
 impl SurfaceEnvironment<'_> {
     pub fn logistics_only(&self) -> bool {
-        self.placement
-            .as_ref()
-            .is_some_and(|s| s.custom_id().is_some())
+        self.site.logistics_only()
     }
 }
 

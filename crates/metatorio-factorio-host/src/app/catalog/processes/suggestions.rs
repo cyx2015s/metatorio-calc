@@ -8,7 +8,7 @@ pub use metatorio_runtime::suggestion::{SuggestionEntry, SuggestionPage};
 
 pub async fn suggest(
     state: &FactorioEditor,
-    context_id: &str,
+    pin: &CatalogPin,
     resource: impl Into<Resource>,
     provider: Option<&str>,
     offset: usize,
@@ -16,8 +16,7 @@ pub async fn suggest(
 ) -> Result<SuggestionPage, String> {
     read(
         state,
-        context_id,
-        None,
+        pin,
         None,
         provider,
         RecommendationQuery {
@@ -54,15 +53,21 @@ pub async fn suggest_page(
                 let task = runtime
                     .factory_task(r.project, r.scope)
                     .map_err(|e| e.to_string())?;
-                check_store(runtime, &pin.context_id, &StoreIdentity::of(task.store()))?;
+                if let Some(project) = pin.project {
+                    if project.id != r.project {
+                        return Err("当前项目与生产方式目录不匹配".into());
+                    }
+                    project.check(runtime, &pin.context_id)?;
+                } else {
+                    check_store(runtime, &pin.context_id, &StoreIdentity::of(task.store()))?;
+                }
                 Ok(task)
             })
         })
         .transpose()?;
     read(
         state,
-        &pin.context_id,
-        Some(&pin),
+        &pin,
         task,
         provider,
         RecommendationQuery {
@@ -77,15 +82,14 @@ pub async fn suggest_page(
 
 async fn read(
     state: &FactorioEditor,
-    id: &str,
-    pin: Option<&CatalogPin>,
+    pin: &CatalogPin,
     task: Option<FactoryTask>,
     provider: Option<&str>,
     query: RecommendationQuery,
     limit: usize,
 ) -> Result<SuggestionPage, String> {
     let provider = state.games()?.select::<Recommendations>(provider)?.shared();
-    read_catalog(state, id, pin, move |store, labels| match task {
+    read_catalog(state, pin, move |store, labels| match task {
         Some(task) => query.in_factory(provider.as_ref(), task, Some(labels), limit),
         None => query.page(provider.as_ref(), store.into(), Some(labels), limit),
     })

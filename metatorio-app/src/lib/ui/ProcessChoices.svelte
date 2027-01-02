@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { processSource } from "$lib/runtime/games.svelte";
   import { untrack } from "svelte";
   import { indexProcesses, matchesProcess, processKey, processLabel, type ProcessOption } from "$lib/mechanics/processes";
   import { locationKey, locationLabel } from "$lib/mechanics/located";
@@ -165,7 +166,7 @@
             onchange={e => reset(e.currentTarget.value ? Number(e.currentTarget.value) : null)}>
             <option value="">全部</option>
             {#each menu.sources as source, i}
-              <option value={String(i)}>{source.provider} @{source.revision}</option>
+              <option value={String(i)}>{processSource(source)}</option>
             {/each}
           </select>
         </label>
@@ -207,7 +208,7 @@
               {#if option.machine}<HoverIcon type="entity" name={option.machine.id} size={24} quality={option.machine.quality} />{/if}
               <span id={label}>
                 <strong>{option.caption}</strong>{#if selected && !moves}（当前{session.focus?.tile ? " · " + runtime.localizedName("tile", session.focus.tile) : ""}）{/if}
-                <small>{#if option.machine}{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {/if}{#if option.route}物品运输 · {/if}{#if option.needs_tile}地格 · {/if}{#if option.connection}连接 · {/if}{#if option.inlet}入口温度 · {/if}{option.process.provider} @{option.process.revision}</small>
+                <small>{#if option.machine}{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {/if}{#if option.route}物品运输 · {/if}{#if option.needs_tile}地格 · {/if}{#if option.connection}连接 · {/if}{#if option.inlet}入口温度 · {/if}{processSource(option.process)}</small>
                 {#if !option.route && (option.required_site || moves)}
                   <small>{moves ? "同时改到" : "指定地点"} {locationLabel(site ?? session.ambient, (k,n) => runtime.localizedName(k,n))}</small>
                 {/if}

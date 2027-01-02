@@ -15,7 +15,7 @@ type Review = {
 
 type Question = {
   unsaved: string[];
-  updating: boolean;
+  action: "退出" | "更新" | "重启";
   answer(accepted: boolean): void;
 };
 
@@ -74,7 +74,7 @@ export class WindowExit {
 
   /** Capture the exact tabs behind the prompt. An edit, a binding
    * change or a write from another client invalidates that approval. */
-  async request(install?: () => Promise<void>) {
+  async request(install?: () => Promise<void>, action: Question["action"] = install ? "更新" : "退出") {
     if (this.#disposed || this.busy || this.question) return;
     this.error = "";
     const reviews = Array.from(this.#sources, capture => capture());
@@ -103,7 +103,7 @@ export class WindowExit {
       unsaved.push(...reviews.flatMap(s => s.unsaved ?? []));
       if (unsaved.length) {
         const proceed = await new Promise<boolean>(answer => {
-          this.question = { unsaved, updating: !!install, answer };
+          this.question = { unsaved, action, answer };
         });
         this.question = null;
         if (!proceed || this.#disposed) {
@@ -118,7 +118,7 @@ export class WindowExit {
         await getCurrentWindow().close();
       }
     } catch (error) {
-      let message = (install ? "更新失败。" : "无法关闭窗口。") + String(error);
+      let message = (install ? action + "失败。" : "无法关闭窗口。") + String(error);
       try { await hold?.close(); }
       catch (failure) { message += " " + String(failure); }
       try { await this.connect(); }

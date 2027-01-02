@@ -26,12 +26,27 @@ mod tests {
         output
     }
 
+    // Plugin payloads are local types. Keep them in their own modules so
+    // that adding a panel cannot change unrelated generated IPC types.
+    fn modules() -> impl Iterator<Item = (String, Builder<tauri::Wry>)> {
+        crate::interfaces()
+            .into_iter()
+            .map(|api| (api.file.to_owned(), api.bindings()))
+            .chain(metatorio_bundle::NATIVE.iter().map(|p| {
+                (
+                    format!("{}-bindings.ts", p.id),
+                    Builder::new()
+                        .dangerously_cast_bigints_to_number()
+                        .types(&(p.types)()),
+                )
+            }))
+    }
+
     #[test]
     #[ignore = "explicitly regenerate checked-in frontend bindings"]
     fn export_frontend_bindings() {
-        let generated = crate::interfaces()
-            .into_iter()
-            .map(|api| (directory().join(api.file), render(api.bindings())))
+        let generated = modules()
+            .map(|(name, builder)| (directory().join(name), render(builder)))
             .collect::<Vec<_>>();
         for (path, source) in generated {
             if fs::read(&path).ok().as_deref() == Some(source.as_bytes()) {
@@ -49,13 +64,12 @@ mod tests {
 
     #[test]
     fn bindings_are_current() {
-        for api in crate::interfaces() {
-            let name = api.file;
+        for (name, builder) in modules() {
             let checked_in =
-                fs::read_to_string(directory().join(name)).expect("read checked-in bindings");
+                fs::read_to_string(directory().join(&name)).expect("read checked-in bindings");
             assert_eq!(
                 checked_in.replace("\r\n", "\n"),
-                render(api.bindings()),
+                render(builder),
                 "{name} changed; run pnpm bindings in metatorio-app and commit the result"
             );
         }

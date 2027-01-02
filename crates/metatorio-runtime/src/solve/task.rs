@@ -187,7 +187,10 @@ impl Runtime {
             version: self.input_version(),
             context_id: id.to_owned(),
             context_generation,
-            installed: installed.clone(),
+            installed: InstalledContext {
+                store: self.project_store(project, installed.store.clone())?,
+                generation: installed.generation,
+            },
             accessibilities: self.accessibilities.clone(),
         })
     }

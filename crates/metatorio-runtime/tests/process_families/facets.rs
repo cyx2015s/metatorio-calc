@@ -8,6 +8,7 @@ mod filters;
 
 fn attr(key: &str, label: &str, value: &str, text: &str) -> Facet {
     Facet {
+        catalog: None,
         key: key.into(),
         label: label.into(),
         value: value.into(),

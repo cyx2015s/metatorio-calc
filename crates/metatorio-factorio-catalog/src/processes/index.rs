@@ -280,8 +280,12 @@ impl Projection for ProcessCatalog {
             for facet in mode.facets() {
                 authors
                     .entry((source, &facet.key))
-                    .or_insert_with(|| Axis::new(&facet.label, None))
-                    .record(Some(&facet.value), Some(&facet.text), row);
+                    .or_insert_with(|| Axis::new(&facet.label, facet.catalog.map(|g| g.key())))
+                    .record(
+                        Some(&facet.value),
+                        facet.catalog.is_none().then_some(&facet.text),
+                        row,
+                    );
             }
         }
 
@@ -353,6 +357,7 @@ mod tests {
                     let family = Family::compiled("batch", revision, "line", "demo", move |_| {
                         let work = |id: &str, grade: &str, drive: &str, screen: bool| {
                             let mut facets = vec![Facet {
+                                catalog: None,
                                 key: "quality".into(),
                                 label: "品质".into(),
                                 value: drive.into(),
@@ -360,6 +365,7 @@ mod tests {
                             }];
                             if screen {
                                 facets.push(Facet {
+                                    catalog: None,
                                     key: "__proto__".into(),
                                     label: "筛网".into(),
                                     value: "fine".into(),

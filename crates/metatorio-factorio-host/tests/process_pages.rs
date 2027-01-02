@@ -28,8 +28,11 @@ fn project(racks: u16) -> metatorio_factorio_project::document::ProjectDocument 
 }
 async fn open(racks: u16) -> (Arc<FactorioEditor>, app::PublishedCatalog, CatalogPin) {
     let host = fixture::session(vec![project(racks)], Some(racks)).unwrap();
-    let catalog = app::catalog_index(&host, "test".into()).await.unwrap();
+    let catalog = app::catalog_index(&host, "test".into(), None)
+        .await
+        .unwrap();
     let pin = CatalogPin {
+        project: catalog.project,
         session: catalog.session.clone(),
         context_id: catalog.index.context_id.clone(),
         stamp: catalog.stamp,

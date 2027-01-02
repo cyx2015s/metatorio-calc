@@ -69,12 +69,14 @@ impl Mechanism for Bath {
     fn facets(&self, setting: &Setting) -> Vec<Facet> {
         vec![
             Facet {
+                catalog: None,
                 key: "current".into(),
                 label: "电流".into(),
                 value: setting.current.to_string(),
                 text: format!("{} 档", setting.current),
             },
             Facet {
+                catalog: None,
                 key: "rack".into(),
                 label: "挂架".into(),
                 value: setting.rack.to_string(),

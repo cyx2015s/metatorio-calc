@@ -185,7 +185,12 @@ impl Location {
         store: &metatorio_data::store::PrototypeStore,
     ) -> crate::planet::NaturalSources {
         if self.custom_id().is_some() {
-            return Default::default();
+            return crate::Processes::active(store)
+                .worksite(self)
+                .into_iter()
+                .flat_map(|site| &site.deposits)
+                .map(|name| crate::DualVar::entity(crate::IdWithQuality::from(name.as_str())))
+                .collect();
         }
         let (body, surface) = self.environment();
         if let Some(body) = body {

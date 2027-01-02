@@ -27,3 +27,8 @@ export function factorioSelectable(id: string) {
 export function factorioEnabled(id: string) {
   return !!factorioService(id, null).selected;
 }
+
+export function processSource(source: {provider:string;revision:number}) {
+  return factorioService("processes",source.provider).selected?.label ??
+    `${source.provider} @${source.revision}`;
+}

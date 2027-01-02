@@ -6,8 +6,8 @@ import { indexProcesses, processKey, type ProcessIndex } from "../mechanics/proc
 import { processLookup } from "./client";
 
 // Deliberately strip the rest of the published catalog from every request.
-export function catalogPin({ context_id, session, stamp }: Pin): Pin {
-  return { context_id, session, stamp };
+export function catalogPin({ context_id, session, stamp, project }: Pin): Pin {
+  return { context_id, session, stamp, project };
 }
 
 /** A rendered document, result or indicator requests only its own keys.

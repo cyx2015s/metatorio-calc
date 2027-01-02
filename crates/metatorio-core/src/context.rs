@@ -110,6 +110,18 @@ impl GameState {
         let (planet, surface) = location.environment();
         let mut local = self.clone();
         local.bind_environment(store, planet, surface);
+        if let Some(site) = crate::Processes::active(store).worksite(location) {
+            local.solar_power_multiplier = site.solar_multiplier;
+            local.day_night_cycle = site.day_ticks.unwrap_or_default();
+            local.solar_continuous_daylight = site.day_ticks.is_none();
+            local.surface_properties = site.properties();
+            if local.launch_silos.values().any(|s| s.local.is_some()) {
+                let build = crate::planet::BuildSite::at(store, location, false);
+                for (name, silo) in &mut local.launch_silos {
+                    silo.local = Some(store.entity(name).is_some_and(|r| build.allows(r)));
+                }
+            }
+        }
         local
     }
 

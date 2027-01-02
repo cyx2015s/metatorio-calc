@@ -23,27 +23,6 @@ pub(super) struct Slot {
     index: OnceLock<Arc<CatalogIndex>>,
 }
 
-/// A native view needs only the translation table. Holding this handle
-/// neither keeps old prototypes alive nor builds the desktop catalog.
-#[derive(Clone)]
-pub struct CatalogLabels {
-    pub stamp: CatalogStamp,
-    pub names: Arc<HashMap<String, String>>,
-}
-
-/// May read locale.json on first use. Call from a worker without the
-/// runtime lock and discard a late result if the selected catalog changed.
-pub fn catalog_labels(
-    state: &FactorioEditor,
-    id: &str,
-    store: &Arc<PrototypeStore>,
-) -> Result<CatalogLabels, String> {
-    let slot = Slot::for_store(state, id, store)?;
-    let names = slot.labels().clone();
-    let (_, stamp) = slot.identity(state)?;
-    Ok(CatalogLabels { stamp, names })
-}
-
 #[derive(Default)]
 struct Labels {
     names: Arc<HashMap<String, String>>,
@@ -210,9 +189,16 @@ impl Slot {
 
     // Validate the exact store used by the worker before attesting to its
     // generation. The same context ID may have been reinstalled during IO.
-    fn identity(&self, state: &FactorioEditor) -> Result<(String, CatalogStamp), String> {
+    fn identity(
+        &self,
+        state: &FactorioEditor,
+        project: Option<CatalogProject>,
+    ) -> Result<(String, CatalogStamp), String> {
         with_runtime(state, |runtime| {
             check_store(runtime, &self.id, &self.store)?;
+            if let Some(project) = project {
+                project.check(runtime, &self.id)?;
+            }
             self.check(state)?;
             let stamp = CatalogStamp {
                 installation: runtime
@@ -229,11 +215,13 @@ impl Slot {
         state: &FactorioEditor,
         index: CatalogIndex,
         process_menu: ProcessDirectory,
+        project: Option<CatalogProject>,
     ) -> Result<PublishedCatalog, String> {
         // Leave the large index outside the validation closure. On
         // failure it must be dropped after releasing the runtime lock.
-        let (session, stamp) = self.identity(state)?;
+        let (session, stamp) = self.identity(state, project)?;
         Ok(PublishedCatalog {
+            project,
             session,
             stamp,
             process_menu,
@@ -261,15 +249,17 @@ impl Slot {
 pub(super) async fn desktop(
     state: &FactorioEditor,
     context_id: &str,
+    project: Option<CatalogProject>,
 ) -> Result<PublishedCatalog, String> {
     let store = context_store_arc(state, context_id).await?;
     let slot = Slot::for_store(state, context_id, &store)?;
+    let store = processes::for_project(state, context_id, store, project)?;
     let worker = slot.clone();
     let (index, menu) =
         tokio::task::spawn_blocking(move || (worker.build(&store), ProcessDirectory::read(&store)))
             .await
             .map_err(|error| error.to_string())?;
-    slot.publish(state, index, menu)
+    slot.publish(state, index, menu, project)
 }
 
 pub async fn catalog_index_for(

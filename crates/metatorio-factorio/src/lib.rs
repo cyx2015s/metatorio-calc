@@ -42,6 +42,5 @@ pub fn install_insights(app: &mut App) {
 pub fn inspectors() -> Result<App, String> {
     Ok(App::new()
         .add(metatorio_factorio_insights::equipment)
-        .add(metatorio_factorio_insights::profile_trace)
-        .add(metatorio_factorio_insights::space_exploration()?))
+        .add(metatorio_factorio_insights::profile_trace))
 }

@@ -18,6 +18,4 @@ metatorio-json.workspace = true
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 specta = { workspace = true, optional = true }
-
-[dev-dependencies]
 serde_json.workspace = true

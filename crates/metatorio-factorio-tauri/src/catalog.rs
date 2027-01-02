@@ -7,8 +7,9 @@ use metatorio_factorio_host::app::{self, PrototypeDetail, PublishedCatalog};
 pub(crate) async fn catalog_index(
     host: HostState<'_>,
     context_id: String,
+    project: Option<app::CatalogProject>,
 ) -> Result<PublishedCatalog, String> {
-    app::catalog_index(&host, context_id).await
+    app::catalog_index(&host, context_id, project).await
 }
 
 #[tauri::command]
@@ -102,4 +103,15 @@ pub(crate) async fn prototype_detail(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn query_process_editor(
+    host: HostState<'_>,
+    pin: app::CatalogPin,
+    provider: String,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    app::query_process_editor(&host, pin, provider, request).await
 }

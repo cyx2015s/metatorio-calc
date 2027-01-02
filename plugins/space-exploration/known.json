@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "se": "0.7.64",
+  "force": "player",
+  "seed": 177,
+  "tick": 0,
+  "zones": [
+    {
+      "deposits": [
+        "copper-ore",
+        "iron-ore",
+        "se-methane-ice",
+        "se-water-ice",
+        "stone",
+        "uranium-ore"
+      ],
+      "solar": 15.20831646457561,
+      "water": false,
+      "id": 959,
+      "name": "Calidus Orbit",
+      "kind": "orbit",
+      "parent": 958,
+      "star": 958,
+      "x": 0.768700586709557,
+      "y": -27.927171562243252,
+      "star_well": 18.958,
+      "planet_well": 0,
+      "discovered": true,
+      "resource": "uranium-ore"
+    },
+    {
+      "deposits": [
+        "coal",
+        "copper-ore",
+        "crude-oil",
+        "iron-ore",
+        "stone",
+        "uranium-ore"
+      ],
+      "solar": 1,
+      "day_ticks": 25000,
+      "water": false,
+      "id": 960,
+      "name": "Nauvis",
+      "kind": "planet",
+      "parent": 958,
+      "star": 958,
+      "x": 0.768700586709557,
+      "y": -27.927171562243252,
+      "star_well": 12.322700000000001,
+      "planet_well": 16.43461482140262,
+      "radius": 5691.72916546474,
+      "discovered": true,
+      "surface": 1,
+      "home": true,
+      "resource": "stone",
+      "jumps": [
+        961
+      ]
+    },
+    {
+      "deposits": [
+        "copper-ore",
+        "iron-ore",
+        "se-methane-ice",
+        "se-water-ice",
+        "stone",
+        "uranium-ore"
+      ],
+      "solar": 4.668312572453063,
+      "water": false,
+      "id": 961,
+      "name": "Nauvis Orbit",
+      "kind": "orbit",
+      "parent": 960,
+      "star": 958,
+      "x": 0.768700586709557,
+      "y": -27.927171562243252,
+      "star_well": 12.322700000000001,
+      "planet_well": 15.434614821402619,
+      "discovered": true,
+      "resource": "stone",
+      "jumps": [
+        960
+      ]
+    }
+  ],
+  "rocket": {
+    "cargo_loss": 1,
+    "survivability_loss": 1,
+    "reusability": 0.2
+  }
+}

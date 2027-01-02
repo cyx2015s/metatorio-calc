@@ -350,6 +350,24 @@ impl PrototypeStore {
         (self.world.fork_paged(), PrototypeNames(self.index.clone()))
     }
 
+    /// Derive a project catalog with one replaced annotation. Retain prototype
+    /// IDs and share component pages, but never reuse a projection whose
+    /// dependencies may include the old annotation. The base stays sealed.
+    pub fn with_resource<T: Annotation>(&self, value: T) -> Self {
+        let mut world = self.world.fork_paged();
+        let owner = self.resources.unwrap_or_else(|| world.spawn());
+        world.insert(owner, Attached(Arc::new(OnCatalog(value))));
+        Self(Arc::new(PrototypeCatalog {
+            world,
+            resources: Some(owner),
+            index: self.index.clone(),
+            profile: self.profile.clone(),
+            weight_constants: self.weight_constants.clone(),
+            references: self.references.clone(),
+            ..Default::default()
+        }))
+    }
+
     /// Non-owning identity for indexes derived from this sealed catalog.
     /// Cloned stores share offsets. Rebuilding from identical input does not
     /// make an earlier projection's offsets valid in the new catalog.

@@ -59,7 +59,7 @@ impl<'a, 's: 'a> Parameters<'a, 's> {
             }
             for row in modes.connected(&edge.relation) {
                 let (key, mode) = modes.at(row).expect("bound connection index");
-                if mode.check_site(Some(&edge.from)).is_ok() {
+                if mode.check_site(store, Some(&edge.from)).is_ok() {
                     connected
                         .entry(&edge.from)
                         .or_default()

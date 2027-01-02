@@ -213,9 +213,7 @@ fn same_at(
     b: MechanicComponents<'_>,
 ) -> bool {
     if a.accumulator.is_some() && a.accumulator != b.accumulator {
-        let (planet, surface) = location.environment();
-        let mut game = GameState::default();
-        game.bind_environment(ctx.prototype, planet, surface);
+        let game = GameState::default().at(ctx.prototype, location);
         a.same_operation(b, &Context::new(ctx.prototype, &game))
     } else {
         a.same_operation(b, ctx)

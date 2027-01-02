@@ -155,8 +155,9 @@ pub(crate) async fn solve_tracked(
 pub async fn catalog_index(
     host: &Arc<FactorioEditor>,
     context_id: String,
+    project: Option<CatalogProject>,
 ) -> Result<PublishedCatalog, String> {
-    catalog::desktop(host, &context_id).await
+    catalog::desktop(host, &context_id, project).await
 }
 
 pub use metatorio_factorio_catalog::prototype::EditorFacts;

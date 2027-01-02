@@ -220,4 +220,4 @@
 - `space-exploration_0.7.64.zip` 的 `scripts/core-miner.lua` 第 146–198 行，`locale/en/strings.cfg` 第 1447、2371、2649、2680–2681 行。它们分别说明星核产出、蒸汽、节油和冰的运输用途。
 - 同一压缩包里的 `shared.lua` 第 4–6 行、`scripts/nexus.lua` 第 75–175 行和 `scripts/launchpad.lua` 第 24、236–245 行。用于核对扭曲驱动判胜、功率及货运燃料口径。
 - 同包的 `prototypes/phase-1/combined/energy-transmitter.lua` 第 1088 行附近和 `scripts/energy-beam.lua` 第 206–212、351、806–809 行。注入器内部反应堆的热量由脚本读写，热网接口数另从实际转储核对。
-- [求解示例](../crates/metatorio-runtime/examples/space_exploration.rs)和[报告导出](../scripts/space_exploration_report.py)可重建修正后的标准场景。这里的封矿、免费原料、运费分界和对偶范围是额外的诊断实验。
+- 本文基于历史模拟。旧求解示例和报告导出脚本保留在提交 `f18fd280`，当前跨站计算见[太空探索物流插件](../plugins/space-exploration/README.md)。

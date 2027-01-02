@@ -131,24 +131,9 @@
 
 本次数据中个别能量行的系数达到 `2 × 10¹⁰`。在折点成本、已应用预算和影子价格复算中，若 HiGHS 遇到数值失败，程序会等比例缩放右端为零、系数很大的守恒行，必要时关闭内部单纯形缩放再求解。交付目标、两项锁定值和用户预算仍按输入单位检查。工程保留求解器给出的正活动量，以免误删极小的上游供给。对照中的个别轨道活动低于 `1e-9`，不要仅凭出现过该机制就推断需要建设一条运输线。
 
-## 在本机复现
+## 历史实验
 
-先在 Metatorio 中加载带有太空探索官方模组包的数据。以下 PowerShell 命令在仓库根目录执行。它直接读取用户文件夹中最近更新的匹配上下文，不启动游戏，也不改动原型缓存或当前工程。若有多份模组版本，可将 `$context` 改成所需目录。两个输出目录中的同名报告和示例文件会被更新。
-
-```powershell
-$context = Get-ChildItem -Directory "$env:APPDATA\com.mirac.metatorio-app\contexts" |
-    Where-Object {
-        $file = Join-Path $_.FullName 'context.json'
-        (Test-Path -LiteralPath $file) -and
-            ((Get-Content -Raw -Encoding utf8 -LiteralPath $file | ConvertFrom-Json).mods.name -contains 'space-exploration-official-modpack')
-    } | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
-if (-not $context) { throw '请先加载太空探索官方模组包' }
-cargo +nightly run -p metatorio-runtime --example space_exploration -- "$context" target/se-current
-if ($LASTEXITCODE -ne 0) { throw '求解失败，请检查原型版本或本机编译环境' }
-python -X utf8 scripts/space_exploration_report.py "$context" target/se-current local/space-exploration-analysis
-```
-
-[求解示例](../crates/metatorio-runtime/examples/space_exploration.rs)会校验实验室科研包、成本一致性和折点写回结果。它还会将九个普通工程重新导入同一个运行时，检查八个独立工厂在编号重分配后能否复现成本和配方配置数。最后导入并验证宇宙工厂。[导出脚本](../scripts/space_exploration_report.py)只需 Python 标准库。包含敏感性和两种前沿明细的原始 JSON 留在 `target/se-current`。
+本报告记录的是将远端资源集中在新地星并外购脚本产物的旧实验。复现实验的求解示例和导出脚本保留在提交 `f18fd280`。当前[太空探索物流插件](../plugins/space-exploration/README.md)按各地点库存和班次结算，不能用本报告中的数字评价运输成本。
 
 ### 查看结果
 

@@ -47,6 +47,7 @@ type Compile = dyn Fn(&mut Import<'_>) -> Result<(), String> + Send + Sync;
 
 struct Vocabulary {
     label: String,
+    catalog: Option<metatorio_data::store::PrototypeGroup>,
     values: HashMap<String, Arc<Facet>>,
 }
 
@@ -105,6 +106,15 @@ impl Import<'_> {
                     return Err(format!("生产方式 {key} 的选择项标识或名称无效"));
                 }
             }
+            if let Some(group) = f.catalog
+                && self.catalog.get(group, &f.value).is_none()
+            {
+                return Err(format!(
+                    "生产方式 {key} 的选择项要求未安装的原型 {} {}",
+                    group.key(),
+                    f.value
+                ));
+            }
             // A stable slot tracks duplicate keys without borrowing an
             // author's strings after they have moved into the vocabulary.
             let slot = self.facets.get_index_of(&f.key).unwrap_or_else(|| {
@@ -113,6 +123,7 @@ impl Import<'_> {
                         f.key.clone(),
                         Vocabulary {
                             label: f.label.clone(),
+                            catalog: f.catalog,
                             values: HashMap::new(),
                         },
                     )
@@ -123,7 +134,10 @@ impl Import<'_> {
             }
             let vocab = &mut self.facets[slot];
             let known = vocab.values.get(&f.value);
-            if vocab.label != f.label || known.is_some_and(|entry| entry.text != f.text) {
+            if vocab.label != f.label
+                || vocab.catalog != f.catalog
+                || known.is_some_and(|entry| entry.text != f.text)
+            {
                 return Err(format!("生产方式 {key} 的选择项 {} 名称不一致", f.key));
             }
             ordered.push(match known {
@@ -237,6 +251,28 @@ impl Family {
     pub fn revision(&self) -> u32 {
         self.revision
     }
+    /// An explicit project selection opts its sites into the working set.
+    /// A static catalog can declare distant locations without turning the
+    /// entire universe into active factories on the first solve.
+    pub fn bind_project(
+        &self,
+        catalog: &PrototypeCatalog,
+        base: Processes,
+        check: impl Fn() -> Result<(), String>,
+    ) -> Result<Processes, String> {
+        let start = base.modes.len();
+        let mut output = self.bind(catalog, base, check)?;
+        output.project_sites.extend(
+            output
+                .modes
+                .values()
+                .skip(start)
+                .flat_map(|mode| mode.declared_sites())
+                .cloned(),
+        );
+        Ok(output)
+    }
+
     /// Keep the unfinished catalog private if even one choice fails.
     pub fn bind(
         &self,

@@ -1,12 +1,9 @@
 use super::*;
 use ecs_app::{App, order::Node};
-use metatorio_core::Resource;
-use metatorio_core::{DualVar, IdWithQuality, LocalActivity, Location, SolarMechanic};
+use metatorio_core::{IdWithQuality, LocalActivity, Location, SolarMechanic};
 use metatorio_factorio_engine::analysis::{
     AnalysisReport, AnalysisResult, FrontierReport, InspectionFact, PlanInspection, PlanPoint,
-    SupplyUsage,
 };
-use metatorio_factorio_model::budget::{LinearIndicator, LinearTerm, Measure};
 use metatorio_factorio_model::plan::{PlanColumn, PlanUsage};
 use metatorio_factorio_model::{FactoryId, MechanicId};
 use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
@@ -14,18 +11,6 @@ use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, P
 const SCOPE: FactoryId = FactoryId(2);
 
 fn report() -> AnalysisReport {
-    let site = |amount, quality: &str, location| SupplyUsage {
-        resource: Resource {
-            dimensions: Default::default(),
-            location: Some(location),
-            flow: DualVar::item(IdWithQuality {
-                id: "se-arcosphere".into(),
-                quality: quality.into(),
-            }),
-        },
-        cost: 4.,
-        amount,
-    };
     let solar = |id, amount, quality: &str| PlanUsage {
         reception: None,
         id: MechanicId(id),
@@ -72,11 +57,7 @@ fn report() -> AnalysisReport {
                 ),
             },
         ],
-        supplies: vec![
-            site(1.5, "normal", Location::space()),
-            site(2., "normal", Location::planet("orbit")),
-            site(100., "rare", Location::space()),
-        ],
+        supplies: vec![],
         limits: vec![],
         binding: vec![],
         inspections: vec![],
@@ -129,114 +110,27 @@ fn rounding_keeps_tiny_loads_and_reports_sensitivity_at_zero_and_integers() {
 }
 
 #[test]
-fn optional_order_dedicated_rounding_and_site_pooling_are_independent() {
+fn equipment_rounding_is_optional_and_keeps_transport_separate() {
     let mut input = report();
     let original = serde_json::to_value(&input).unwrap();
-    let pair = App::new()
-        .add(space_exploration().unwrap())
+    let inspectors = App::new()
         .add(equipment)
         .try_finish(Inspectors::assemble)
         .unwrap();
-    pair.inspect(SCOPE, false, &mut input).unwrap();
+    inspectors.inspect(SCOPE, false, &mut input).unwrap();
     let obs = observations(&input);
-    assert_eq!(obs.len(), 2);
+    assert_eq!(obs.len(), 1);
     assert_eq!(obs[0].id, "factory:equipment");
     assert_eq!(
         obs[0].facts.iter().map(|m| m.value).collect::<Vec<_>>(),
         [1.5, 3., 1.5]
     );
-    assert_eq!(obs[1].id, "se:script-delivery-breakdown");
-    assert_eq!(obs[1].facts.len(), 2);
-    assert_eq!(obs[1].facts[0].value, 3.5);
-    assert_eq!(obs[1].facts[1].label, "se-arcosphere · normal");
-    assert_eq!(obs[1].facts[1].value, 3.5);
-    let solo = App::new()
-        .add(space_exploration().unwrap())
-        .try_finish(Inspectors::assemble)
-        .unwrap();
-    solo.inspect(SCOPE, false, &mut input).unwrap();
-    assert_eq!(observations(&input).len(), 1);
-    assert_eq!(observations(&input)[0].id, "se:script-delivery-breakdown");
     App::new()
         .try_finish(Inspectors::assemble)
         .unwrap()
         .inspect(SCOPE, false, &mut input)
         .unwrap();
     assert_eq!(serde_json::to_value(input).unwrap(), original);
-}
-
-fn se_rule() -> LinearIndicator {
-    LinearIndicator::parse(include_str!(
-        "../../../example/extensions/se-script-inputs.json"
-    ))
-    .unwrap()
-}
-
-#[test]
-fn purchases_pool_sites_but_keep_the_selected_inventory_channels_separate() {
-    use metatorio_core::{
-        ResourceId,
-        dimensions::{DimensionValue, Dimensions},
-    };
-
-    let mut input = report();
-    let AnalysisResult::Frontier(frontier) = &mut input.result else {
-        unreachable!()
-    };
-    let supplies = &mut frontier.points[0].supplies;
-    let lane = |member: &str| {
-        Dimensions::new([DimensionValue {
-            axis: ResourceId::new("station", 1, "lane").unwrap(),
-            member: member.into(),
-        }])
-        .unwrap()
-    };
-    for (member, amount) in [("open", 7.), ("reserved", 20.)] {
-        let mut purchase = supplies[0].clone();
-        purchase.amount = amount;
-        purchase.resource.dimensions = lane(member);
-        supplies.push(purchase);
-    }
-    let mut rule = se_rule();
-    rule.terms.push(LinearTerm {
-        location: None,
-        dimensions: lane("open"),
-        measure: Measure::Supply(supplies[0].resource.flow.clone()),
-        factor: 1.,
-    });
-    let inspector = SupplyBreakdown::from_definition(rule).unwrap();
-    App::new()
-        .add(move |a: &mut App| {
-            a.provide::<dyn Inspector>(Node::<Box<dyn Inspector>>::new(
-                "channels",
-                Box::new(inspector),
-            ));
-        })
-        .try_finish(Inspectors::assemble)
-        .unwrap()
-        .inspect(SCOPE, false, &mut input)
-        .unwrap();
-    let facts = &observations(&input)[0].facts;
-    // 1.5 + 2 in ordinary inventories, 7 in the selected channel.
-    assert_eq!(
-        facts.iter().map(|f| f.value).collect::<Vec<_>>(),
-        [10.5, 3.5, 7.]
-    );
-    assert_ne!(facts[1].label, facts[2].label);
-}
-
-#[test]
-fn an_unweighted_table_refuses_to_change_the_meaning_of_a_rule() {
-    let rule = se_rule();
-    let mut weighted = rule.clone();
-    weighted.terms[0].factor = 0.5;
-    assert!(SupplyBreakdown::from_definition(weighted).is_err());
-    let mut other = rule.clone();
-    other.terms[0].measure = Measure::NetInput(DualVar::electricity());
-    assert!(SupplyBreakdown::from_definition(other).is_err());
-    let mut located = rule;
-    located.terms[0].location = Some(Location::space());
-    assert!(SupplyBreakdown::from_definition(located).is_err());
 }
 
 struct Broken;

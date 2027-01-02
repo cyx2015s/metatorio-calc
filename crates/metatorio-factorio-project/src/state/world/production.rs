@@ -81,6 +81,7 @@ impl read::ReadScope<'_> {
                 key.get(store)
                     .and_then(|mode| {
                         mode.check_instance(
+                            store,
                             location.or(default.as_ref()),
                             content.machine,
                             content.item,

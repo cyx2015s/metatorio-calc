@@ -50,6 +50,17 @@ enum Request {
     ListContexts {},
     CatalogIndex {
         context_id: String,
+        project: Option<app::CatalogProject>,
+    },
+    PluginInventory {},
+    AddPlugin {},
+    ChangePlugin {
+        change: metatorio_bundle::plugins::Change,
+    },
+    QueryProcessEditor {
+        pin: app::CatalogPin,
+        provider: String,
+        request: serde_json::Value,
     },
     ProcessPage {
         pin: app::CatalogPin,
@@ -189,6 +200,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => Vec::new(),
     };
     let state = &host;
+    // Only the runner supplies a file picker result. Never touch desktop preferences.
+    let sandbox = tempfile::tempdir()?;
+    let mut plugins = metatorio_bundle::plugins::Manager::open(sandbox.path());
     let mut desktop = desktop::Desktop::with_paths(files.clone());
     for line in lines {
         let line = line?;
@@ -224,9 +238,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reply(app::natural_sources(&host, request).await)?
             }
             Request::ListContexts {} => reply(Ok::<_, String>(app::list_contexts(state)))?,
-            Request::CatalogIndex { context_id } => {
-                reply(app::catalog_index(&host, context_id).await)?
-            }
+            Request::CatalogIndex {
+                context_id,
+                project,
+            } => reply(app::catalog_index(&host, context_id, project).await)?,
+            Request::PluginInventory {} => reply(Ok::<_, String>(plugins.inventory()))?,
+            Request::AddPlugin {} => reply(
+                std::env::var_os("METATORIO_TEST_PLUGIN_MANIFEST")
+                    .map(|path| plugins.add(path.into()))
+                    .transpose(),
+            )?,
+            Request::ChangePlugin { change } => reply(plugins.change(change))?,
+            Request::QueryProcessEditor {
+                pin,
+                provider,
+                request,
+            } => reply(app::query_process_editor(state, pin, provider, request).await)?,
             Request::ProcessPage { pin, query } => {
                 reply(app::process_page(state, pin, query).await)?
             }

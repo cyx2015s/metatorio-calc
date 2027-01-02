@@ -19,6 +19,7 @@ fn modes(name: &str) -> Vec<Declaration> {
         facets: mesh
             .into_iter()
             .map(|value| Facet {
+                catalog: None,
                 key: "__proto__".into(),
                 label: "筛网".into(),
                 value: value.into(),
@@ -165,8 +166,9 @@ async fn coast(
         Some(labels.to_string().as_bytes()),
         &IconSource::None,
     )?;
-    let catalog = desktop(&state, &context.id).await?;
+    let catalog = desktop(&state, &context.id, None).await?;
     let pin = CatalogPin {
+        project: catalog.project,
         session: catalog.session,
         stamp: catalog.stamp,
         context_id: context.id,

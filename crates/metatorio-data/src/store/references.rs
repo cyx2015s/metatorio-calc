@@ -2,7 +2,7 @@ use super::PrototypeCatalog;
 use crate::types::EnergySource;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct References {
     pub(super) pollutants: BTreeSet<String>,
     pub(super) fuel_categories: BTreeSet<String>,

@@ -1,4 +1,4 @@
--- Inspect the same five purchases as the installed SE indicator. Compare
+-- Inspect the same five purchases as the optional SE indicator. Compare
 -- each site separately. The point's item cost does not include soft limits.
 local point, api, definition = ...
 -- A misplaced location or quality predicate must not broaden the purchase list.
@@ -32,7 +32,7 @@ for _, term in ipairs(definition.terms) do
     assert(text(item.id) and text(item.quality), "需要物品 ID 和品质")
     local variants = wanted[item.id] or {}
     assert(not variants[item.quality], "重复物品项")
-    variants[item.quality] = true
+    variants[item.quality] = {amount=0}
     wanted[item.id] = variants
 end
 
@@ -66,6 +66,10 @@ for i = 1, point.supply_count do
     local flow = purchase.resource.flow
     local item = type(flow) == "table" and flow.Item
     if item and wanted[item.id] and wanted[item.id][item.quality] and purchase.amount > 0 then
+        if #(purchase.resource.dimensions or {}) == 0 then
+            local plain = wanted[item.id][item.quality]
+            plain.amount = plain.amount + purchase.amount
+        end
         total = total + purchase.amount
         cost = cost + purchase.cost
         count = count + 1
@@ -86,3 +90,12 @@ api.fact("物品与库存地址组合", count, "项")
 api.fact("最大单项占比", 100 * (largest / total), "%")
 api.note("最大单项为 " .. label .. "。同一物品按地点和通道分开统计。")
 api.note("按实际外供量计算，采购成本不含预算罚金。")
+-- An unqualified supply term excludes other settlement dimensions.
+-- Keep this breakdown separate from exposure across all addresses.
+for _, term in ipairs(definition.terms) do
+    local item = term.measure.supply.Item
+    local plain = wanted[item.id][item.quality].amount
+    if plain > 0 then
+        api.note(item.id .. " · " .. item.quality .. " · 无附加维度 " .. tostring(plain) .. " " .. definition.unit)
+    end
+end

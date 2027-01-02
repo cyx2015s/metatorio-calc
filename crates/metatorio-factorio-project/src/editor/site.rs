@@ -28,7 +28,7 @@ impl ReadScope<'_> {
     ) -> Result<ProcessSite, String> {
         let env = self.factory_environment();
         let home = env.default_location();
-        mode.check_site(location.or(home.as_ref()))?;
+        mode.check_site(store, location.or(home.as_ref()))?;
         let (planet, surface) = location
             .map(Location::environment)
             .unwrap_or_else(|| (env.planet.as_deref(), env.surface.as_deref()));
@@ -40,7 +40,7 @@ impl ReadScope<'_> {
                     .ok_or_else(|| format!("找不到设备 {}", machine.id))
             })
             .transpose()?;
-        let site = BuildSite::new(store, planet, surface, false);
+        let site = BuildSite::new(store, planet, surface, false).placed(location);
         let heating_watts = if let Some(machine) = machine
             && metatorio_core::planet::requires_heating(store, planet, surface)
         {

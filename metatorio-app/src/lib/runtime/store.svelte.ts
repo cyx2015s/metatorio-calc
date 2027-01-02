@@ -87,7 +87,7 @@ import type {
 
 function projectReadKeys(project: ProjectDocument | null, target: FactoryId | null) {
   const settings = project?.settings;
-  const domain = JSON.stringify([project?.id, target, project?.context_id, settings?.all_accessible,
+  const domain = JSON.stringify([project?.id, target, project?.context_id, project?.process_plans, settings?.all_accessible,
     settings?.milestones, settings?.quality_limit, settings?.connections ?? [], project?.planning?.ignore_surface_conditions ?? false]);
   return {domain, productivity: JSON.stringify([domain, settings?.mining_productivity, settings?.ignore_productivity, settings?.recipe_productivity, settings?.infinite_levels])};
 }
@@ -96,7 +96,7 @@ export type EditGuard = import("./bindings").EditGuard;
 
 type PublishedCatalog = Awaited<ReturnType<typeof catalogIndex>>;
 type CatalogStamp = PublishedCatalog["stamp"];
-type CatalogSource = { session: string; id: string; stamp?: CatalogStamp };
+type CatalogSource = { session: string; id: string; stamp?: CatalogStamp; project: PublishedCatalog["project"] };
 
 function sameStamp(a?: CatalogStamp, b?: CatalogStamp): boolean {
   return a === b || (!!a && !!b && a.installation === b.installation && a.locale === b.locale);
@@ -752,12 +752,15 @@ class RuntimeStore {
 
   private catalogSource(): CatalogSource {
     const id = this.effectiveContextId;
-    return {session: this.session, id, stamp: this.catalogStamps.get(id)};
+    const p = this.selectedProject;
+    const project = p?.process_plans == null ? null : {id: p.id, revision: p.process_plans};
+    return {session: this.session, id, stamp: this.catalogStamps.get(id), project};
   }
 
   private updateCatalog(previous: CatalogSource): void {
     const next = this.catalogSource();
-    const sameSource = previous.session === next.session && previous.id === next.id;
+    const sameSource = previous.session === next.session && previous.id === next.id
+      && previous.project?.id === next.project?.id && previous.project?.revision === next.project?.revision;
     if (sameSource && sameStamp(previous.stamp, next.stamp)) return;
     this.clearIconCache();
     if (sameSource && !previous.stamp) {
@@ -900,6 +903,7 @@ class RuntimeStore {
     if (this.catalogIndex) return this.catalogIndex;
     if (this.catalogLoad) return this.catalogLoad;
     const cold = !this.catalogStamps.has(contextId);
+    const {project} = this.catalogSource();
     const generation = this.catalogGeneration;
     const session = this.session;
     const isCurrent = () => generation === this.catalogGeneration && session === this.session
@@ -911,7 +915,7 @@ class RuntimeStore {
         for (let attempt = 0; attempt < 2; attempt++) {
           let index: PublishedCatalog;
           try {
-            index = await catalogIndex(contextId);
+            index = await catalogIndex(contextId, project);
           } catch (error) {
             // Rust can reject the old worker before it reaches serialization.
             if (!attempt && cold && isCurrent() && this.catalogStamps.has(contextId)) continue;
@@ -977,7 +981,7 @@ class RuntimeStore {
     // A legacy save can inherit a higher ceiling from equipment in a sibling.
     const grade = this.implicitQuality?.get(owner);
     const game = project.context_id ?? this.activeContextId;
-    const stamp = JSON.stringify([this.workspace, this.flowRevision, this.contextGenerations.get(pid), game, grade]);
+    const stamp = JSON.stringify([this.workspace, this.flowRevision, this.contextGenerations.get(pid), project.process_plans, game, grade]);
     const cached = settings.get(key);
     if (cached?.stamp === stamp) return cached.value;
     // Serialize and retain a large milestone list once per scope and environment.

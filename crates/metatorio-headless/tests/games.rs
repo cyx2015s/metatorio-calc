@@ -230,3 +230,121 @@ fn equipment_review_connects_two_real_lines_without_changing_either_optimum() {
         }
     }
 }
+
+/// Only ground purchases are available. A faster ground assembler exists,
+/// but the end product cannot be fired from a cannon. A plan must ship
+/// loose plates and actually assemble at the orbital outpost.
+#[cfg(feature = "highs")]
+#[test]
+fn delivery_survives_planning_save_and_plugin_selection() {
+    use metatorio_bundle::plugins::{Change, Manager};
+    use metatorio_extensions::selection::CONFIG;
+    use serde_json::json;
+    const DIR: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/space-exploration"
+    );
+    let survey: Value = serde_json::from_str(include_str!(
+        "../../../plugins/space-exploration/known.json"
+    ))
+    .unwrap();
+    let item = |id: &str| json!({"Item":{"id":id,"quality":"normal"}});
+    let orbit =
+        json!({"kind":"custom","id":{"namespace":"space-exploration","revision":1,"id":"961"}});
+    let document=json!({
+        "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories","inventory-sites","project-processes"]},
+        "projects":[{"id":1, "settings":{"all_accessible":true,"solver":"highs","time_scale":"seconds"},
+            "process_plans":{"space-exploration":{"revision":1,"input":{
+                "survey":survey,"stations":[],"services":[{"id":1,"name":"轨道补给","cost":1,
+                    "from":960,"to":961,"vehicle":{"type":"cannon","quality":"normal"}}]
+            }}},
+            "scopes":[{"id":2,"settings":{"planet":"nauvis"},"discover_sites":true,
+                "strict_source":true,"strict_sink":true,
+                "external_inputs":[
+                    {"id":3,"flow":{"flow":item("iron-plate")},"penalty":1},
+                    {"id":4,"flow":{"flow":item("se-delivery-cannon-capsule")},"penalty":1},
+                    {"id":5,"flow":{"flow":"Electricity"},"penalty":1e-9}],
+                "targets":[{"id":6,"flow":{"location":orbit,"flow":item("station-part")},"amount":1}]
+            }]
+        }]
+    }).to_string();
+    let proposed = |method| {
+        offline::run(
+            DIR,
+            &[
+                "game-edit",
+                "factorio",
+                "-",
+                "--data",
+                "tests/dump.json",
+                "--capability",
+                "plan",
+                "--provider",
+                method,
+                "--input",
+                "{}",
+            ],
+            Some(&document),
+            &[],
+        )
+        .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let change = |enabled| {
+        let mut manager = Manager::open(dir.path()).unwrap();
+        manager
+            .change(Change::Builtin {
+                id: "space-exploration".into(),
+                enabled,
+            })
+            .unwrap()
+            .file
+    };
+    let mut expected = None;
+    for method in ["physical", "optimize"] {
+        let planned = proposed(method);
+        let saved = planned["saved"]["document"].as_str().unwrap();
+        let solve = |enabled| {
+            offline::run_configured(
+                DIR,
+                &["game", "factorio", "-", "--data", "tests/dump.json"],
+                Some(saved),
+                |cmd| {
+                    cmd.env(CONFIG, change(enabled));
+                },
+            )
+        };
+        let rejected = solve(false).unwrap_err();
+        assert_eq!(rejected["code"], "game-error");
+        let result = solve(true).unwrap();
+        let replay = &result["result"]["result"];
+        let cost = replay["status"]["cost"].as_f64().unwrap();
+        let report = &replay["report"];
+        assert_eq!(report["boundary"][0]["resource"]["location"], orbit);
+        assert_eq!(report["boundary"][0]["amount"], 1.);
+        let purchased = |id: &str| {
+            report["supplies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["resource"]["flow"] == item(id))
+                .unwrap()["amount"]
+                .as_f64()
+                .unwrap()
+        };
+        assert!((purchased("iron-plate") - 5.).abs() < 1e-8);
+        assert!((purchased("se-delivery-cannon-capsule") - 0.2).abs() < 1e-8);
+        // At normal speed it takes one full orbital assembler per unit/s.
+        let machines = &replay["status"]["mechanics"];
+        assert!(
+            machines
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["location"] == orbit
+                    && (row["amount"].as_f64().unwrap() - 1.).abs() < 1e-8)
+        );
+        let baseline = expected.get_or_insert(cost);
+        assert!((*baseline - cost).abs() < 1e-8);
+    }
+}

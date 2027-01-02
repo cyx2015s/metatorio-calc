@@ -131,7 +131,7 @@ fn picker_counts_channels_across_groups_and_can_repair_a_receiver_change() {
         let host = if drill { "drill" } else { "press" };
         let options = |rt: &Runtime, at: Option<usize>| {
             let row = rt.state().read_scope(P, scope).unwrap().row(0);
-            beacon_options(rt.context_store(P).unwrap(), row.content, at).unwrap()
+            beacon_options(&*rt.context_arc(P).unwrap(), row.content, at).unwrap()
         };
         let rt = fixture(host, vec![tower("A", 1)]);
         // A occupies AM1 and FM1 across grades. The script-only tower

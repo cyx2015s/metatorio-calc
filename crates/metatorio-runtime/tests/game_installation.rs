@@ -272,7 +272,7 @@ fn even_an_inactive_catalog_must_match_before_any_task_or_settings_change() {
     assert_eq!(new, keys(&runtime));
     assert!(runtime.games().same_instance(&games));
     assert!((runtime.games().select::<Audit>(None).unwrap().provider)(
-        runtime.context_store(P).unwrap()
+        &*runtime.context_arc(P).unwrap()
     ));
 }
 

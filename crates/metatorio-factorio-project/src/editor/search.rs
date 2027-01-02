@@ -116,9 +116,11 @@ impl<'s> Term<'s> {
                 .declared_dimensions()
                 .any(|v| self.contract(&v.axis) || self.text(&v.member))
             || mode.facets().any(|f| {
-                [&f.key, &f.value, &f.label, &f.text]
-                    .into_iter()
-                    .any(|s| self.text(s))
+                f.catalog
+                    .is_some_and(|g| self.reference(labels, g.key(), &f.value))
+                    || [&f.key, &f.value, &f.label, &f.text]
+                        .into_iter()
+                        .any(|s| self.text(s))
             })
             || mode.port_keys().any(|port| {
                 port.access_prototype()

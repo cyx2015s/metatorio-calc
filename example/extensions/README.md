@@ -59,6 +59,6 @@ lua example/extensions/furnace-area.lua nauvis
 
 [SE 示例](se-script-inputs.json) 合并五种需要主动声明的外供。它适合评估对脚本投料的依赖，不能推断事件概率、星球、飞行时间或库存。新指标可以作为硬约束、软约束或前沿坐标轴。没有可靠快速定价的组合会走完整模型，可能更耗内存。若结果提示插件组合未穷举，求解结果仅覆盖实际生成的候选。
 
-注意区分自定义指标 `se:script-deliveries` 与内置只读分析 `se:script-delivery-breakdown`。前者跟随所保存的公式。后者始终按随程序安装的五种普通品质物品，等权汇总各地点的实际外购。改动自定义权重不会改写这份原始数量。
+在「扩展」里添加 [SE 外供分析](se-exposure.json) 并启用后，可以查看实际外供量、采购成本、地址集中度和普通库存明细。自定义预算的权重只决定指标值。
 
 MCP 的 `analyze_factory` 及相应预算编辑消息也可嵌入 `{"linear": ...}`，其中值就是上述定义。完整请求和撤销、重做对照见 [MCP 集成测试](../../crates/metatorio-factorio-host/src/mcp/auto_plan_assets_tests.rs)。外部生产目录也能通过 [MCP](../../docs/mcp-design.md)、独立 CLI 和两套界面读取与求解。

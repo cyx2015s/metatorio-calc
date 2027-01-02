@@ -11,6 +11,8 @@ pub(super) struct InspectPrototype {
 
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 pub(super) struct SuggestFlow {
+    /// 指定项目时读取其游戏数据和工程专属生产方式，包括已配置的运输班次。
+    project: Option<ProjectId>,
     context_id: Option<String>,
     resource: metatorio_core::Resource,
     provider: Option<String>,
@@ -47,6 +49,8 @@ fn prototype_page<T: serde::Serialize>(
 /// `list_prototypes` 的参数：某个游戏上下文里的领域词表，可按 kind 与名字子串收窄。
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 pub(super) struct ListPrototypesParams {
+    /// 指定项目时读取其游戏数据和工程专属生产方式，包括已配置的运输班次。
+    project: Option<ProjectId>,
     /// 要查询的游戏上下文 id；省略 = 当前激活的上下文。
     #[serde(default)]
     context_id: Option<String>,
@@ -149,19 +153,20 @@ impl FactoryTools {
     }
 
     #[tool(
-        description = "按原型目录查看某个流的供应和消耗建议，支持分页。可用 game_capabilities 选择 recommend 实现。目录命中不保证当前工厂能生产。"
+        description = "按目录查看某个流的供应和消耗建议，支持分页。传 project 以包含项目专属生产方式。可用 game_capabilities 选择 recommend 实现。目录命中不保证当前工厂能生产。"
     )]
     pub(super) async fn suggest(
         &self,
         Parameters(params): Parameters<SuggestFlow>,
     ) -> Result<CallToolResult, McpError> {
         let state = &self.host;
-        let id = resolve_context_id(state, params.context_id.as_deref())
+        let pin = CatalogPin::resolve(state, params.context_id.as_deref(), params.project)
+            .await
             .map_err(|e| McpError::invalid_params(e, None))?;
         let page = params.page.resolve();
         let result = suggest(
             state,
-            &id,
+            &pin,
             params.resource,
             params.provider.as_deref(),
             page.offset,
@@ -173,7 +178,7 @@ impl FactoryTools {
         report.record("suggestions", result.total, result.entries.len());
         let entries = result.into_suggestions();
         Ok(CallToolResult::structured(serde_json::json!({
-            "context_id":id,"suggestions":entries,"page":report.value(page)
+            "context_id":pin.context_id,"suggestions":entries,"page":report.value(page)
         })))
     }
 
@@ -184,7 +189,7 @@ impl FactoryTools {
     #[tool(
         description = "列出某个游戏上下文里的原型（领域词表）：物品 / 流体 / 配方 / \
         科技 / 机器 / 资源 / 品质…… 每条含 name、localized_name、group/subgroup、\
-        categories、燃料信息与插件槽。省略 `context_id` = 当前激活上下文。  \
+        categories、燃料信息与插件槽。传 `project` 读取该项目的上下文及生产方式。两者均省略时读取激活上下文。  \
         `kind=process` 单独列出生产方式，含设备、材料和已注册的参数组合。用 entries[].process 原键作为 select 的 value，勿拆装参数。  \
         用 `kind`（精确）与/或 `name_contains`（名字或本地化名的大小写不敏感子串，\
         忽略 `-`/`_`/空格）收窄。  \
@@ -202,34 +207,23 @@ impl FactoryTools {
         let needle = params.name_contains;
         let page = params.page.resolve();
         let state = &self.host;
-        // 只是读一次 runtime 里的激活上下文 id（短锁），无需阻塞线程。
-        let context_id = resolve_context_id(state, params.context_id.as_deref())
+        let pin = CatalogPin::resolve(state, params.context_id.as_deref(), params.project)
+            .await
             .map_err(|error| McpError::invalid_params(error, None))?;
+        let context_id = pin.context_id.clone();
         if kind
             .as_deref()
             .is_some_and(|name| name.trim().eq_ignore_ascii_case("process"))
         {
-            let (qualities, total, result) = if context_id.is_empty() {
-                (
-                    Vec::new(),
-                    0,
-                    ProcessPage {
-                        matched: 0,
-                        entries: Vec::new(),
-                        selection: Default::default(),
-                    },
-                )
-            } else {
-                read_catalog(state, &context_id, None, move |store, labels| {
-                    Ok((
-                        store.quality_order().to_vec(),
-                        metatorio_core::Processes::modes(store).len(),
-                        list_processes(store, labels, needle.as_deref(), page.offset, page.limit),
-                    ))
-                })
-                .await
-                .map_err(|e| McpError::invalid_params(e, None))?
-            };
+            let (qualities, total, result) = read_catalog(state, &pin, move |store, labels| {
+                Ok((
+                    store.quality_order().to_vec(),
+                    metatorio_core::Processes::modes(store).len(),
+                    list_processes(store, labels, needle.as_deref(), page.offset, page.limit),
+                ))
+            })
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
             return Ok(prototype_page(
                 &context_id,
                 &qualities,

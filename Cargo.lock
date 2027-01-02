@@ -2722,14 +2722,17 @@ dependencies = [
  "metatorio-game-mcp",
  "metatorio-game-tauri",
  "serde_json",
+ "specta",
  "specta-typescript",
  "tauri",
  "tauri-build",
+ "tauri-plugin-dialog",
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-specta",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -2752,8 +2755,11 @@ dependencies = [
  "metatorio-extensions",
  "metatorio-factorio",
  "metatorio-factorio-host",
+ "metatorio-factorio-se",
  "metatorio-games",
  "metatorio-workspace",
+ "serde",
+ "specta",
 ]
 
 [[package]]
@@ -3104,6 +3110,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-factorio-se"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-factorio-catalog",
+ "metatorio-games",
+ "metatorio-json",
+ "serde",
+ "serde_json",
+ "specta",
+]
+
+[[package]]
 name = "metatorio-factorio-tauri"
 version = "0.1.0"
 dependencies = [
@@ -3204,6 +3225,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

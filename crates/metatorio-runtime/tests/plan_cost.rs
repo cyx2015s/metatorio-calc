@@ -272,7 +272,10 @@ fn plan_cost() {
         let mut fresh = Runtime::new();
         mode.install(&mut fresh);
         fresh
-            .install_context(context.clone(), rt.context_store(project).unwrap().clone())
+            .install_context(
+                context.clone(),
+                rt.context_arc(project).unwrap().as_ref().clone(),
+            )
             .unwrap();
         fresh.set_active_context(Some(context.clone()));
         fresh

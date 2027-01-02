@@ -62,7 +62,7 @@ fn plan_and_reopen(mut runtime: Runtime, project: ProjectId, factory: FactoryId)
     let json = serde_json::to_string(&saved).unwrap();
     let (reopened, p, f) = planning_fixture(
         ProjectImport::parse(&json).unwrap(),
-        runtime.context_store(project).unwrap().clone(),
+        runtime.context_arc(project).unwrap().as_ref().clone(),
     );
     assert_eq!((p, f), (project, factory));
     assert!(reopened.state().read_scope(p, f).unwrap().strict_source());

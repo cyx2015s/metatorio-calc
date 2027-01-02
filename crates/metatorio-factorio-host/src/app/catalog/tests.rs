@@ -53,7 +53,7 @@ async fn a_wharf_requires_its_planet_but_does_not_inherit_its_ore_or_atmosphere(
     runtime.install_context("barge".into(), store).unwrap();
     let state = FactorioEditor::from_runtime(runtime).unwrap();
     let store = context_store_arc(&state, "barge").await.unwrap();
-    let index = desktop(&state, "barge").await.unwrap().index;
+    let index = desktop(&state, "barge", None).await.unwrap().index;
     let planet = Location::planet("nauvis");
     let place = index
         .places
@@ -108,10 +108,8 @@ async fn details_and_mcp_pages_share_reads_and_agree_with_the_desktop() {
     );
     let store = context_store_arc(&state, &id).await.unwrap();
     let first = Slot::for_store(&state, &id, &store).unwrap();
-    let native = catalog_labels(&state, &id, &store).unwrap();
     let labels = first.locale(&state).unwrap();
     assert!(first.index.get().is_none());
-    assert!(std::ptr::eq(native.names.as_ref(), labels));
     for _ in 0..100 {
         let detail = prototype_detail(
             &state,
@@ -126,7 +124,7 @@ async fn details_and_mcp_pages_share_reads_and_agree_with_the_desktop() {
         let again = Slot::for_store(&state, &id, &store).unwrap();
         assert!(std::ptr::eq(again.locale(&state).unwrap(), labels));
     }
-    let desktop = desktop(&state, &id).await.unwrap().index;
+    let desktop = desktop(&state, &id, None).await.unwrap().index;
     assert!(first.index.get().is_none());
     let (a, b) = tokio::join!(
         catalog_index_for(&state, &id),
@@ -159,8 +157,7 @@ async fn supplementing_a_locale_retires_untranslated_pages_even_without_a_store_
     let id = register(&state, dir.path(), None);
     let store = context_store_arc(&state, &id).await.unwrap();
     let in_flight = Slot::for_store(&state, &id, &store).unwrap();
-    let old = catalog_labels(&state, &id, &store).unwrap();
-    let before = desktop(&state, &id).await.unwrap();
+    let before = desktop(&state, &id, None).await.unwrap();
     let untranslated = catalog_index_for(&state, &id).await.unwrap();
     assert_eq!(gear(&untranslated), "");
     assert_eq!(
@@ -174,18 +171,13 @@ async fn supplementing_a_locale_retires_untranslated_pages_even_without_a_store_
     assert!(in_flight.locale(&state).is_err());
     assert!(
         in_flight
-            .publish(&state, before.index, before.process_menu)
+            .publish(&state, before.index, before.process_menu, before.project)
             .is_err()
     );
-    let after = desktop(&state, &id).await.unwrap();
+    let after = desktop(&state, &id, None).await.unwrap();
     assert_eq!(before.session, after.session);
     assert_eq!(before.stamp.installation, after.stamp.installation);
     assert_ne!(before.stamp.locale, after.stamp.locale);
-    let new = catalog_labels(&state, &id, &store).unwrap();
-    assert_eq!(old.stamp, before.stamp);
-    assert_eq!(new.stamp, after.stamp);
-    assert!(old.names.is_empty());
-    assert_eq!(new.names["item/iron-gear-wheel"], "gear A");
     assert_eq!(gear(&after.index), "gear A");
     assert_eq!(
         stamps(&state, &state.runtime.lock().unwrap()).unwrap(),
@@ -232,20 +224,17 @@ async fn replacement_rejects_old_store_handles_and_the_cache_retains_at_most_one
     let old = Arc::downgrade(&store);
     let original = catalog_index_for(&state, "id").await.unwrap();
     let worker = Slot::for_store(&state, "id", &store).unwrap();
-    let before = desktop(&state, "id").await.unwrap();
+    let before = desktop(&state, "id", None).await.unwrap();
     assert_eq!(before.stamp.locale, None);
-    let labels = catalog_labels(&state, "id", &store).unwrap();
     install("id", "two");
-    assert!(catalog_labels(&state, "id", &store).is_err());
-    assert_eq!(labels.stamp, before.stamp);
     // Complete the first worker *after* the replacement. Even its locale
     // and ID still agree. Only the installation can disambiguate them.
     assert!(
         worker
-            .publish(&state, before.index, before.process_menu)
+            .publish(&state, before.index, before.process_menu, before.project)
             .is_err()
     );
-    let after = desktop(&state, "id").await.unwrap();
+    let after = desktop(&state, "id", None).await.unwrap();
     assert_eq!(before.session, after.session);
     assert_ne!(before.stamp.installation, after.stamp.installation);
     assert_eq!(before.stamp.locale, after.stamp.locale);

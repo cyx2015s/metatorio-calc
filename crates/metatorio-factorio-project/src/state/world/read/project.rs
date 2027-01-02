@@ -41,7 +41,7 @@ impl RuntimeState {
 }
 
 impl DocumentWorld {
-    fn read_project(&self, key: ProjectId) -> Option<ReadProject<'_>> {
+    pub(in crate::state) fn read_project(&self, key: ProjectId) -> Option<ReadProject<'_>> {
         Some(ReadProject {
             document: self,
             id: self.project(key)?,
@@ -62,6 +62,13 @@ impl<'a> ReadProject<'a> {
     }
     pub fn name(self) -> &'a str {
         &part::<Title>(&self.document.w, self.id).0
+    }
+    pub fn process_plans(self) -> Option<&'a rows::ProjectPlans> {
+        self.document.w.get(self.id)
+    }
+    pub fn process_revision(self) -> Option<u64> {
+        self.process_plans()
+            .map(|_| guard::deps(&self.document.w, self.id).inputs)
     }
     pub fn context_id(self) -> Option<&'a str> {
         part::<rows::CatalogId>(&self.document.w, self.id)

@@ -309,7 +309,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
         .modules
         .push(("ordinary".into(), 0));
     let initial = stored_plans(vec![tower_plan("ordinary"), spare]);
-    let store = initial.context_store(p).unwrap();
+    let store = &*initial.context_arc(p).unwrap();
     let mut doc = initial.document_for_save(p).unwrap();
     let project = &mut doc.projects[0];
     project.planning.enumerate_modules = vec!["ordinary".into(), "spare".into()];

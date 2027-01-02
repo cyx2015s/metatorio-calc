@@ -41,6 +41,7 @@ impl Runtime {
             catalog_passes: self.catalog_passes.clone(),
             state: self.state.document_branch(),
             contexts: self.contexts.clone(),
+            project_catalogs: self.project_catalogs.fork(),
             active_context: self.active_context.clone(),
             active_generation: self.active_generation,
             removed_generations: self.removed_generations.clone(),
@@ -66,6 +67,7 @@ impl Runtime {
         // prepared elsewhere cannot implicitly install its providers here.
         next.attach_inspectors(self.state.inspection_registry())?;
         next.renew_document_instance();
+        self.project_catalogs.clear();
         self.state = next;
         Ok(())
     }
@@ -81,7 +83,9 @@ impl Runtime {
 
     /// Complete a close request after the host handles any save decision.
     pub fn close_project(&mut self, project: ProjectId) -> Result<DispatchResult, RuntimeError> {
-        self.state.close_project(project)
+        let result = self.state.close_project(project)?;
+        self.project_catalogs.remove(project);
+        Ok(result)
     }
 
     /// A failed or superseded save must not recreate a closed project.

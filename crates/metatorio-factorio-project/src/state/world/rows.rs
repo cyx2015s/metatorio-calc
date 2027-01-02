@@ -450,6 +450,8 @@ impl Node for FactoryDocument {
 
 #[derive(Clone)]
 pub(super) struct CatalogId(pub(super) Option<String>);
+pub(super) use metatorio_factorio_catalog::processes::ProjectPlans;
+
 impl Node for ProjectDocument {
     type Id = ProjectId;
     fn key(&self) -> Self::Id {
@@ -458,6 +460,9 @@ impl Node for ProjectDocument {
     fn put(&self, w: &mut World, id: Entity, _: Entity, rev: u64) {
         w.insert(id, Title(self.name.clone()));
         w.insert(id, CatalogId(self.context_id.clone()));
+        if let Some(plans) = &self.process_plans {
+            w.insert(id, plans.clone());
+        }
         setup_project(
             w,
             id,
@@ -471,20 +476,27 @@ impl Node for ProjectDocument {
     }
 
     fn read(w: &World, id: Entity) -> Self {
-        read_project(w, id, materialize(w, id))
+        read_project(
+            w,
+            id,
+            materialize(w, id),
+            w.get::<ProjectPlans>(id).cloned(),
+        )
     }
 }
 
-pub(super) fn read_project<T>(
+pub(super) fn read_project<T, P>(
     w: &World,
     id: Entity,
     scopes: Vec<T>,
-) -> crate::document::ProjectContent<T> {
+    process_plans: Option<P>,
+) -> crate::document::ProjectContent<T, P> {
     let settings = builtin_settings().project(w, id).expect("project settings");
     crate::document::ProjectContent {
         id: *part(w, id),
         name: part::<Title>(w, id).0.clone(),
         context_id: part::<CatalogId>(w, id).0.clone(),
+        process_plans,
         settings: settings.settings,
         planning: settings.planning,
         row_annotations: annotations::save(w, id),

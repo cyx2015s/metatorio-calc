@@ -7,12 +7,14 @@ license = "MIT"
 publish = false
 
 [features]
+specta = ["dep:specta", "metatorio-extensions?/specta", "metatorio-factorio-se?/specta"]
 # No implicit games, backends, scripts, UI or servers. Keep the product
 # selection separate from the capability graph of each game's SDK.
-product = ["lua", "network", "browser", "recommend", "insights", "marginals"]
+space-exploration = ["factorio", "dep:metatorio-factorio-se"]
+product = ["space-exploration", "lua", "network", "browser", "recommend", "insights", "marginals"]
 sessions = ["dep:metatorio-workspace"]
 factorio-editor = ["sessions", "factorio-extensions", "dep:metatorio-factorio-host"]
-factorio-extensions = ["factorio", "dep:metatorio-extensions", "dep:dirs"]
+factorio-extensions = ["factorio", "dep:metatorio-extensions", "dep:dirs", "dep:serde"]
 lua = ["factorio-extensions", "factorio-lua", "metatorio-extensions/lua"]
 factorio = ["dep:metatorio-factorio"]
 factorio-lua = ["factorio", "metatorio-factorio/lua"]
@@ -29,6 +31,9 @@ clarabel = ["metatorio-factorio?/clarabel", "metatorio-factorio-host?/clarabel"]
 soplex = ["metatorio-factorio?/soplex", "metatorio-factorio-host?/soplex"]
 
 [dependencies]
+specta = { workspace=true, optional=true }
+serde = { version="1", features=["derive"], optional=true }
+metatorio-factorio-se = { workspace = true, optional = true }
 dirs = { version="7", optional=true }
 metatorio-factorio = { path = "../metatorio-factorio", optional = true }
 ecs-app.workspace = true

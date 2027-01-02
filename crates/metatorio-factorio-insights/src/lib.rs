@@ -8,10 +8,8 @@ pub mod prices;
 mod profile;
 pub mod review;
 pub mod startup;
-mod supply;
 #[cfg(test)]
 mod tests;
 
 pub use equipment::equipment;
 pub use profile::profile_trace;
-pub use supply::{SupplyBreakdown, space_exploration};

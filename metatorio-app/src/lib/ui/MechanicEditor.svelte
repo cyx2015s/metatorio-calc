@@ -109,6 +109,7 @@
 
   const primary = $derived(mechanicPrimary(entry.mechanic, runtime.processes));
   const primaryName = $derived(primary.name);
+  const panel = $derived(entry.mechanic.process && actions.processEditor?.(entry.mechanic.process));
   const route = $derived(entry.mechanic.process && runtime.processes.lookup(entry.mechanic.process)?.route);
   const host = $derived(entry.location ?? runtime.defaultLocation);
   let machineName = $derived(entry.mechanic.machine?.id ?? "");
@@ -276,6 +277,10 @@
               <ProcessChoices {actions} {kind} editing={entry} {close} />
             {/snippet}
           </SecondaryMenu>
+          {#if panel}
+            <button class="settings-button" type="button" title={"编辑"+panel.label}
+              aria-label={"编辑"+panel.label} aria-haspopup="dialog" onclick={panel.open}>编辑</button>
+          {/if}
         {:else}
           {@const value = selected(entry.mechanic, picker.role)}
           {@const name = picker.role === "fluid" ? fields.workingFluid : typeof value === "string" ? value : value?.id}

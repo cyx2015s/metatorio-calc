@@ -32,6 +32,8 @@
   import AutoPlanProgress from "$lib/ui/AutoPlanProgress.svelte";
   import FirstRunGuide from "$lib/ui/FirstRunGuide.svelte";
   import ProjectBar from "./ProjectBar.svelte";
+  import PluginManager from "$lib/extensions/PluginManager.svelte";
+  import { projectEditors, type ProjectEditor } from "$lib/extensions/editors";
   import ErrorBanner from "$lib/ui/ErrorBanner.svelte";
   import PlanningNotices from "$lib/ui/PlanningNotices.svelte";
   import ExternalInputsPanel from "$lib/ui/ExternalInputsPanel.svelte";
@@ -138,6 +140,9 @@
   // 规划偏好弹窗（机器偏好/备选机型数/枚举插件与插件塔）
   let prefsOpen = $state(false);
   let milestonesOpen = $state(false);
+  let pluginsOpen = $state(false);
+  let projectEditor = $state.raw<ProjectEditor>();
+  const editors = $derived(projectEditors(runtime.catalogIndex?.process_menu?.editors??[]));
   // 建议系统弹窗
   let suggestions = $state.raw<SuggestionsState | null>(null);
   function openSuggestions(resource: Resource) {
@@ -252,6 +257,10 @@
               else showNotice("已打开其他编辑器，请重新选择要更换的配置。", "warn");
             },
             notice: showNotice,
+            processEditor: key => {
+              const panel=editors.find(({source})=>source.provider===key.provider && source.revision===key.revision);
+              return panel && {label:panel.source.label, open:()=>{projectEditor={...panel, focus:key};}};
+            },
           },
         )
       : null,
@@ -897,6 +906,14 @@
         action: () => tabs.save(true),
       },
       {
+        id: "plugins:manage", group: "扩展", label: "管理计算器插件…",
+        keywords: "插件 扩展 加载 Lua Mods", action: () => { pluginsOpen = true; },
+      },
+      ...editors.map(tool => ({
+        id: "plugin:" + tool.source.provider, group: "扩展", label: tool.source.label,
+        keywords: tool.source.provider, disabled: !factory, action: () => { projectEditor=tool; },
+      })),
+      {
         id: "data:manage",
         group: "工程文件",
         label: "管理游戏数据与上下文…",
@@ -956,7 +973,7 @@
         selector ||
         flowSelector ||
         prefsOpen ||
-        milestonesOpen ||
+        milestonesOpen || projectEditor || pluginsOpen ||
         dataOpen ||
         loadGameOpen ||
       tabs.menuOpen ||
@@ -1028,6 +1045,7 @@
 {#snippet projectMenu(close: () => void)}
   <ReferenceProvider capability="browse" label="原型详情来源" />
   <button onclick={() => { close(); loadGameOpen = true; }}>加载游戏数据…</button>
+  <button onclick={() => { close(); pluginsOpen = true; }}>管理计算器插件…</button>
   <button onclick={() => { close(); replay = true; setGuide(true); }}>新手引导</button>
 {/snippet}
 
@@ -1098,6 +1116,7 @@
     {leftCollapsed}
     {rightCollapsed}
     onOpenData={() => (dataOpen = true)}
+    onPlugins={() => (pluginsOpen = true)}
     onNewProject={() => (newProjectOpen = true)}
     onNewFactory={promptNewFactory}
     onRenameProject={promptRenameProject}
@@ -1266,6 +1285,11 @@
             >
               规划偏好
             </button>
+            {#each editors as tool (tool.source.provider)}
+              <button type="button" class="btn" disabled={!factory} aria-haspopup="dialog" onclick={()=>{closeMenus();projectEditor=tool;}}>
+                {tool.source.label}
+              </button>
+            {/each}
             {#if autoPlanning}
               <AutoPlanProgress progress={runtime.autoPlanProgress} />
             {/if}
@@ -1553,6 +1577,21 @@
     showPlan={() => (pane = "line")}
     finish={() => setGuide(false)}
   />
+{/if}
+
+{#if pluginsOpen}
+  <PluginManager {editors} close={() => pluginsOpen=false}
+    openEditor={tool => {pluginsOpen=false;projectEditor=tool;}}
+    openData={() => {pluginsOpen=false;dataOpen=true;}} />
+{/if}
+
+{#if projectEditor}
+  {@const tool=projectEditor}
+  {#await tool.load() then module}
+    <module.default source={tool.source} focus={tool.focus} close={()=>projectEditor=undefined}/>
+  {:catch problem}
+    <div class="error"><button onclick={()=>projectEditor=undefined}>{diagnosticFrom(problem).message} · 关闭</button></div>
+  {/await}
 {/if}
 
 {#if milestonesOpen && runtime.settingsProject && !selector}

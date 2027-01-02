@@ -59,7 +59,7 @@ impl<'a> Bindings<'a> {
             peer,
             ..
         } = fields;
-        mode.check_instance(site, machine, item, peer)?;
+        mode.check_instance(store, site, machine, item, peer)?;
         mode.check_input(fields.input)?;
         mode.bind_tile(store, fields.tile.map(String::as_str))?;
         if let Some(id) = mode.connection() {
@@ -166,7 +166,7 @@ impl crate::ProcessKey {
         if mode.needs_tile() || mode.has_project_ports() {
             return Err("按工程绑定的工作点不能作为固定负荷展开".into());
         }
-        mode.check_site(host)?;
+        mode.check_site(store, host)?;
         let fields = MechanicComponents {
             kind: crate::mechanic::MechanicKind::Process,
             process: Some(self),
@@ -222,9 +222,9 @@ pub fn installation<'a>(
 ) -> Result<Option<&'a crate::process::FrozenProcess>, String> {
     if let Some(key) = process {
         let mode = key.get(store)?;
-        mode.check_site(site)?;
+        mode.check_site(store, site)?;
         Ok(Some(mode))
-    } else if site.is_some_and(|s| s.custom_id().is_some()) {
+    } else if crate::Processes::active(store).depot(site) {
         Err("该物流地点只接受明确声明该安装位置的工作点".into())
     } else {
         Ok(None)
@@ -415,28 +415,15 @@ pub fn preview_at(
 impl crate::process::FrozenProcess {
     /// A catalog preview at nominal duty. Heating is a site fact, added
     /// when physically expanding a row, not part of the rated process.
-    pub fn rated_at(&self, site: Option<&Location>) -> Result<AddressedPreview, String> {
-        if self.needs_tile() {
-            return Err("请选择提供流体的地格".into());
-        }
-        self.rated(site, None)
-    }
-
     pub fn rated_on(
         &self,
         store: &PrototypeStore,
         site: Option<&Location>,
         tile: Option<&str>,
     ) -> Result<AddressedPreview, String> {
-        self.rated(site, self.bind_tile(store, tile)?)
-    }
-    fn rated(
-        &self,
-        site: Option<&Location>,
-        leg: Option<(&DualVar, f64)>,
-    ) -> Result<AddressedPreview, String> {
+        let leg = self.bind_tile(store, tile)?;
         use crate::temp_flow::ActivityFlow;
-        self.check_instance(site, self.machine(), None, None)?;
+        self.check_instance(store, site, self.machine(), None, None)?;
         self.check_input(None)?;
         Ok(AddressedFlows::bind(
             PhysicalFlows::operating_point(self, leg),

@@ -47,7 +47,7 @@ fn edit_row(w: &World, scope: Entity, action: &ScopeAction) -> Option<Entity> {
     Some(lookup(w, scope, id)?.1)
 }
 
-fn deps(w: &World, e: Entity) -> Dependencies {
+pub(super) fn deps(w: &World, e: Entity) -> Dependencies {
     w.get::<Dependencies>(e).copied().unwrap_or_default()
 }
 pub(super) fn changed(w: &World, e: Entity) -> u64 {

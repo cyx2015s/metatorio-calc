@@ -4,6 +4,7 @@
 #[cfg(feature = "lua")]
 mod inspection;
 pub mod profiles;
+pub mod selection;
 use crate::profiles::Compilers;
 
 use ecs_app::{App, order::Node};
@@ -20,13 +21,6 @@ pub struct Extensions {
     games: Games,
     pub inspections: Inspectors,
     pub compilers: Compilers,
-}
-
-fn configured_paths(key: &str) -> Vec<PathBuf> {
-    std::env::var_os(key)
-        .filter(|paths| !paths.is_empty())
-        .map(|paths| std::env::split_paths(&paths).collect())
-        .unwrap_or_default()
 }
 
 impl Extensions {
@@ -110,12 +104,16 @@ impl Distribution {
     }
 
     pub fn configured_profiles(&self) -> Result<Compilers, String> {
-        self.scripts.profiles(configured_paths(LUA_PROFILES))
+        self.scripts
+            .profiles(selection::Selection::configured()?.paths(selection::Kind::Profile))
     }
 
     /// A broken optional group cannot replace or disable the built-ins.
     pub fn configured_inspections(&self, games: &Games) -> Result<Inspectors, String> {
-        self.inspection_group_for(games, configured_paths(LUA_INSPECTORS))
+        self.inspection_group_for(
+            games,
+            selection::Selection::configured()?.paths(selection::Kind::Inspector),
+        )
     }
 
     pub fn inspection_group_for(

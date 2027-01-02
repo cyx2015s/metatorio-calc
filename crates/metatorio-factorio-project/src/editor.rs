@@ -26,7 +26,7 @@ pub use site::ProcessSite;
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct EditorDocument {
-    pub projects: Vec<ProjectContent<ProductionTable>>,
+    pub projects: Vec<ProjectContent<ProductionTable, u64>>,
 }
 
 /// Raw row coordinates are editable independently of the resolved default.

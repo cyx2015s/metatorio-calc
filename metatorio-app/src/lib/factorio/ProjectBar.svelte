@@ -20,6 +20,7 @@
     leftCollapsed = false,
     rightCollapsed = false,
     onOpenData,
+    onPlugins,
     onMilestones,
     onNewProject,
     onNewFactory,
@@ -36,6 +37,7 @@
     leftCollapsed?: boolean;
     rightCollapsed?: boolean;
     onOpenData: () => void;
+    onPlugins: () => void;
     onMilestones: () => void;
     onNewProject: () => void;
     onNewFactory: () => void;
@@ -331,6 +333,13 @@
     </div>
   {/if}
 
+  <button class="btn plug" title="管理计算器插件" aria-label="管理计算器插件" aria-haspopup="dialog"
+    onclick={() => { closeMenus(); onPlugins(); }}>
+    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path d="M7 2v4m6-4v4M4 6h12M5 6v4a5 5 0 0 0 10 0V6M10 15v3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+    </svg><span>扩展</span>
+  </button>
+
   <!-- 数据状态：点击打开游戏数据/上下文管理 -->
   <button
     class="status-pill" data-guide="data"
@@ -350,6 +359,8 @@
 </header>
 
 <style>
+  .plug { display:inline-flex; align-items:center; gap:5px; padding-inline:8px; }
+  @media(max-width:1060px){ .plug span{display:none} .plug{padding-inline:5px} }
   .appbar {
     position: relative;
     z-index: 20;

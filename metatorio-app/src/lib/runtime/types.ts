@@ -3,7 +3,8 @@ import type * as Wire from "./bindings";
 import { prototypeGroup } from "../catalog.ts";
 export type { CatalogKind } from "../catalog.ts";
 // 去掉可选 never 互斥标记，便于用 `in` 收窄 action 变体类型。
-type Variant<T> = T extends readonly unknown[] ? { [K in keyof T]: Variant<T[K]> } : T extends object ? { [K in keyof T as undefined extends T[K] ? Exclude<T[K], undefined> extends never ? never : K : K]: Variant<T[K]> } : T;
+// A provider's input is an opaque JSON tree, with no mutually exclusive action tags.
+type Variant<T> = T extends Wire.ProcessPlan ? T : T extends readonly unknown[] ? { [K in keyof T]: Variant<T[K]> } : T extends object ? { [K in keyof T as undefined extends T[K] ? Exclude<T[K], undefined> extends never ? never : K : K]: Variant<T[K]> } : T;
 export type ProjectId = Wire.ProjectId;
 export type MechanicId = Wire.MechanicId;
 export type TargetId = Wire.TargetId;

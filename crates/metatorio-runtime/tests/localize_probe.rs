@@ -44,7 +44,7 @@ fn quality_read_cost(state: &RuntimeState) -> (f64, f64) {
     let target = Some(FactoryId(2));
     let column = || r.effective_quality_limit(P, target).unwrap();
     let full = || {
-        let store = r.context_store(P).unwrap();
+        let store = &*r.context_arc(P).unwrap();
         let settings = r.state().resolved_inputs(P, target, store).unwrap();
         Runtime::resolved_quality_limit(&settings, store).map(str::to_owned)
     };

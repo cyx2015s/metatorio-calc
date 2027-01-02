@@ -1,0 +1,9 @@
+{
+  "name": "metatorio-se",
+  "version": "0.1.0",
+  "title": "Metatorio · Space Exploration logistics",
+  "author": "Metatorio",
+  "factorio_version": "2.1",
+  "description": "Export a read-only snapshot of discovered zones and cargo rocket research with /metatorio-se.",
+  "dependencies": ["base >= 2.1", "space-exploration >= 0.7.64"]
+}

@@ -343,11 +343,11 @@ impl RuntimeState {
         self.step_history(None, HistoryAction::Redo, |_| None)
     }
 
-    pub fn step_history<'a>(
+    pub fn step_history(
         &mut self,
         project: Option<ProjectId>,
         action: HistoryAction,
-        catalog: impl Fn(Option<&str>) -> Option<&'a PrototypeStore>,
+        catalog: impl Fn(read::ReadProject<'_>) -> Option<std::sync::Arc<PrototypeStore>>,
     ) -> Result<DispatchResult, RuntimeError> {
         let rev = self
             .session
@@ -373,9 +373,9 @@ impl RuntimeState {
         for p in changed {
             if self.world.owner(p, None).is_ok() {
                 if self.world.context(p) == next.context(p)
-                    && let Some(store) = catalog(next.context(p))
+                    && let Some(store) = next.read_project(p).and_then(&catalog)
                 {
-                    next.publish_implicit_quality(&self.world, p, store, rev);
+                    next.publish_implicit_quality(&self.world, p, &store, rev);
                 }
                 outcome.updated.push(p);
             }
@@ -629,6 +629,35 @@ impl Edit<'_> {
                 let changed = self.reorder_scope(project_id, target, position)?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
+            ProjectAction::ConfigureProcesses {
+                provider,
+                plan,
+                install,
+            } => {
+                use metatorio_factorio_catalog::preset::{
+                    MechanicAction, NewMechanic, SelectionEdit,
+                };
+                let catalog = store.ok_or(RuntimeError::DataNotLoaded)?;
+                let changed = self.configure_processes(owner, &provider, plan, catalog)?;
+                let Some((target, key)) = install else {
+                    return Ok(Outcome::solve_all_if(changed, project_id));
+                };
+                if key.provider != provider
+                    || catalog
+                        .resource::<metatorio_factorio_catalog::processes::ProjectPlans>()
+                        .and_then(|p| p.get(&provider))
+                        .is_none()
+                {
+                    return Err(RuntimeError::InvalidOperation("请选择本次编辑的生产方式"));
+                }
+                let mode = key.get(catalog).map_err(RuntimeError::InvalidValue)?;
+                let location = mode.required_site();
+                let new = NewMechanic::new(metatorio_core::mechanic::MechanicKind::Process)
+                    .with(MechanicAction::Select(SelectionEdit::Process(key.into())));
+                let mut outcome = self.insert_mechanic(project_id, target, location, new, store)?;
+                outcome.recompute_all |= changed;
+                Ok(outcome)
+            }
             ProjectAction::SetContext { context } => {
                 let changed = self.set_context(project_id, context)?;
                 Ok(Outcome::solve_all_if(changed, project_id))
@@ -865,6 +894,7 @@ fn message_label(message: &AppMessage) -> &'static str {
             ProjectAction::RemoveScope { .. } => "删除工厂",
             ProjectAction::ReorderScope { .. } => "重排工厂",
             ProjectAction::SetContext { .. } => "切换项目原型",
+            ProjectAction::ConfigureProcesses { .. } => "编辑工程生产方式",
         },
         AppMessage::Edit {
             action: ScopeAction::AddMechanic { .. },

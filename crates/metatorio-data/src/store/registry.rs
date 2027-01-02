@@ -51,3 +51,16 @@ impl PrototypeGroup {
         Self::ALL.iter().copied().find(|group| group.key() == key)
     }
 }
+
+impl serde::Serialize for PrototypeGroup {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(self.key())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PrototypeGroup {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let key = <String as serde::Deserialize>::deserialize(input)?;
+        Self::named(&key).ok_or_else(|| serde::de::Error::custom(format!("未知原型类别 {key}")))
+    }
+}

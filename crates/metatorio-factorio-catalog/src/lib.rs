@@ -75,7 +75,7 @@ impl CatalogPasses {
             .take_ordered_with_ids::<dyn CatalogPass>()
             .map_err(|e| e.to_string())?;
         let selected = slots.take::<processes::Registration>();
-        let standard = processes::is_standard(&selected);
+        let standard = processes::is_standard(&selected, None);
         Ok(Self(Arc::new(Pipeline {
             passes,
             processes: (!standard).then_some(selected),
@@ -125,6 +125,7 @@ impl CatalogPasses {
             catalog.resource::<metatorio_core::Processes>(),
         ) {
             (None, None) => false,
+            (Some(providers), None) if processes::is_standard(providers, Some(catalog)) => false,
             (Some(providers), _) if providers.is_empty() => {
                 !metatorio_core::Processes::active(catalog).is_empty()
             }

@@ -110,6 +110,8 @@ struct IncomingProject {
     inspection_settings: crate::settings::InspectionSettings,
     #[serde(deserialize_with = "present")]
     scopes: Option<Vec<legacy::Table>>,
+    #[serde(deserialize_with = "present")]
+    process_plans: Option<metatorio_factorio_catalog::processes::ProjectPlans>,
 }
 
 // Missing and explicitly empty lists have different wire contracts. A
@@ -158,6 +160,7 @@ impl IncomingProject {
                 settings: self.settings,
                 planning: self.planning,
                 context_id: self.context_id,
+                process_plans: self.process_plans,
                 scopes,
                 row_annotations,
                 inspection_settings: self.inspection_settings,
@@ -405,6 +408,10 @@ fn features(
         )
         .uses("launch-selection", launch)
         .uses("process-keys", process)
+        .uses(
+            "project-processes",
+            projects.iter().any(|p| p.process_plans.is_some()),
+        )
         .uses("parameterized-processes", parameterized)
         .uses(
             "process-inlet-temperature",
@@ -498,6 +505,7 @@ impl<'de> Deserialize<'de> for AppDocument {
                         || p.extensions()
                         || p.uses_filters()
                         || p.uses_connections()
+                        || p.process_plans.is_some()
                         || p.uses_mode_limits()
                         || p.uses_resources()
                 }) {

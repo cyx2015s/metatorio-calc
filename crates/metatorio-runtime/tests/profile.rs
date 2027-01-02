@@ -266,7 +266,7 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
     for selection in ["", "advanced"] {
         assert_eq!(
             metatorio_factorio_model::validate::category::allowed_machines(
-                rt.context_store(P).unwrap(),
+                &*rt.context_arc(P).unwrap(),
                 metatorio_core::LocalActivity::recipe(metatorio_core::RecipeMechanic {
                     recipe: selection.into(),
                     ..Default::default()

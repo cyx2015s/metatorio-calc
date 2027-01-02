@@ -62,6 +62,8 @@ impl ScopePath {
 
 pub struct Project {
     runtime: Runtime,
+    // Pin the effective catalog for borrowed browser results and labels.
+    store: Arc<PrototypeStore>,
     id: ProjectId,
     scope: FactoryId,
     context_id: String,
@@ -276,6 +278,7 @@ impl Project {
         }
         runtime.seal_document_branch();
         Ok(Self {
+            store: runtime.context_arc(id).map_err(|e| e.to_string())?,
             runtime,
             id,
             scope: selected,
@@ -307,9 +310,7 @@ impl Project {
         &self.notices
     }
     pub fn store(&self) -> &PrototypeStore {
-        self.runtime
-            .context_store_by_id(&self.context_id)
-            .expect("the selected context remains installed")
+        &self.store
     }
 
     pub fn answer<T>(&self, result: T) -> Answer<'_, T> {
@@ -355,6 +356,7 @@ impl metatorio_games::Editable for Project {
         }
         runtime.seal_document_branch();
         Ok(Some(Self {
+            store: runtime.context_arc(self.id).map_err(|e| e.to_string())?,
             runtime,
             id: self.id,
             scope: self.scope,

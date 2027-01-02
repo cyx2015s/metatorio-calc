@@ -104,7 +104,7 @@ pub struct ProjectFileOpen {
 
 mod cache;
 mod catalog;
-pub use catalog::{CatalogLabels, catalog_labels, processes::*};
+pub use catalog::processes::*;
 pub use catalog::{catalog_for_store, catalog_index_for};
 mod profiles;
 pub use profiles::{ProfileSummary, install_profile, preview_profile, profile_rules};

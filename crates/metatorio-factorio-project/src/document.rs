@@ -100,13 +100,17 @@ impl ProjectDocument {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ProjectContent<T> {
+pub struct ProjectContent<T, Plans = metatorio_factorio_catalog::processes::ProjectPlans> {
     pub id: ProjectId,
     pub name: String,
     pub settings: ProjectSettings,
     pub planning: PlanningPreferences,
     /// 该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。
     pub context_id: Option<String>,
+    /// Files carry the inputs. Editor publications carry only a revision so
+    /// large star maps don't travel over IPC on unrelated edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_plans: Option<Plans>,
     /// Factory order is the document order.
     pub scopes: Vec<T>,
     /// Display-only extensions. Addresses are local to this file's project.
@@ -125,7 +129,7 @@ fn default_project_name() -> String {
     "Unnamed project".to_string()
 }
 
-impl<T> Default for ProjectContent<T> {
+impl<T, Plans> Default for ProjectContent<T, Plans> {
     fn default() -> Self {
         Self {
             id: ProjectId::default(),
@@ -135,6 +139,7 @@ impl<T> Default for ProjectContent<T> {
             planning: PlanningPreferences::default(),
             inspection_settings: Default::default(),
             context_id: None,
+            process_plans: None,
             scopes: Vec::new(),
         }
     }

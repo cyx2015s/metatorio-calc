@@ -10,16 +10,18 @@
 //! registration, without enumerating the item catalog at import.
 
 mod index;
+mod project;
 pub use index::{
     CatalogAxis, CatalogSource, CatalogValue, ProcessCatalog, ProcessFilter, ProcessMatches,
     ResolvedFilter,
 };
+pub use project::{ProcessPlan, ProjectPlans, editors, project_provider, query_editor};
 
 use ecs_app::{App, Slot};
 pub use metatorio_core::process::{
     Connection, Connections, Declaration, Facet, FixedPair, Inventory, ItemRoute, Manifest,
     Mechanism, Place, Process, ProcessPort, Relation, RouteCharges, RouteEnd, RoutePort,
-    TileOutput, exact_amount,
+    TileOutput, Worksite, exact_amount,
 };
 use metatorio_core::process::{Family, standard};
 pub use metatorio_core::{
@@ -113,6 +115,11 @@ pub fn compiled_provider<P: Into<ProcessPort>, Batch: Into<Manifest<P>>>(
 }
 
 fn registration(family: Arc<Family>) -> Provider {
+    register(family, None)
+}
+
+type Available = fn(&metatorio_data::store::PrototypeCatalog) -> bool;
+fn register(family: Arc<Family>, panel: Option<project::Panel>) -> Provider {
     Provider::new::<Families>(
         family.id().to_owned(),
         family.label.clone(),
@@ -123,18 +130,22 @@ fn registration(family: Arc<Family>) -> Provider {
         if family.revision() == 0 {
             return Err("生产方式版本必须大于零".into());
         }
-        slots.provide::<Registration>(Registration(family.clone()))
+        slots.provide::<Registration>(Registration(family.clone(), panel.clone()))
     })
 }
 
-pub(super) struct Registration(pub(super) Arc<Family>);
-pub(super) fn is_standard(selected: &[Registration]) -> bool {
-    let defaults = standard();
-    selected.len() == defaults.len()
-        && selected
-            .iter()
-            .zip(defaults)
-            .all(|(a, b)| Arc::ptr_eq(&a.0, b))
+pub(super) struct Registration(pub(super) Arc<Family>, Option<project::Panel>);
+pub(super) fn is_standard(
+    selected: &[Registration],
+    catalog: Option<&metatorio_data::store::PrototypeCatalog>,
+) -> bool {
+    // An optional editor with no matching prototypes does not change the
+    // installation. Reuse the stock projection, also for preloaded catalogs.
+    selected
+        .iter()
+        .filter(|r| !matches!((&r.1,catalog), (Some(panel),Some(c)) if !(panel.available)(c)))
+        .map(|r| Arc::as_ptr(&r.0))
+        .eq(standard().iter().map(Arc::as_ptr))
 }
 
 impl Slot for Registration {
@@ -151,13 +162,26 @@ pub(super) fn freeze(
     let Some(registrations) = registrations else {
         return Ok(());
     };
+    if is_standard(registrations, Some(builder.catalog())) {
+        return Ok(());
+    }
     let mut processes = Processes::default();
+    let mut installed = Vec::new();
     for producer in registrations {
+        if let Some(panel) = &producer.1 {
+            if (panel.available)(builder.catalog()) {
+                installed.push((producer.0.clone(), panel.clone()));
+            }
+            continue;
+        }
         processes = producer.0.bind(
             builder.catalog(),
             processes,
             metatorio_tasks::check_cancelled,
         )?;
+    }
+    if !installed.is_empty() {
+        builder.attach_resource(project::Editors(installed))?;
     }
     processes.publish(builder)
 }

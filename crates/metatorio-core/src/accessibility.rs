@@ -346,10 +346,9 @@ impl GraphData<'_> {
                                 .name
                                 .as_str()
                         });
-                        let (body, surface) = edge.from.environment();
                         let site = sites
-                            .entry((body, surface))
-                            .or_insert_with(|| BuildSite::new(self.store, body, surface, false));
+                            .entry(&edge.from)
+                            .or_insert_with(|| BuildSite::at(self.store, &edge.from, false));
                         if !site.permits_installation(device, tile) {
                             continue;
                         }
@@ -554,6 +553,10 @@ fn build_resource_planets(
 /// placement restriction, once during construction of the shared graph.
 struct Sites<'s> {
     store: &'s PrototypeStore,
+    worksites: Vec<(
+        Option<metatorio_data::store::PrototypeId>,
+        crate::planet::BuildSite<'s>,
+    )>,
     platforms: Vec<crate::planet::BuildSite<'s>>,
     ground_surfaces: Vec<&'s metatorio_data::SurfaceComponent>,
     locations: Vec<(Entity, Option<crate::planet::BuildSite<'s>>)>,
@@ -588,6 +591,15 @@ impl<'s> Sites<'s> {
         }
         Self {
             store,
+            worksites: crate::Processes::active(store)
+                .worksites()
+                .filter_map(|s| {
+                    Some((
+                        s.location.access_node(store).ok()?,
+                        BuildSite::at(store, &s.location, false),
+                    ))
+                })
+                .collect(),
             platforms,
             ground_surfaces,
             locations,
@@ -595,6 +607,15 @@ impl<'s> Sites<'s> {
     }
 
     fn placement(&self, machine: Option<PrototypeRecord<'_>>, tile: Option<&str>) -> Requirement {
+        let mut possible = Vec::new();
+        for (requires, site) in &self.worksites {
+            if site.permits_installation(machine, tile) {
+                let Some(anchor) = requires else {
+                    return Requirement::All(Vec::new());
+                };
+                possible.push(Requirement::Node(*anchor));
+            }
+        }
         let orbit = self
             .platforms
             .iter()
@@ -623,6 +644,7 @@ impl<'s> Sites<'s> {
                 .iter()
                 .filter(|(_, surface)| orbit || surface.as_ref().is_some_and(supports))
                 .map(|(location, _)| Requirement::Node(*location))
+                .chain(possible)
                 .chain([Requirement::Fact(AccessFact::RelaxPlacement)])
                 .collect(),
         )
@@ -786,11 +808,7 @@ impl DeviceOutputs {
                         .is_some_and(BuildSite::constrained))
                 .then(|| {
                     devices_at_sites
-                        .insert_full((
-                            device,
-                            tile,
-                            mode.required_site().map(crate::Location::environment),
-                        ))
+                        .insert_full((device, tile, mode.required_site()))
                         .0
                 })
             };
@@ -807,8 +825,8 @@ impl DeviceOutputs {
         let sites = std::cell::OnceCell::new();
         for (device, tile, anchor) in devices_at_sites {
             let machine = device.and_then(|id| store.record(id));
-            let gate = if let Some((body, surface)) = anchor {
-                if BuildSite::new(store, body, surface, false).permits_installation(machine, tile) {
+            let gate = if let Some(location) = anchor {
+                if BuildSite::at(store, location, false).permits_installation(machine, tile) {
                     Requirement::All(Vec::new())
                 } else {
                     Requirement::Fact(AccessFact::RelaxPlacement)

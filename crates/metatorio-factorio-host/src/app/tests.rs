@@ -43,7 +43,9 @@ async fn suggestions_for_a_quality_item_are_not_normal_recipe_rows() {
     for quality in ["normal", "rare"] {
         let suggestions = suggest(
             &state,
-            "gears",
+            &CatalogPin::resolve(&state, Some("gears"), None)
+                .await
+                .unwrap(),
             DualVar::item(IdWithQuality::new("gear", quality)),
             None,
             0,

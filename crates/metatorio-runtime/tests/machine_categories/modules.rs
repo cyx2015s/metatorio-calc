@@ -385,7 +385,7 @@ fn world_picker_uses_the_committed_recipient_and_real_quality_capacity() {
     let mut row = recipe("override", "plain");
     row["machine"]["quality"] = json!("rare");
     let rt = installed(row, config(1, vec![tower]));
-    let store = rt.context_store(P).unwrap();
+    let store = &*rt.context_arc(P).unwrap();
     for target in [F, U] {
         let row = rt.state().read_scope(P, target).unwrap().row(0).content;
         assert_eq!(

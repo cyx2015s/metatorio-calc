@@ -19,12 +19,13 @@ export const commands = {
 	pickDumpFile: () => __TAURI_INVOKE<string | null>("pick_dump_file"),
 	/**  打开系统目录对话框，选择 Factorio 模组目录。 */
 	pickModDir: () => __TAURI_INVOKE<string | null>("pick_mod_dir"),
-	catalogIndex: (contextId: string) => __TAURI_INVOKE<PublishedCatalog_Serialize>("catalog_index", { contextId }),
+	catalogIndex: (contextId: string, project: CatalogProject | null) => __TAURI_INVOKE<PublishedCatalog_Serialize>("catalog_index", { contextId, project }),
 	editorFacts: (contextId: string, kind: EditorTarget_Deserialize, name: string) => __TAURI_INVOKE<EditorFacts_Serialize | null>("editor_facts", { contextId, kind, name }),
 	prototypeDetail: (contextId: string, kind: string, name: string, provider: string | null) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name, provider }),
 	suggest: (pin: CatalogPin_Deserialize, request: PreviewRequest_Deserialize, resource: Resource_Deserialize, provider: string | null, search: string, offset: number) => __TAURI_INVOKE<SuggestionPage_Serialize>("suggest", { pin, request, resource, provider, search, offset }),
 	naturalSources: (request: PreviewRequest_Deserialize) => __TAURI_INVOKE<Resource_Serialize[]>("natural_sources", { request }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
+	queryProcessEditor: (pin: CatalogPin_Deserialize, provider: string, request: Value) => __TAURI_INVOKE<Value>("query_process_editor", { pin, provider, request }),
 	processPage: (pin: CatalogPin_Deserialize, query: ProcessQuery_Deserialize) => __TAURI_INVOKE<ProcessPage_Serialize>("process_page", { pin, query }),
 	processLookup: (pin: CatalogPin_Deserialize, keys: ProcessKey_Deserialize[]) => __TAURI_INVOKE<ProcessOption_Serialize[]>("process_lookup", { pin, keys }),
 	processValues: (pin: CatalogPin_Deserialize, axis: number, search: string, offset: number) => __TAURI_INVOKE<ProcessValues_Serialize>("process_values", { pin, axis, search, offset }),
@@ -559,15 +560,26 @@ export type CatalogIndex_Serialize = {
 export type CatalogPin = CatalogPin_Serialize | CatalogPin_Deserialize;
 
 export type CatalogPin_Deserialize = {
+	project?: CatalogProject | null,
 	session: string,
 	context_id: string,
 	stamp: CatalogStamp_Deserialize,
 };
 
 export type CatalogPin_Serialize = {
+	project: CatalogProject | null,
 	session: string,
 	context_id: string,
 	stamp: CatalogStamp_Serialize,
+};
+
+/**
+ *  Only a project with extra inputs needs its own process menu. Shared
+ *  prototype information and translations still use the base installation.
+ */
+export type CatalogProject = {
+	id: ProjectId,
+	revision: number,
 };
 
 /**
@@ -1074,11 +1086,11 @@ export type EditGuard = {
 export type EditorDocument = EditorDocument_Serialize | EditorDocument_Deserialize;
 
 export type EditorDocument_Deserialize = {
-	projects: ProjectContent_Deserialize<ProductionTable_Deserialize>[],
+	projects: (ProjectContent_Deserialize<ProductionTable_Deserialize, number>)[],
 };
 
 export type EditorDocument_Serialize = {
-	projects: ProjectContent_Serialize<ProductionTable_Serialize>[],
+	projects: (ProjectContent_Serialize<ProductionTable_Serialize, number>)[],
 };
 
 export type EditorFacts = EditorFacts_Serialize | EditorFacts_Deserialize;
@@ -1288,11 +1300,40 @@ export type ExternalPrice_Serialize = {
  *  Both key and value are opaque strings scoped to the provider revision.
  *  Labels are display data. Missing attributes do not imply a default.
  */
-export type Facet = {
+export type Facet = Facet_Serialize | Facet_Deserialize;
+
+/**
+ *  One selectable attribute of an already expanded operating point.
+ *  Both key and value are opaque strings scoped to the provider revision.
+ *  Labels are display data. Missing attributes do not imply a default.
+ */
+export type Facet_Deserialize = {
 	key: string,
 	label: string,
 	value: string,
 	text: string,
+	/**
+	 *  When present the value names a prototype in this namespace.
+	 *  Localize it like any other selector, without inspecting the key.
+	 */
+	catalog?: string | null,
+};
+
+/**
+ *  One selectable attribute of an already expanded operating point.
+ *  Both key and value are opaque strings scoped to the provider revision.
+ *  Labels are display data. Missing attributes do not imply a default.
+ */
+export type Facet_Serialize = {
+	key: string,
+	label: string,
+	value: string,
+	text: string,
+	/**
+	 *  When present the value names a prototype in this namespace.
+	 *  Localize it like any other selector, without inspecting the key.
+	 */
+	catalog?: string,
 };
 
 /**  Editor data only. The workspace owns file status, tab stamps and close. */
@@ -2925,6 +2966,7 @@ export type ProcessCoverage_Serialize = {
 export type ProcessDirectory = ProcessDirectory_Serialize | ProcessDirectory_Deserialize;
 
 export type ProcessDirectory_Deserialize = {
+	editors: ProcessEditor[],
 	count: number,
 	machines: IdWithQuality[],
 	/**  Declared ports shared by all pages, including circulating resources with zero net flow. */
@@ -2934,12 +2976,19 @@ export type ProcessDirectory_Deserialize = {
 };
 
 export type ProcessDirectory_Serialize = {
+	editors: ProcessEditor[],
 	count: number,
 	machines: IdWithQuality[],
 	/**  Declared ports shared by all pages, including circulating resources with zero net flow. */
 	resources?: ResourceId[],
 	sources: ProcessSource[],
 	axes: ProcessAxis_Serialize[],
+};
+
+export type ProcessEditor = {
+	provider: string,
+	revision: number,
+	label: string,
 };
 
 /**  同一工作点必须满足该来源的全部维度。来源版本、键和值均按原文匹配。 */
@@ -3043,7 +3092,7 @@ export type ProcessOption_Deserialize = {
 	items: IdWithQuality[],
 	fluids: string[],
 	pollutants: string[],
-	facets: Facet[],
+	facets: Facet_Deserialize[],
 };
 
 export type ProcessOption_Serialize = {
@@ -3068,7 +3117,7 @@ export type ProcessOption_Serialize = {
 	items?: IdWithQuality[],
 	fluids?: string[],
 	pollutants?: string[],
-	facets?: Facet[],
+	facets?: Facet_Serialize[],
 };
 
 export type ProcessPage = ProcessPage_Serialize | ProcessPage_Deserialize;
@@ -3106,6 +3155,18 @@ export type ProcessPick_Deserialize = {
 export type ProcessPick_Serialize = {
 	tile?: string,
 } & ProcessKey_Serialize;
+
+export type ProcessPlan = ProcessPlan_Serialize | ProcessPlan_Deserialize;
+
+export type ProcessPlan_Deserialize = {
+	revision: number,
+	input: Value,
+};
+
+export type ProcessPlan_Serialize = {
+	revision: number,
+	input: Value,
+};
 
 export type ProcessQuery = ProcessQuery_Serialize | ProcessQuery_Deserialize;
 
@@ -3409,48 +3470,67 @@ export type ProjectAction = ProjectAction_Serialize | ProjectAction_Deserialize;
 /**  项目身份、结构与原型上下文。字段值使用 [SettingAction]。 */
 export type ProjectAction_Deserialize = ({ "set-name": {
 	name: string,
-} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never } | ({ "add-factory": {
+} }) & { "add-factory"?: never; "clone-scope"?: never; "configure-processes"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never } | ({ "add-factory": {
 	name: string,
-} }) & { "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-scope": {
+} }) & { "clone-scope"?: never; "configure-processes"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-scope": {
 	target: FactoryId,
-} }) & { "add-factory"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-scope": {
+} }) & { "add-factory"?: never; "configure-processes"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-scope": {
 	target: FactoryId,
-} }) & { "add-factory"?: never; "clone-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-scope": {
+} }) & { "add-factory"?: never; "clone-scope"?: never; "configure-processes"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-scope": {
 	target: FactoryId,
 	position: number,
-} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "set-context"?: never; "set-name"?: never } |
+} }) & { "add-factory"?: never; "clone-scope"?: never; "configure-processes"?: never; "remove-scope"?: never; "set-context"?: never; "set-name"?: never } |
+/**  Replace one provider's data without letting a panel overwrite another. */
+({ "configure-processes": {
+	provider: string,
+	/**  Optionally place one fixed point from this plan in the same edit. */
+	install?: [FactoryId, ProcessKey_Deserialize] | null,
+	plan: ProcessPlan_Deserialize | null,
+} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } |
 /**  把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。 */
 ({ "set-context": {
 	context: string | null,
-} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
+} }) & { "add-factory"?: never; "clone-scope"?: never; "configure-processes"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
 
 /**  项目身份、结构与原型上下文。字段值使用 [SettingAction]。 */
 export type ProjectAction_Serialize = ({ "set-name": {
 	name: string,
-} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never } | ({ "add-factory": {
+} }) & { "add-factory"?: never; "clone-scope"?: never; "configure-processes"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never } | ({ "add-factory": {
 	name: string,
-} }) & { "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-scope": {
+} }) & { "clone-scope"?: never; "configure-processes"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-scope": {
 	target: FactoryId,
-} }) & { "add-factory"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-scope": {
+} }) & { "add-factory"?: never; "configure-processes"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-scope": {
 	target: FactoryId,
-} }) & { "add-factory"?: never; "clone-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-scope": {
+} }) & { "add-factory"?: never; "clone-scope"?: never; "configure-processes"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-scope": {
 	target: FactoryId,
 	position: number,
-} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "set-context"?: never; "set-name"?: never } |
+} }) & { "add-factory"?: never; "clone-scope"?: never; "configure-processes"?: never; "remove-scope"?: never; "set-context"?: never; "set-name"?: never } |
+/**  Replace one provider's data without letting a panel overwrite another. */
+({ "configure-processes": {
+	provider: string,
+	/**  Optionally place one fixed point from this plan in the same edit. */
+	install?: [FactoryId, ProcessKey_Serialize],
+	plan: ProcessPlan_Serialize | null,
+} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } |
 /**  把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。 */
 ({ "set-context": {
 	context: string | null,
-} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
+} }) & { "add-factory"?: never; "clone-scope"?: never; "configure-processes"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
 
-export type ProjectContent<T> = ProjectContent_Serialize<T> | ProjectContent_Deserialize<T>;
+export type ProjectContent<T, Plans = ProjectPlans_Serialize | ProjectPlans_Deserialize> = ProjectContent_Serialize<T, Plans> | ProjectContent_Deserialize<T, Plans>;
 
-export type ProjectContent_Deserialize<T> = {
+export type ProjectContent_Deserialize<T, Plans = ProjectPlans_Serialize | ProjectPlans_Deserialize> = {
 	id: ProjectId,
 	name: string,
 	settings: ProjectSettings_Deserialize,
 	planning: PlanningPreferences_Deserialize,
 	/**  该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。 */
 	context_id?: string | null,
+	/**
+	 *  Files carry the inputs. Editor publications carry only a revision so
+	 *  large star maps don't travel over IPC on unrelated edits.
+	 */
+	process_plans?: Plans | null,
 	/**  Factory order is the document order. */
 	scopes: T[],
 	/**  Display-only extensions. Addresses are local to this file's project. */
@@ -3458,13 +3538,18 @@ export type ProjectContent_Deserialize<T> = {
 	inspection_settings?: InspectionSettings,
 };
 
-export type ProjectContent_Serialize<T> = {
+export type ProjectContent_Serialize<T, Plans = ProjectPlans_Serialize | ProjectPlans_Deserialize> = {
 	id: ProjectId,
 	name: string,
 	settings: ProjectSettings_Serialize,
 	planning: PlanningPreferences_Serialize,
 	/**  该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。 */
 	context_id: string | null,
+	/**
+	 *  Files carry the inputs. Editor publications carry only a revision so
+	 *  large star maps don't travel over IPC on unrelated edits.
+	 */
+	process_plans?: Plans,
 	/**  Factory order is the document order. */
 	scopes: T[],
 	/**  Display-only extensions. Addresses are local to this file's project. */
@@ -3489,6 +3574,27 @@ export type ProjectFileOpen_Serialize = {
 };
 
 export type ProjectId = number;
+
+/**
+ *  Stored in the project World, shared with history and background readers.
+ *  Only the authoring inputs travel with a file, never executable code or
+ *  a second set of physical coefficients.
+ */
+export type ProjectPlans = ProjectPlans_Serialize | ProjectPlans_Deserialize;
+
+/**
+ *  Stored in the project World, shared with history and background readers.
+ *  Only the authoring inputs travel with a file, never executable code or
+ *  a second set of physical coefficients.
+ */
+export type ProjectPlans_Deserialize = { [key in string]: ProcessPlan_Deserialize };
+
+/**
+ *  Stored in the project World, shared with history and background readers.
+ *  Only the authoring inputs travel with a file, never executable code or
+ *  a second set of physical coefficients.
+ */
+export type ProjectPlans_Serialize = { [key in string]: ProcessPlan_Serialize };
 
 export type ProjectSettings = ProjectSettings_Serialize | ProjectSettings_Deserialize;
 
@@ -3719,12 +3825,14 @@ export type PublishedCatalog_Deserialize = {
 	session: string,
 	stamp: CatalogStamp_Deserialize,
 	process_menu: ProcessDirectory_Deserialize,
+	project?: CatalogProject | null,
 } & CatalogIndex_Deserialize;
 
 export type PublishedCatalog_Serialize = {
 	session: string,
 	stamp: CatalogStamp_Serialize,
 	process_menu: ProcessDirectory_Serialize,
+	project: CatalogProject | null,
 } & CatalogIndex_Serialize;
 
 export type QualityCalculation = {
@@ -4796,6 +4904,8 @@ export type UnitExpansion_Serialize = {
 	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */
 	reception?: ModuleReception,
 };
+
+export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
 export type ValueTerm = ValueTerm_Serialize | ValueTerm_Deserialize;
 

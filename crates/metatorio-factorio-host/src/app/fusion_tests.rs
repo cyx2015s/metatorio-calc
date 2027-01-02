@@ -27,20 +27,29 @@ async fn fusion_catalog_details_suggestions_and_quality_facts() {
         .install_context("fusion".into(), store)
         .unwrap();
     assert!(
-        suggest(&state, "fusion", DualVar::electricity(), None, 0, 50)
-            .await
-            .unwrap()
-            .into_suggestions()
-            .iter()
-            .any(|s| s.preset.kind
-                == metatorio_core::mechanic::MechanicKind::FusionGenerator.into()
-                && s.preset.fields.contains(
-                    &metatorio_factorio_catalog::preset::MechanicAction::Select(
-                        metatorio_factorio_catalog::preset::SelectionEdit::Machine(
-                            metatorio_core::IdWithQuality::from("g")
-                        )
+        suggest(
+            &state,
+            &CatalogPin::resolve(&state, Some("fusion"), None)
+                .await
+                .unwrap(),
+            DualVar::electricity(),
+            None,
+            0,
+            50
+        )
+        .await
+        .unwrap()
+        .into_suggestions()
+        .iter()
+        .any(|s| s.preset.kind
+            == metatorio_core::mechanic::MechanicKind::FusionGenerator.into()
+            && s.preset.fields.contains(
+                &metatorio_factorio_catalog::preset::MechanicAction::Select(
+                    metatorio_factorio_catalog::preset::SelectionEdit::Machine(
+                        metatorio_core::IdWithQuality::from("g")
                     )
-                ))
+                )
+            ))
     );
     let reactor = prototype_detail(
         &state,

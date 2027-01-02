@@ -45,7 +45,7 @@ fn fixture(state: FactorioEditor) -> (FactoryTools, AnalysisRequest, AppDocument
 
 #[tokio::test]
 async fn desktop_and_mcp_agree_on_actual_deliveries_and_leave_the_project_untouched() {
-    let (mcp, request, before) = fixture(crate::editor());
+    let (mcp, request, before) = fixture(test_client::configured_host(&[se_exposure()]));
     let state = mcp.host.as_ref();
     let report = app::analyze_factory(&mcp.host, "desktop".into(), request.clone())
         .await
@@ -70,10 +70,9 @@ async fn desktop_and_mcp_agree_on_actual_deliveries_and_leave_the_project_untouc
     let point = &result["report"]["result"]["frontier"]["points"][0];
     assert_eq!(point["inspections"].as_array().unwrap().len(), 1);
     let inspection = &point["inspections"][0];
-    assert_eq!(inspection["id"], "se:script-delivery-breakdown");
-    assert_eq!(inspection["facts"][1]["label"], "se-arcosphere · normal");
-    assert!((inspection["facts"][0]["value"].as_f64().unwrap() - 2.).abs() < 1e-6);
-    assert_eq!(point["x"], inspection["facts"][1]["value"]);
+    assert_eq!(inspection["id"], "se:supply-exposure");
+    assert_eq!(point["x"], inspection["facts"][0]["value"]);
+    assert_eq!(point["cost"], inspection["facts"][1]["value"]);
     let args =
         Parameters(serde_json::from_value(json!({"run_id":"summary","request":request})).unwrap());
     let summary = payload(mcp.analyze_factory(args).await.unwrap());
@@ -167,8 +166,8 @@ async fn an_evicted_frontier_cannot_confirm_another_clients_reused_task_name() {
 }
 
 #[tokio::test]
-async fn editing_a_linear_metric_does_not_redefine_the_installed_breakdown() {
-    let (mcp, request, _) = fixture(crate::editor());
+async fn editing_a_linear_metric_does_not_redefine_actual_purchases() {
+    let (mcp, request, _) = fixture(test_client::configured_host(&[se_exposure()]));
     let mut request = serde_json::to_value(request).unwrap();
     request["query"]["frontier"]["x"] = json!({"linear":{
         "version":1, "id":"se:script-deliveries", "label":"SE 脚本产物外供",
@@ -185,8 +184,7 @@ async fn editing_a_linear_metric_does_not_redefine_the_installed_breakdown() {
     let point = &response["report"]["result"]["frontier"]["points"][0];
     assert_eq!(point["x"], 4.);
     let detail = &point["inspections"][0];
-    assert_eq!(detail["id"], "se:script-delivery-breakdown");
-    assert!(detail["title"].as_str().unwrap().contains("内置"));
+    assert_eq!(detail["id"], "se:supply-exposure");
     assert_eq!(detail["facts"][0]["unit"], "件/s");
     assert_eq!(detail["facts"][0]["value"], 2.);
 }
@@ -256,159 +254,6 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
     }
 }
 
-/// Set METATORIO_SE_CONTEXT to the installed context directory and
-/// METATORIO_SE_RESULTS to the output of the space_exploration example.
-/// This test never opens the user's project in the running app.
-#[cfg(feature = "highs")]
-#[tokio::test]
-#[ignore = "requires a Space Exploration dump and the matching example output"]
-async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
-    use metatorio_factorio_engine::analysis::{AnalysisQuery, AnalysisResult};
-    use metatorio_factorio_model::budget::Indicator;
-    use std::{env, fs, path::PathBuf};
-    let ctx = PathBuf::from(env::var_os("METATORIO_SE_CONTEXT").unwrap());
-    let out = PathBuf::from(env::var_os("METATORIO_SE_RESULTS").unwrap());
-    let read = |path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();
-    let id = read(ctx.join("context.json"))["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let prices = read(out.join("prices-3.json"));
-    let charged = prices["result"]["recipe-loss"]["cost"].as_f64().unwrap();
-    let state = crate::editor();
-    let original = {
-        let dump = read(ctx.join("data-raw-dump.json"));
-        let mut rt = state.test_runtime().lock().unwrap();
-        rt.install_context(id.clone(), PrototypeStore::load(&dump).unwrap())
-            .unwrap();
-        rt.load_document_file(out.join("script-inputs.metatorio"))
-            .unwrap();
-        rt.state().read_snapshot()
-    };
-    let project = original.project_rows().next().unwrap();
-    assert_eq!(project.context_id(), Some(id.as_str()));
-    let (factory_id, factory) = project.factories().next().unwrap();
-    assert_eq!(factory.target_count(), 28);
-    let request = AnalysisRequest {
-        project: project.id(),
-        scope: factory_id,
-        candidates: false,
-        query: AnalysisQuery::Frontier {
-            x: Indicator::Cost,
-            y: factory.budgets()[0].metric.clone(),
-            budgets: factory.budgets().to_vec(),
-            budget: 32,
-            tolerance: 1e-6,
-        },
-    };
-    let mcp = FactoryTools::new(Arc::new(state));
-    let desktop = app::analyze_factory(&mcp.host, "direct".into(), request.clone())
-        .await
-        .unwrap()
-        .report;
-    let AnalysisResult::Frontier(frontier) = &desktop.result else {
-        unreachable!()
-    };
-    let point = &frontier.points[0];
-    let totals = &point.inspections[1];
-    assert_eq!(totals.id, "se:script-delivery-breakdown");
-    let quantity = totals.facts[0].value;
-    let items: f64 = totals.facts.iter().skip(1).map(|f| f.value).sum();
-    assert!(quantity > 0.);
-    for measured in [
-        items,
-        point.y,
-        point.limits[0].value,
-        point.limits[0].charge / 100.,
-    ] {
-        assert!(
-            (measured - quantity).abs() < 1e-7,
-            "{measured} vs {quantity}"
-        );
-    }
-    assert!(
-        (point.cost - charged).abs() < 1e-5,
-        "{} vs {charged}",
-        point.cost
-    );
-    let request = Parameters(
-        serde_json::from_value(json!({
-            "request":request,"run_id":"se","point":0,"limit":1
-        }))
-        .unwrap(),
-    );
-    let summary = payload(mcp.analyze_factory(request).await.unwrap());
-    assert_eq!(
-        summary["report"]["result"]["frontier"]["points"][0]["inspections"][0]["id"],
-        "factory:equipment"
-    );
-    let page = Parameters(
-        serde_json::from_value(json!({
-            "run_id":"se","frontier_ticket":summary["frontier_ticket"],"index":0,"offset":1,"limit":1
-        }))
-        .unwrap(),
-    );
-    let result = payload(mcp.inspect_frontier(page).await.unwrap());
-    assert_eq!(
-        serde_json::to_value(totals).unwrap(),
-        result["point"]["inspections"][0]
-    );
-    let same = app::inspect_frontier(
-        mcp.host.as_ref(),
-        &analysis_job("se").unwrap(),
-        summary["frontier_ticket"].as_str().unwrap(),
-        0,
-    )
-    .unwrap();
-    assert_eq!(
-        serde_json::to_value(&same.inspections).unwrap(),
-        serde_json::to_value(&point.inspections).unwrap()
-    );
-    assert_eq!(
-        export_for_comparison(mcp.host.as_ref()),
-        original.export_document()
-    );
-    let mut published = desktop.clone();
-    metatorio_bundle::BUNDLED
-        .inspectors([se_exposure()])
-        .unwrap()
-        .inspect(factory_id, false, &mut published)
-        .unwrap();
-    let AnalysisResult::Frontier(scripted) = &published.result else {
-        unreachable!()
-    };
-    assert_eq!(scripted.points.len(), frontier.points.len());
-    for (p, original) in scripted.points.iter().zip(&frontier.points) {
-        assert_eq!(p.cost, original.cost);
-        let script = p.inspections.iter().find(|i| i.id == "se:supply-exposure");
-        let native = p
-            .inspections
-            .iter()
-            .find(|i| i.id == "se:script-delivery-breakdown");
-        assert_eq!(native.is_some(), script.is_some());
-        if let (Some(script), Some(native)) = (script, native) {
-            let qty = native.facts[0].value;
-            let max = native.facts[1..].iter().map(|f| f.value).fold(0., f64::max);
-            assert_eq!(script.facts.len(), 4, "{:?}", script.notes);
-            assert!((script.facts[0].value - qty).abs() < 1e-10);
-            assert!((script.facts[3].value - 100. * max / qty).abs() < 1e-10);
-            eprintln!(
-                "Lua {:.9}/s purchased for {:.9}, largest share {:.5}%",
-                qty, script.facts[1].value, script.facts[3].value
-            );
-        }
-    }
-    eprintln!(
-        "SE {} activities, {} targets, {} points, cost {:.9}, script deliveries {:.9}, charge {:.9}",
-        factory.len(),
-        factory.target_count(),
-        frontier.points.len(),
-        point.cost,
-        quantity,
-        point.limits[0].charge
-    );
-}
-
 fn se_exposure() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../example/extensions/se-exposure.json")
@@ -427,7 +272,7 @@ async fn a_script_can_inspect_only_the_actual_purchases() {
     let result = payload(mcp.analyze_factory(args).await.unwrap());
     assert_eq!(result["report"], serde_json::to_value(&report).unwrap());
     let point = &result["report"]["result"]["frontier"]["points"][0];
-    let script = &point["inspections"][1];
+    let script = &point["inspections"][0];
     assert_eq!(script["id"], "se:supply-exposure");
     assert_eq!(script["facts"][0]["value"], 2.);
     assert_eq!(script["facts"][1]["value"], 14.);
@@ -466,7 +311,7 @@ async fn a_script_can_inspect_only_the_actual_purchases() {
     let AnalysisResult::Frontier(frontier) = &report.result else {
         unreachable!()
     };
-    let script = &frontier.points[0].inspections[1];
+    let script = &frontier.points[0].inspections[0];
     assert_eq!(
         script.facts.iter().map(|f| f.value).collect::<Vec<_>>(),
         [8., 17., 2., 75.]
@@ -529,12 +374,7 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
         };
         let point = &frontier.points[0];
         assert_eq!(point.cost, 14.);
-        assert!(
-            point
-                .inspections
-                .iter()
-                .any(|i| i.id == "se:script-delivery-breakdown")
-        );
+        assert_eq!(point.supplies[0].amount, 2.);
         let error = point.inspections.iter().find(|i| i.id == id).unwrap();
         assert!(error.facts.is_empty());
         assert!(error.notes[0].contains(reason), "{:?}", error.notes);

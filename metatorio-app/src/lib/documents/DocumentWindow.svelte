@@ -178,14 +178,14 @@
 
 {#if exit.question}
   {@const question = exit.question}
-  <dialog class="confirm" aria-label={question.updating ? "确认更新" : "确认退出"} use:show
+  <dialog class="confirm" aria-label={"确认" + question.action} use:show
     oncancel={e => { e.preventDefault(); question.answer(false); }}>
-    <h3>{question.updating ? "放弃修改并安装更新？" : "放弃修改并关闭窗口？"}</h3>
+    <h3>{question.action === "更新" ? "放弃修改并安装更新？" : question.action === "重启" ? "放弃修改并重启？" : "放弃修改并关闭窗口？"}</h3>
     <p>以下内容有未保存的修改或未应用的草稿。要保留这些内容，请先继续编辑，保存工程。</p>
     <ul>{#each question.unsaved as title}<li>{title}</li>{/each}</ul>
     <footer>
       <button class="btn primary" onclick={() => question.answer(false)}>继续编辑</button>
-      <button class="btn" onclick={() => question.answer(true)}>{question.updating ? "放弃并更新" : "放弃并退出"}</button>
+      <button class="btn" onclick={() => question.answer(true)}>放弃并{question.action}</button>
     </footer>
   </dialog>
 {/if}

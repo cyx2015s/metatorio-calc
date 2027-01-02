@@ -33,6 +33,7 @@
     "test:rich-text-browser": "node tests/rich-text-browser.cjs",
     "test:labels": "node --test tests/display-labels.test.mjs",
     "test:labels-browser": "node tests/localized-labels-browser.cjs",
+    "test:se-logistics-browser": "node tests/se-logistics-browser.cjs",
     "test:process-tiles-browser": "node tests/process-tiles-browser.cjs",
     "test:plating-browser": "node tests/plating-browser.cjs",
     "test:selector-browser": "node tests/selector-session-browser.cjs",
@@ -62,8 +63,8 @@
     "test:topbar-browser": "node tests/topbar-browser.cjs",
     "test:first-run-browser": "node tests/first-run-browser.cjs",
     "test:layout": "node tests/mechanic-layout.cjs",
-    "bindings": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib bindings::tests::export_frontend_bindings -- --exact --ignored",
-    "bindings:check": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib bindings::tests::bindings_are_current -- --exact"
+    "bindings": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features space-exploration --lib bindings::tests::export_frontend_bindings -- --exact --ignored",
+    "bindings:check": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features space-exploration --lib bindings::tests::bindings_are_current -- --exact"
   },
   "license": "MIT",
   "dependencies": {

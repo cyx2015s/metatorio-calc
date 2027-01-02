@@ -106,12 +106,13 @@ impl FrozenProcess {
     /// and their qualities are checked with the table's own catalog.
     pub fn check_instance(
         &self,
+        store: &PrototypeStore,
         host: Option<&Location>,
         machine: Option<&IdWithQuality>,
         item: Option<&IdWithQuality>,
         peer: Option<&Location>,
     ) -> Result<(), String> {
-        self.check_site(host)?;
+        self.check_site(store, host)?;
         if !self.matches_roles(machine, item, peer) {
             return Err("所选设备、物品或对端与生产方式不符".into());
         }
@@ -222,9 +223,8 @@ impl FrozenProcess {
     ) -> Option<Location> {
         let device = self.machine().and_then(|m| store.entity(&m.id));
         Location::catalog(store).find(|site| {
-            site != wanted && self.check_site(Some(site)).is_ok() && {
-                let (planet, surface) = site.environment();
-                crate::planet::BuildSite::new(store, planet, surface, false)
+            site != wanted && self.check_site(store, Some(site)).is_ok() && {
+                crate::planet::BuildSite::at(store, site, false)
                     .permits_installation(device, self.required_tile().or(tile))
             }
         })
@@ -258,7 +258,7 @@ impl FrozenProcess {
             placed: None,
         };
         if !self.needs_item() && !self.needs_tile() && self.addressed_ports().is_empty() {
-            if request.dimensions.is_empty() && self.check_site(site).is_ok() {
+            if request.dimensions.is_empty() && self.check_site(store, site).is_ok() {
                 proposal.host = site;
                 visit(proposal);
             }
@@ -283,7 +283,7 @@ impl FrozenProcess {
             }
         }
 
-        let at_site = self.check_site(site).is_ok();
+        let at_site = self.check_site(store, site).is_ok();
         let relative = relative && at_site;
         let Some(rule) = self.route() else {
             let mut offer = |tile: Option<&str>, local: bool| {

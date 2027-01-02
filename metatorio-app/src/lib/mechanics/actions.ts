@@ -36,6 +36,7 @@ export interface MechanicEditorHost {
   select(request: SelectorRequest): void;
   confirm(request: ConfirmState): void;
   notice(message: string): void;
+  processEditor?(key: ProcessOption["process"]): {label:string; open:()=>void} | undefined;
 }
 
 /** The same effective capacity is used by the picker, menu and clipboard. */
@@ -389,6 +390,6 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
   const setLocation = async (id: MechanicId, location: Location | undefined, expected: EditGuard) => {
     return runtime.send(scopeMessage(scope, {'set-mechanic-location': {mechanic: id, location: location ?? null}}), expected);
   };
-  return {commands, pick, create, beginProcess, pickFuel, launchSilos, loadPorts, setLocation, cancelPending};
+  return {commands, processEditor:ui.processEditor, pick, create, beginProcess, pickFuel, launchSilos, loadPorts, setLocation, cancelPending};
 }
 export type MechanicActions = ReturnType<typeof createMechanicActions>;

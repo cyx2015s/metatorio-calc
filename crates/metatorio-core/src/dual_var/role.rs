@@ -164,6 +164,9 @@ pub struct HeatAt {
 pub struct Electricity;
 
 impl Role for Electricity {
+    fn device_port(&self, _: &PrototypeCatalog, _: f64) -> bool {
+        true
+    }
     type State = ();
     fn is_energy(&self) -> bool {
         true
@@ -209,6 +212,9 @@ impl Role for HeatSupply {
     }
 }
 impl Role for HeatAt {
+    fn device_port(&self, _: &PrototypeCatalog, _: f64) -> bool {
+        self.temperature.0.is_finite() && self.temperature.0 > 0.
+    }
     type State = HeatTemperature;
     fn is_energy(&self) -> bool {
         true

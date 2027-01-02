@@ -48,6 +48,7 @@ pub fn raw(
         .env("HOME", &data)
         .env("APPDATA", &data)
         .env("XDG_DATA_HOME", &data)
+        .env_remove("METATORIO_PLUGINS_FILE")
         .env_remove(metatorio_games::PROVIDERS);
     // The CLI can be built without a workspace. Never let a test install
     // local code from the user's profile, including in that configuration.

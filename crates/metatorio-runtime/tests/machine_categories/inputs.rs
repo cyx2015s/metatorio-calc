@@ -374,7 +374,7 @@ fn generator_preview_sees_the_fields_which_will_disappear() {
         let id = scope.row(0).id;
         let action = Select(SelectionEdit::Machine("wheel".into()));
         let trial = scope
-            .preview_local_edit(rt.context_store(P).unwrap(), id, action.clone())
+            .preview_local_edit(&*rt.context_arc(P).unwrap(), id, action.clone())
             .unwrap();
         assert_eq!(trial.cleared_fields, ["工作流体", "输入温度"]);
         assert!(trial.issues.is_empty(), "{trial:?}");
@@ -475,7 +475,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
         let ore = before.scope(P, target).unwrap().row(0).content;
         let choices = |field: Pick| {
             field
-                .options(rt.context_store(P).unwrap(), ore)
+                .options(&*rt.context_arc(P).unwrap(), ore)
                 .unwrap()
                 .unwrap()
         };
@@ -503,7 +503,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
         };
         assert!(names.iter().any(|name| name == "crude-oil"), "{names:?}");
         let scope = before.scope(P, target).unwrap();
-        let store = rt.context_store(P).unwrap();
+        let store = &*rt.context_arc(P).unwrap();
         let id = scope.row(0).id;
         let preview = |action| {
             scope.inspect_local_edit(store, id, action, |old, row| {
@@ -565,7 +565,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
     );
     assert_eq!(
         Pick::Prototype(metatorio_factorio_catalog::preset::PrototypeRole::Resource)
-            .options(rt.context_store(P).unwrap(), first_row(&rt))
+            .options(&*rt.context_arc(P).unwrap(), first_row(&rt))
             .unwrap(),
         Some(Choices::Prototype {
             role: metatorio_factorio_catalog::preset::PrototypeRole::Resource,
@@ -590,7 +590,7 @@ fn explicit_pin_and_device_default_are_distinct_and_only_a_valid_default_can_be_
             .unwrap();
         let rows = rt.state().read_scope(P, target).unwrap();
         let row = rows.row(0);
-        let store = rt.context_store(P).unwrap();
+        let store = &*rt.context_arc(P).unwrap();
         let options = MechanicPicker::Prototype(Fluid)
             .options(store, row.content)
             .unwrap();
@@ -637,7 +637,7 @@ fn a_working_fluid_picker_preserves_the_heat_grade_until_the_user_resets_it() {
         let mut rt = game(json!({"type":"fluid-heat","fluid":"steam","temperature":165}));
         let offered = |rt: &Runtime| {
             let row = rt.state().read_scope(P, target).unwrap().row(0);
-            let store = rt.context_store(P).unwrap();
+            let store = &*rt.context_arc(P).unwrap();
             let Some(validate::MechanicOptions::Prototype { names, .. }) =
                 MechanicPicker::Prototype(Fluid)
                     .options(store, row.content)

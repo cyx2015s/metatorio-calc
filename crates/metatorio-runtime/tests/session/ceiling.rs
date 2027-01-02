@@ -272,7 +272,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
             r.install_context("game".into(), game()).unwrap();
             let effective = |r: &Runtime| {
                 r.state()
-                    .resolved_inputs(P, None, r.context_store(P).unwrap())
+                    .resolved_inputs(P, None, &*r.context_arc(P).unwrap())
                     .unwrap()
                     .settings
                     .quality_limit

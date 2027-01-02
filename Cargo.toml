@@ -37,6 +37,7 @@ members = [
     "crates/metatorio-factorio-network",
     "crates/metatorio-extensions",
     "crates/metatorio-bundle",
+    "plugins/space-exploration",
     "crates/metatorio-icons",
     "crates/metatorio-factorio-mcp",
     "crates/metatorio-factorio-host",
@@ -66,6 +67,7 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+metatorio-factorio-se = { path = "plugins/space-exploration" }
 metatorio-factorio-engine = { path = "crates/metatorio-factorio-engine" }
 metatorio-factorio-model = { path = "crates/metatorio-factorio-model" }
 metatorio-factorio-candidates = { path = "crates/metatorio-factorio-candidates" }

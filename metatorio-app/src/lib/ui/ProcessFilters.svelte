@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { processSource } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
   import { processCoverage } from "$lib/runtime/client";
   import ProcessAxis from "./ProcessAxis.svelte";
@@ -93,7 +94,7 @@
       {#each result.current as { source, selectors, count, incompatible } (source)}
         {#if !incompatible}
           <fieldset disabled={blocked}>
-            <legend>{source.provider} @{source.revision}</legend>
+            <legend>{processSource(source)}</legend>
             {#each selectors as { axis, index, selected, label } (axis.key)}
               <ProcessAxis {axis} {index} {label} {selected} all="不限"
                 choose={choice => change(editFilter(rules, source, axis.key, choice?.value ?? null))} />

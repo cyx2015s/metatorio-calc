@@ -74,7 +74,7 @@ fn material(
 ) -> Result<(), String> {
     if let Some(key) = m.components().process {
         let mode = key.get(ctx.prototype)?;
-        mode.check_site(host)?;
+        mode.check_site(ctx.prototype, host)?;
         // The table pass observes the actual bound net of parameterized
         // rows. Its fixed legs alone can have a different sign.
         if !mode.has_project_ports() {

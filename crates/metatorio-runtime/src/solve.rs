@@ -5,6 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 
 mod access;
 mod answer;
+mod catalog;
 pub use answer::ScopedSolution;
 mod calculation;
 use metatorio_core::PlanColumn;
@@ -128,7 +129,7 @@ impl InstalledContext {
 /// Non-owning cache key for the store installed by `Runtime::install_context`.
 /// Each install gets its own outer Arc, even for clones of a sealed catalog.
 /// Provider changes and default-context switches have separate generations.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct StoreIdentity(std::sync::Weak<PrototypeStore>);
 
 impl StoreIdentity {
@@ -163,6 +164,7 @@ pub struct Runtime {
     /// 上下文 id → 原型仓库。用 `Arc` 持有，使「取快照去锁外求解」是
     /// O(1) 的指针拷贝，而不是克隆数百 MB 的 store。
     contexts: HashMap<String, InstalledContext>,
+    project_catalogs: catalog::Cache,
     active_context: Option<String>,
     active_generation: u64,
     // Pinned drafts must notice an offline -> installed -> offline cycle
@@ -210,6 +212,7 @@ impl Runtime {
             state,
             session: Default::default(),
             contexts: HashMap::new(),
+            project_catalogs: Default::default(),
             active_context: None,
             active_generation: 0,
             removed_generations: HashMap::new(),
@@ -339,9 +342,15 @@ impl Runtime {
             // Resolve its pinned catalog against the same live installation.
             let active = self.active_context.as_deref();
             let contexts = &self.contexts;
-            return self.state.step_history(project, action, |pinned| {
-                let id = pinned.or(active)?;
-                contexts.get(id).map(|installed| installed.store.as_ref())
+            let catalogs = &self.project_catalogs;
+            return self.state.step_history(project, action, |restored| {
+                let id = restored.context_id().or(active)?;
+                let base = contexts.get(id)?.store.clone();
+                // Broken or absent installations never prevent undo. They
+                // cannot supply a verified implicit quality for this step.
+                catalogs
+                    .resolve(restored.id(), base, restored.process_plans())
+                    .ok()
             });
         }
         if let AppMessage::Settings {
@@ -378,6 +387,13 @@ impl Runtime {
                     "默认里程碑",
                 );
         }
+        if let AppMessage::Project {
+            project,
+            action: ProjectAction::ConfigureProcesses { .. },
+        } = &message
+        {
+            return self.configure(*project, message);
+        }
         if let Some(task) = self.best_modules_task(&message) {
             return task?.resolve()?.commit(self);
         }
@@ -392,14 +408,18 @@ impl Runtime {
                 .and_then(|id| self.context_arc_by_id(id)),
             AppMessage::Project {
                 action: ProjectAction::SetContext { context },
-                ..
+                project,
             } => context
                 .as_deref()
                 .or(self.active_context())
-                .and_then(|id| self.context_arc_by_id(id)),
+                .and_then(|id| self.context_arc_by_id(id))
+                .map(|base| self.project_store(*project, base))
+                .transpose()?,
             _ => message
                 .project()
-                .and_then(|project| self.context_arc(project).ok()),
+                .filter(|p| self.context_generation(*p).is_some())
+                .map(|p| self.context_arc(p))
+                .transpose()?,
         };
         self.state
             .dispatch_in(message, store.as_deref(), self.active_context.as_deref())
@@ -416,6 +436,7 @@ impl Runtime {
             .map_err(RuntimeError::InvalidValue)?;
         let store = Arc::new(prototype);
         let generation = self.next_context_epoch();
+        self.project_catalogs.clear();
         self.removed_generations.remove(&context_id);
         self.contexts
             .insert(context_id, InstalledContext { store, generation });
@@ -425,6 +446,9 @@ impl Runtime {
     /// 从内存移除指定上下文的仓库（不影响磁盘缓存）。
     pub fn remove_context(&mut self, context_id: &str) {
         let removed = self.contexts.remove(context_id).is_some();
+        if removed {
+            self.project_catalogs.clear();
+        }
         let active = self.active_context.as_deref() == Some(context_id);
         if !removed && !active {
             return;
@@ -532,8 +556,10 @@ impl Runtime {
         for (project, binding) in self.state.project_bindings() {
             if let Ok((_, installed, generation)) = self.installed(binding) {
                 online.push((project, generation));
-                if installed.store.quality_order().len() > 1 {
-                    qualities.push((project, Arc::clone(&installed.store)));
+                if installed.store.quality_order().len() > 1
+                    && let Ok(store) = self.project_store(project, installed.store.clone())
+                {
+                    qualities.push((project, store));
                 }
             } else {
                 offline.push((project, self.offline_generation(binding)));
@@ -570,18 +596,6 @@ impl Runtime {
         self.installed(self.state.project_context(project).ok()?)
             .ok()
             .map(|(_, _, generation)| generation)
-    }
-
-    /// 解析项目对应的原型仓库：优先使用项目固定上下文，其次回落到激活上下文。
-    pub fn context_store(&self, project_id: ProjectId) -> Result<&PrototypeStore, RuntimeError> {
-        let (_, installed, _) = self.installed(self.state.project_context(project_id)?)?;
-        Ok(&installed.store)
-    }
-
-    /// 解析项目对应的原型仓库 `Arc`（便于构造无锁快照）。
-    pub fn context_arc(&self, project_id: ProjectId) -> Result<Arc<PrototypeStore>, RuntimeError> {
-        let (_, installed, _) = self.installed(self.state.project_context(project_id)?)?;
-        Ok(installed.store.clone())
     }
 
     /// 计算并缓存项目的可达性结果（选择器过滤 / 自动规划过滤共用）。
@@ -641,9 +655,12 @@ impl Runtime {
         project: ProjectId,
         target: FactoryId,
     ) -> Result<metatorio_factorio_project::ResolvedSettings, RuntimeError> {
-        match self.context_store(project) {
-            Ok(store) => self.state.resolved_inputs(project, Some(target), store),
-            Err(_) => self.state.resolved_settings(project, Some(target)),
+        match self.context_generation(project) {
+            Some(_) => {
+                self.state
+                    .resolved_inputs(project, Some(target), &*self.context_arc(project)?)
+            }
+            None => self.state.resolved_settings(project, Some(target)),
         }
     }
 
@@ -665,10 +682,14 @@ impl Runtime {
         project: ProjectId,
         target: Option<FactoryId>,
     ) -> impl FnOnce() -> Result<Option<String>, RuntimeError> + Send + use<> {
-        let source = self.state.project_context(project).map(|binding| {
+        let source = self.state.project_context(project).and_then(|binding| {
             self.installed(binding)
                 .ok()
-                .map(|(_, context, _)| (self.state.read_snapshot(), context.store.clone()))
+                .map(|(_, context, _)| {
+                    self.project_store(project, context.store.clone())
+                        .map(|store| (self.state.read_snapshot(), store))
+                })
+                .transpose()
         });
         move || {
             let Some((snapshot, store)) = source? else {

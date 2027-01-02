@@ -151,13 +151,13 @@ impl FrozenProcess {
 }
 
 /// A shortlist scores names, never deduplicates operating points.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Sources {
     pinned: AIndexMap<String, Families>,
     open: Families,
 }
 type Families = AIndexMap<String, Equipment>;
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Equipment(AIndexMap<String, AIndexMap<String, Vec<usize>>>);
 
 impl Sources {

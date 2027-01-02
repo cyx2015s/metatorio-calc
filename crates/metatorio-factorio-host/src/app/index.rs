@@ -69,6 +69,7 @@ pub struct PublishedCatalog {
     pub session: String,
     pub stamp: CatalogStamp,
     pub process_menu: ProcessDirectory,
+    pub project: Option<CatalogProject>,
     #[serde(flatten)]
     pub index: CatalogIndex,
 }

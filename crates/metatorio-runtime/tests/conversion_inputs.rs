@@ -198,7 +198,7 @@ fn heat_edits_and_previews_share_the_grade_check_before_commit() {
     let mut rt = runtime();
     let f = rt.factory_snapshot(P, F).unwrap();
     f.publish(&mut rt, &[heat("cold", -6)]).unwrap();
-    let store = rt.context_store(P).unwrap().clone();
+    let store = rt.context_arc(P).unwrap().as_ref().clone();
     let before = rt.state().read_snapshot();
     let scope = F;
     let view = before.scope(P, scope).unwrap();
@@ -266,7 +266,7 @@ fn natural_expiry_is_a_sink_but_triggers_are_not_automatic_waste_disposal() {
 
 #[test]
 fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
-    let store = runtime().context_store(P).unwrap().clone();
+    let store = runtime().context_arc(P).unwrap().as_ref().clone();
     let mut project = metatorio_factorio_project::ProjectDocument {
         id: P,
         context_id: Some("game".into()),

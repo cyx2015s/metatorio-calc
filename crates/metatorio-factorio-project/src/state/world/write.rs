@@ -108,6 +108,97 @@ impl Edit<'_> {
         Ok(true)
     }
 
+    /// Staged by the runtime against the same base catalog that will be
+    /// used after commit. Clearing the final source also removes the component.
+    pub(in crate::state) fn configure_processes(
+        &mut self,
+        id: Entity,
+        provider: &str,
+        plan: Option<metatorio_factorio_catalog::processes::ProcessPlan>,
+        store: &PrototypeStore,
+    ) -> Result<bool, RuntimeError> {
+        let previous = self
+            .ecs()
+            .get::<rows::ProjectPlans>(id)
+            .cloned()
+            .unwrap_or_default();
+        let next = previous
+            .with(provider.to_owned(), plan)
+            .map_err(RuntimeError::InvalidValue)?;
+        if previous.same_instance(&next) {
+            return Ok(false);
+        }
+        let installed = store.resource::<rows::ProjectPlans>();
+        if !next.is_empty() && installed != Some(&next) {
+            return Err(RuntimeError::InvalidOperation(
+                "请先使用项目绑定的原型编译生产扩展",
+            ));
+        }
+        // The panel does not own other factories. Never publish a new
+        // inventory which orphans their rows, dormant orders or budgets.
+        if previous.get(provider).is_some() {
+            let modes = metatorio_core::Processes::active(store);
+            let w = self.ecs();
+            for (_, owner) in scope_nodes(w, id) {
+                let scope = read::ReadScope::at(&self.world, owner);
+                let default = scope.factory_environment().default_location();
+                let check = |location: &Location| {
+                    if let Some(key) = location.custom_id()
+                        && key.namespace() == provider
+                        && !modes.knows_site(key)
+                    {
+                        return Err(RuntimeError::InvalidValue(format!(
+                            "工厂「{}」仍在使用地点 {location}，请保留该站点或先移除相关引用",
+                            scope.name()
+                        )));
+                    }
+                    Ok(())
+                };
+                for (position, row) in scope.rows().enumerate() {
+                    let fields = row.content;
+                    for site in row.location.into_iter().chain(fields.peer) {
+                        check(site)?;
+                    }
+                    if fields.process.is_some_and(|k| k.provider == provider) {
+                        metatorio_core::expand::validate_instance(
+                            store,
+                            fields,
+                            row.location.or(default.as_ref()),
+                        )
+                        .map_err(|reason| {
+                            RuntimeError::InvalidValue(format!(
+                                "工厂「{}」的第 {} 行仍在使用该生产方式，请先调整该行。{reason}",
+                                scope.name(),
+                                position + 1
+                            ))
+                        })?;
+                    }
+                }
+                for entry in nodes::<ExternalInputId>(w, owner)
+                    .chain(nodes::<TargetId>(w, owner))
+                    .chain(
+                        nodes::<TargetExpressionId>(w, owner)
+                            .flat_map(|e| nodes::<TargetTermId>(w, e)),
+                    )
+                {
+                    if let Some(site) = &part::<metatorio_core::Resource>(w, entry).location {
+                        check(site)?;
+                    }
+                }
+                for site in scope.budgets().iter().flat_map(|b| b.metric.locations()) {
+                    check(site)?;
+                }
+            }
+        }
+        if let Some(compiled) = installed.filter(|_| !next.is_empty()) {
+            self.world.w.insert(id, compiled.clone());
+        } else {
+            self.world.w.remove::<rows::ProjectPlans>(id);
+        }
+        invalidate(&mut self.world.w, id, self.rev);
+        Ok(true)
+    }
+
     pub(in crate::state) fn set_context(
         &mut self,
         p: ProjectId,
@@ -156,6 +247,7 @@ impl Edit<'_> {
                         if site(row).is_none() {
                             let fields = content(row);
                             mode.check_instance(
+                                store,
                                 default.as_ref(),
                                 fields.machine,
                                 fields.item,

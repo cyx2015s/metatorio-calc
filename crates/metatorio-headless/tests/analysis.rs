@@ -57,11 +57,15 @@ fn scoped_read_only_scripts_can_run_without_a_host_or_production_adapters() {
         assert_eq!(frontier["pending"], 0);
         let point = &frontier["points"][0];
         let scripts = &point["inspections"];
-        assert_eq!(scripts[0]["id"], "se:script-delivery-breakdown");
-        assert_eq!(scripts[1]["id"], "se:supply-exposure");
+        let purchases = scripts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "se:supply-exposure")
+            .unwrap();
         let mut values = vec![point["cost"].as_f64().unwrap()];
         values.extend(
-            scripts[1]["facts"]
+            purchases["facts"]
                 .as_array()
                 .unwrap()
                 .iter()

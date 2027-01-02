@@ -13,43 +13,129 @@ pub use suggestions::*;
 
 use metatorio_runtime::suggestion::PAGE;
 
+/// Only a project with extra inputs needs its own process menu. Shared
+/// prototype information and translations still use the base installation.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogProject {
+    pub id: ProjectId,
+    pub revision: u64,
+}
+
+impl CatalogProject {
+    pub(super) fn check(self, runtime: &Runtime, context: &str) -> Result<(), String> {
+        let row = runtime.state().read_project(self.id).ok_or("项目已关闭")?;
+        if row.context_id().or(runtime.active_context()) != Some(context)
+            || row.process_revision() != Some(self.revision)
+        {
+            return Err("项目的生产方式已更改，请重新选择".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn for_project(
+    state: &FactorioEditor,
+    id: &str,
+    base: Arc<PrototypeStore>,
+    project: Option<CatalogProject>,
+) -> Result<Arc<PrototypeStore>, String> {
+    let Some(project) = project else {
+        return Ok(base);
+    };
+    with_runtime(state, |runtime| {
+        check_store(runtime, id, &StoreIdentity::of(&base))?;
+        project.check(runtime, id)?;
+        runtime.context_arc(project.id).map_err(|e| e.to_string())
+    })
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Deserialize)]
 pub struct CatalogPin {
+    pub project: Option<CatalogProject>,
     pub session: String,
     pub context_id: String,
     pub stamp: CatalogStamp,
+}
+
+impl CatalogPin {
+    /// Resolve the same installation and per-project overlay that the desktop publishes,
+    /// without materializing the entire prototype index for an MCP page.
+    pub async fn resolve(
+        state: &FactorioEditor,
+        requested: Option<&str>,
+        project: Option<ProjectId>,
+    ) -> Result<Self, String> {
+        let (context_id, project) = if let Some(id) = project {
+            with_runtime(state, |runtime| {
+                let row = runtime.state().read_project(id).ok_or("项目已关闭")?;
+                let context = row
+                    .context_id()
+                    .or(runtime.active_context())
+                    .ok_or("项目没有可用的游戏数据")?;
+                if requested
+                    .map(str::trim)
+                    .is_some_and(|name| !name.is_empty() && name != context)
+                {
+                    return Err("项目与指定的游戏数据不匹配".into());
+                }
+                Ok((
+                    context.to_owned(),
+                    row.process_revision()
+                        .map(|revision| CatalogProject { id, revision }),
+                ))
+            })?
+        } else {
+            (resolve_context_id(state, requested)?, None)
+        };
+        let store = context_store_arc(state, &context_id).await?;
+        let slot = Slot::for_store(state, &context_id, &store)?;
+        let (session, stamp) = slot.identity(state, project)?;
+        Ok(Self {
+            session,
+            context_id,
+            project,
+            stamp,
+        })
+    }
+}
+
+/// Read-only worksheet calls use the same pin as the installed choices.
+pub async fn query_process_editor(
+    state: &FactorioEditor,
+    pin: CatalogPin,
+    provider: String,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    read_catalog(state, &pin, move |store, _| {
+        metatorio_factorio_catalog::processes::query_editor(store, &provider, request)
+    })
+    .await
 }
 
 /// Pin before reading any offset. Check again after working off-lock. A
 /// same-name reinstall or locale switch also retires the previous selection.
 pub async fn read_catalog<R: Send + 'static>(
     state: &FactorioEditor,
-    id: &str,
-    expected: Option<&CatalogPin>,
+    pin: &CatalogPin,
     read: impl FnOnce(&PrototypeStore, &HashMap<String, String>) -> Result<R, String> + Send + 'static,
 ) -> Result<R, String> {
-    let store = if expected.is_some() {
-        with_runtime(state, |rt| {
-            rt.context_arc_by_id(id)
-                .ok_or_else(|| "工作点目录已移除".to_string())
-        })?
-    } else {
-        context_store_arc(state, id).await?
-    };
+    let id = &pin.context_id;
+    let store = with_runtime(state, |rt| {
+        rt.context_arc_by_id(id)
+            .ok_or_else(|| "工作点目录已移除".to_string())
+    })?;
     let slot = Slot::for_store(state, id, &store)?;
+    let store = for_project(state, id, store, pin.project)?;
     let verify = || {
-        let (session, stamp) = slot.identity(state)?;
-        if expected
-            .is_some_and(|pin| pin.session != session || pin.stamp != stamp || pin.context_id != id)
-        {
+        let (session, stamp) = slot.identity(state, pin.project)?;
+        if pin.session != session || pin.stamp != stamp {
             return Err("工作点目录已变化，请重新选择".to_string());
         }
         Ok(())
     };
-    if expected.is_some() {
-        verify()?;
-    }
+    verify()?;
     let worker = slot.clone();
     let response = tokio::task::spawn_blocking(move || read(&store, worker.labels()))
         .await
@@ -61,6 +147,7 @@ pub async fn read_catalog<R: Send + 'static>(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcessDirectory {
+    pub editors: Vec<ProcessEditor>,
     pub count: usize,
     pub machines: Vec<IdWithQuality>,
     /// Declared ports shared by all pages, including circulating resources with zero net flow.
@@ -68,6 +155,14 @@ pub struct ProcessDirectory {
     pub resources: Vec<ResourceId>,
     pub sources: Vec<ProcessSource>,
     pub axes: Vec<ProcessAxis>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct ProcessEditor {
+    pub provider: String,
+    pub revision: u32,
+    pub label: String,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -123,6 +218,13 @@ impl ProcessDirectory {
             }
         }
         Self {
+            editors: metatorio_factorio_catalog::processes::editors(store)
+                .map(|f| ProcessEditor {
+                    provider: f.id().into(),
+                    revision: f.revision(),
+                    label: f.label.clone(),
+                })
+                .collect(),
             count: Processes::modes(store).len(),
             machines: machines.into_keys().cloned().collect(),
             resources: Processes::active(store).resources().cloned().collect(),
@@ -236,7 +338,7 @@ pub async fn process_page(
     pin: CatalogPin,
     query: ProcessQuery,
 ) -> Result<ProcessPage, String> {
-    read_catalog(state, &pin.context_id, Some(&pin), move |store, labels| {
+    read_catalog(state, &pin, move |store, labels| {
         let menu = store.projection::<ProcessCatalog>();
         let modes = Processes::active(store);
         // Focus the declaration even while editing an incomplete payload.
@@ -266,7 +368,7 @@ pub async fn process_lookup(
     pin: CatalogPin,
     keys: Vec<ProcessKey>,
 ) -> Result<Vec<ProcessOption>, String> {
-    read_catalog(state, &pin.context_id, Some(&pin), move |store, _| {
+    read_catalog(state, &pin, move |store, _| {
         let modes = Processes::active(store);
         Ok(keys
             .iter()
@@ -284,7 +386,7 @@ pub async fn process_values(
     search: String,
     offset: usize,
 ) -> Result<ProcessValues, String> {
-    read_catalog(state, &pin.context_id, Some(&pin), move |store, labels| {
+    read_catalog(state, &pin, move |store, labels| {
         let menu = store.projection::<ProcessCatalog>();
         let axis = menu.axes.get(axis).ok_or("工作点维度已变化")?;
         let mut filter = ProcessSearch::words(store, Some(labels), &search);
@@ -316,7 +418,7 @@ pub async fn process_coverage(
     pin: CatalogPin,
     rules: Vec<ProcessFilter>,
 ) -> Result<Vec<Option<ProcessCoverage>>, String> {
-    read_catalog(state, &pin.context_id, Some(&pin), move |store, _| {
+    read_catalog(state, &pin, move |store, _| {
         let menu = store.projection::<ProcessCatalog>();
         Ok(rules
             .iter()

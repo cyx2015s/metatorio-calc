@@ -176,14 +176,18 @@ impl Resource {
 impl crate::process::FrozenProcess {
     /// Logistics sites have no implied terrain or vanilla industry. A
     /// provider declares which installations may work there.
-    pub fn check_site(&self, actual: Option<&Location>) -> Result<(), String> {
+    pub fn check_site(
+        &self,
+        store: &metatorio_data::store::PrototypeStore,
+        actual: Option<&Location>,
+    ) -> Result<(), String> {
         match self.required_site() {
             Some(site) if Some(site) != actual => Err(format!("该工作点只能安装在 {site}")),
             None if self.connection().is_some() && actual.is_none() => {
                 Err("有向连接缺少工作地点".into())
             }
             None if self.connection().is_none()
-                && actual.is_some_and(|s| s.custom_id().is_some()) =>
+                && crate::Processes::active(store).depot(actual) =>
             {
                 Err("该设备没有声明可在此物流地点运行".into())
             }

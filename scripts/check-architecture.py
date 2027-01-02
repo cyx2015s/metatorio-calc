@@ -29,9 +29,10 @@ HTTP = SERVER | {"reqwest", "hyper", "ureq"}
 PRODUCT = EDITORS | MCP | packages("headless")
 HOST = GUI | PRODUCT | packages("workspace")
 LIBRARY = HOST | HTTP | packages("bundle")
+MODS = packages("factorio-se")
 PROVIDERS = packages("factorio-browser factorio-insights factorio-network factorio-recommend")
 ALGORITHMS = packages("browser insights network recommend")
-FACTORIO = EDITORS | PROVIDERS | packages(
+FACTORIO = EDITORS | PROVIDERS | MODS | packages(
     "factorio factorio-mcp factorio-engine factorio-candidates factorio-catalog factorio-model factorio-project data data-codegen core runtime icons factorio-output factorio-lua extensions"
 )
 # A facade with no selected solver must not pull in a default backend.
@@ -40,7 +41,7 @@ BACKENDS = {"good_lp", "microlp", "clarabel", "highs", "highs-sys", "soplex-rs",
 OTHER_BACKENDS = BACKENDS - {"microlp", "good_lp"}
 MATH = packages("solver production") | BACKENDS
 SCRIPTS = packages("lua factorio-lua") | {"mlua", "mlua-sys", "metatorio-extensions/lua"}
-DEFAULTS = packages("bundle factorio") | PROVIDERS
+DEFAULTS = packages("bundle factorio") | PROVIDERS | MODS
 DOCUMENTS = packages("workspace games tasks/host")
 MCP_EXTRAS = GUI | FACTORIO | BACKENDS | SCRIPTS | packages("headless bundle")
 FACTORY_TOOLS = packages("factorio-host factorio-mcp game-mcp")
@@ -77,7 +78,10 @@ CHECKS = [
     ("factorio-engine", "", LIBRARY | BACKENDS),
     ("factorio-project", "*", LIBRARY | BACKENDS | SCRIPTS | PROVIDERS | packages(
         "runtime factorio-candidates production network icons extensions"), packages("factorio-model factorio-catalog ecs")),
-    ("factorio-catalog", "*", LIBRARY | MATH | SCRIPTS | PROVIDERS | packages("runtime network icons extensions")),
+    ("factorio-se", "*", LIBRARY | MATH | SCRIPTS | PROVIDERS | packages(
+        "runtime factorio-engine factorio-project factorio-model factorio-candidates"), packages("factorio-catalog")),
+    ("bundle", "space-exploration", HOST | HTTP | BACKENDS | SCRIPTS | PROVIDERS, MODS),
+    ("factorio-catalog", "*", LIBRARY | MATH | SCRIPTS | MODS | PROVIDERS | packages("runtime network icons extensions")),
     ("factorio-output", "*", LIBRARY | MATH | SCRIPTS | PROVIDERS | packages("runtime network games")),
     ("factorio-network", "*", LIBRARY | MATH | SCRIPTS | (PROVIDERS - packages("factorio-network"))
      | packages("runtime extensions"), packages("network factorio-output")),
@@ -123,10 +127,10 @@ CHECKS = [
     ("headless", "factorio-mcp,stdio,microlp", GUI | SERVER | OTHER_BACKENDS, FACTORY_TOOLS | STDIO),
     ("headless", "factorio-lua,highs", GUI | HTTP | MCP | PROVIDERS | EDITORS | packages("extensions"), packages("factorio-lua")),
     ("headless", "factorio,highs", GUI | HTTP | MCP | SCRIPTS | PROVIDERS | EDITORS | packages("extensions"), packages("factorio")),
-    ("app", "", SCRIPTS | MCP | PROVIDERS | BACKENDS, WINDOW),
+    ("app", "", SCRIPTS | MCP | PROVIDERS | MODS | BACKENDS, WINDOW),
     ("app", "highs", MCP | SCRIPTS | PROVIDERS | OTHER_BACKENDS - {"highs", "highs-sys"}, WINDOW | {"highs"}),
-    ("app", "product,highs", STDIO, WINDOW | FACTORY_TOOLS | SERVER | PROVIDERS | {"highs"}),
-    ("app", None, STDIO, WINDOW | FACTORY_TOOLS | SERVER | PROVIDERS),
+    ("app", "product,highs", STDIO, WINDOW | FACTORY_TOOLS | SERVER | PROVIDERS | MODS | {"highs"}),
+    ("app", None, STDIO, WINDOW | FACTORY_TOOLS | SERVER | PROVIDERS | MODS),
 ]
 
 # A weak or disabled feature can still hide a direct game dependency.

@@ -4,8 +4,14 @@ pub mod launch;
 #[cfg(test)]
 mod bindings;
 
+mod plugins;
+
 fn interfaces() -> Vec<metatorio_game_tauri::Interface> {
-    vec![metatorio_game_tauri::ipc(), metatorio_factorio_tauri::ipc()]
+    vec![
+        metatorio_game_tauri::ipc(),
+        metatorio_factorio_tauri::ipc(),
+        plugins::ipc(),
+    ]
 }
 
 pub fn run(cli: launch::Cli) -> Result<(), String> {
@@ -13,12 +19,14 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
     use metatorio_game_mcp::{self as mcp, GameServer};
     use tauri::Manager;
 
-    let services = metatorio_bundle::Services::configured()?;
+    let context = tauri::generate_context!();
+    let dir = metatorio_bundle::app_data_dir_for(&context.config().identifier)?;
+    let plugins = metatorio_bundle::plugins::Manager::open(&dir);
+    let services = metatorio_bundle::Services::with_plugins(plugins.selection())?;
     let state = services
         .factorio()?
         .with_solve_timeout(cli.solve_timeout_ms);
     let requests = cli.requests(&std::env::current_dir().map_err(|e| e.to_string())?);
-    let context = tauri::generate_context!();
 
     // A side-by-side preview must not claim the installed application's
     // endpoint. An explicitly selected alternate port still enables MCP.
@@ -28,7 +36,8 @@ pub fn run(cli: launch::Cli) -> Result<(), String> {
             && cli.http.port == mcp::DEFAULT_MCP_PORT;
         (!cli.no_mcp && !cfg!(mobile) && !reserved).then_some(cli.http)
     };
-    let builder = tauri::Builder::default();
+    let builder =
+        tauri::Builder::default().manage(std::sync::Arc::new(std::sync::Mutex::new(plugins)));
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
         let requests = launch::forward(args, std::path::Path::new(&cwd));

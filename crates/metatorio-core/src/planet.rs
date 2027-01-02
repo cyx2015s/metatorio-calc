@@ -202,6 +202,7 @@ pub struct BuildSite<'s> {
     pub properties: Option<BTreeMap<String, f64>>,
     pub is_platform: bool,
     ignore: bool,
+    depot: bool,
     terrains: Vec<Terrain<'s>>,
 }
 
@@ -246,9 +247,42 @@ impl<'s> BuildSite<'s> {
                 surface_properties_of(store, planet, surface)
             },
             is_platform,
+            depot: false,
             ignore,
             terrains,
         }
+    }
+
+    pub fn at(store: &'s PrototypeStore, location: &crate::Location, ignore: bool) -> Self {
+        let (planet, surface) = location.environment();
+        Self::new(store, planet, surface, ignore).placed(Some(location))
+    }
+
+    /// Resolve declared terrain even for sites without any planet prototype.
+    pub fn placed(mut self, location: Option<&crate::Location>) -> Self {
+        let Some(loc) = location.filter(|l| l.custom_id().is_some()) else {
+            return self;
+        };
+        let Some(site) = crate::Processes::active(self.store).worksite(loc) else {
+            self.depot = true;
+            return self;
+        };
+        if !self.ignore {
+            self.properties = Some(site.properties());
+            self.terrains = vec![Terrain {
+                names: site.tiles.iter().cloned().collect(),
+                tiles: site
+                    .tiles
+                    .iter()
+                    .filter_map(|n| self.store.get(PrototypeGroup::Tile, n)?.component())
+                    .collect(),
+            }];
+        }
+        self
+    }
+
+    pub fn logistics_only(&self) -> bool {
+        self.depot
     }
 
     pub fn permits_any_tile(&self) -> bool {
