@@ -70,10 +70,11 @@ pub(crate) async fn process_values(
     host: HostState<'_>,
     pin: app::CatalogPin,
     axis: usize,
+    source: Option<usize>,
     search: String,
     offset: usize,
 ) -> Result<app::ProcessValues, String> {
-    app::process_values(&host, pin, axis, search, offset).await
+    app::process_values(&host, pin, axis, source, search, offset).await
 }
 
 #[tauri::command]

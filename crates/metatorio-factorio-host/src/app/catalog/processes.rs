@@ -183,6 +183,9 @@ pub struct ProcessAxis {
     pub catalog: Option<&'static str>,
     pub distinguishes: bool,
     pub values: ProcessValues,
+    /// Scoped first pages for shared filters. None hides a constant field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub by_source: Vec<Option<ProcessValues>>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -197,6 +200,15 @@ pub struct ProcessValues {
 pub struct ProcessValue {
     pub value: Option<String>,
     pub text: Option<String>,
+}
+
+impl ProcessValues {
+    fn first<'a>(choices: impl ExactSizeIterator<Item = &'a CatalogValue>) -> Self {
+        Self {
+            matched: choices.len(),
+            entries: choices.take(PAGE).map(ProcessValue::from).collect(),
+        }
+    }
 }
 
 impl From<&CatalogValue> for ProcessValue {
@@ -247,15 +259,16 @@ impl ProcessDirectory {
                     label: axis.label.clone(),
                     catalog: axis.catalog,
                     distinguishes: menu.distinguishes(axis),
-                    values: ProcessValues {
-                        matched: axis.choices.len(),
-                        entries: axis
-                            .choices
-                            .iter()
-                            .take(PAGE)
-                            .map(ProcessValue::from)
-                            .collect(),
-                    },
+                    values: ProcessValues::first(axis.choices.iter()),
+                    by_source: axis
+                        .by_source
+                        .iter()
+                        .map(|offsets| {
+                            (!offsets.is_empty()).then(|| {
+                                ProcessValues::first(offsets.iter().map(|&i| &axis.choices[i]))
+                            })
+                        })
+                        .collect(),
                 })
                 .collect(),
         }
@@ -301,7 +314,13 @@ impl ProcessSelection {
             .axes
             .iter()
             .enumerate()
-            .filter(|(_, a)| menu.distinguishes(a))
+            .filter(|(_, a)| {
+                menu.distinguishes(a)
+                    && source.is_none_or(|i| {
+                        a.source.is_none_or(|owner| owner == i)
+                            && a.by_source.get(i).is_none_or(|offsets| !offsets.is_empty())
+                    })
+            })
             .filter_map(|(i, a)| {
                 let c = a
                     .choices
@@ -383,6 +402,7 @@ pub async fn process_values(
     state: &FactorioEditor,
     pin: CatalogPin,
     axis: usize,
+    source: Option<usize>,
     search: String,
     offset: usize,
 ) -> Result<ProcessValues, String> {
@@ -392,7 +412,16 @@ pub async fn process_values(
         let mut filter = ProcessSearch::words(store, Some(labels), &search);
         let mut entries = Vec::new();
         let mut matched = 0;
-        for c in axis.choices.iter().filter(|c| filter.choice(axis, c)) {
+        let subset = match source {
+            Some(i) if i >= menu.sources.len() || axis.source.is_some_and(|s| s != i) => {
+                return Err("工作点筛选轴与所选来源不符".into());
+            }
+            Some(i) => axis.by_source.get(i),
+            None => None,
+        };
+        let choices = (0..subset.map_or(axis.choices.len(), Vec::len))
+            .map(|i| &axis.choices[subset.map_or(i, |offsets| offsets[i])]);
+        for c in choices.filter(|c| filter.choice(axis, c)) {
             if matched >= offset && entries.len() < PAGE {
                 entries.push(ProcessValue::from(c));
             }

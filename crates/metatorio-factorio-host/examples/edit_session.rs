@@ -80,6 +80,7 @@ enum Request {
     ProcessValues {
         pin: app::CatalogPin,
         axis: usize,
+        source: Option<usize>,
         search: String,
         offset: usize,
     },
@@ -270,9 +271,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Request::ProcessValues {
                 pin,
                 axis,
+                source,
                 search,
                 offset,
-            } => reply(app::process_values(state, pin, axis, search, offset).await)?,
+            } => reply(app::process_values(state, pin, axis, source, search, offset).await)?,
             Request::Suggest {
                 pin,
                 request,

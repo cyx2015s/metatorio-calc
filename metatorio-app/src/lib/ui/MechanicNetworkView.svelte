@@ -15,7 +15,7 @@
   import type { MechanicFocusRequest, MechanicViewProps } from '$lib/mechanics/workspace';
   import type { Location, MechanicEntry } from '$lib/runtime/types';
   import { mechanicPrototype } from '$lib/display-labels';
-  import { shipmentRate } from '$lib/mechanics/item-route';
+  import { operatingRate } from '$lib/mechanics/processes';
   import { machineKind, mechanicKindLabels, mechanicPrimary, mechanicTitle, mechanicUnit } from '$lib/mechanics/presentation';
   import { presentFlow, isEnergyFlow } from '$lib/dual-var';
   import { compactNumber } from '$lib/format';
@@ -734,9 +734,9 @@
     const sol = solutions.get(entry.id);
     const unit = mechanicUnit(entry.mechanic);
     const load = entry.enabled && sol ? sol.amount : 0;
-    const volume = solved ? shipmentRate(entry.mechanic, load, runtime.processes) : undefined;
-    const amountText = solved ? compactNumber(load) + " " + unit +
-      (volume == null ? "" : " · 名义运量 " + compactNumber(volume) + " 件/s") : "";
+    const mode = entry.mechanic.process && runtime.processes.lookup(entry.mechanic.process);
+    const rate = solved ? operatingRate(mode, load, timeScale) : "";
+    const amountText = solved ? compactNumber(load) + " " + unit + (rate ? " · " + rate : "") : "";
     return { quality, qualityLabel, machineLabel, amountText, enabled: entry.enabled };
   }
   function contributionInfo(item: NetworkContribution) {

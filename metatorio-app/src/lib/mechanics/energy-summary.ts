@@ -3,7 +3,10 @@ import type { ModuleConfig, ResourceBalance, SolarBalance } from '../runtime/typ
 import { installedModules } from './inventory.ts';
 import type { ActiveMechanic } from './bom';
 import { isHeatFlow } from '../dual-var.ts';
-import { physicalFlows } from './rates.ts';
+import { locationKey } from './located.ts';
+import type { MechanicSolutionMap } from './workspace';
+import type { Location } from '../runtime/types';
+import { displayRates, physicalFlows } from './rates.ts';
 import { balanceKey } from '../flow-key.ts';
 import { rateMagnitude } from '../flow-rate.ts';
 
@@ -52,14 +55,23 @@ export function summarizeEnergy(rows: readonly ResourceBalance[]) {
 }
 
 /** 按本次解的折算用量估计设备功率，与外部边界分开。缺失的预览不等于零。 */
-export function summarizePreviews(entries: readonly ActiveMechanic[], previews: readonly (RowPreview | null)[]) {
+export function summarizePreviews(entries: readonly ActiveMechanic[], previews: readonly (RowPreview | null)[],
+  loads?: MechanicSolutionMap, home?: Location) {
+  const crossings = new Map<number, ExpandedFlow[]>();
   const solar: Record<number, SolarBalance> = {};
   const installed: Record<number, ModuleConfig> = {};
   let generated = 0, consumed = 0, missing = 0, restricted = 0;
   for (const [i, entry] of entries.entries()) {
     const preview = previews[i];
-    const ports = preview && physicalFlows(preview);
-    if (!preview || !ports) { missing++; continue; }
+    const expanded = preview && physicalFlows(preview);
+    if (!preview || !expanded) { missing++; continue; }
+    const ports = displayRates(expanded, entry, loads?.get(entry.id));
+    const site = entry.location ?? home;
+    if (ports.some(p => p.location && locationKey(p.location) !== locationKey(site))) {
+      crossings.set(entry.id, ports.map(p => ({
+        ...p, location:p.location ?? site, amount:p.amount * entry.amount,
+      })));
+    }
     if (preview.solar) solar[entry.id] = preview.solar;
     if (preview.reception) restricted++;
     const saved = entry.mechanic.modules;
@@ -74,5 +86,5 @@ export function summarizePreviews(entries: readonly ActiveMechanic[], previews: 
     }
     if (incomplete) missing++;
   }
-  return {solar, installed, generated, consumed, missing, restricted};
+  return {solar, installed, generated, consumed, missing, restricted, crossings};
 }

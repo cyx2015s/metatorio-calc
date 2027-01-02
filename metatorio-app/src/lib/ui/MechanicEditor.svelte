@@ -1,7 +1,7 @@
 <script lang="ts">
   import ProductionMenu from "./ProductionMenu.svelte";
   import ProcessChoices from "./ProcessChoices.svelte";
-  import { processIcon } from "$lib/mechanics/processes";
+  import { processIcon, operatingRate } from "$lib/mechanics/processes";
   import LocationIcon from "./LocationIcon.svelte";
   import LocationPicker from "./LocationPicker.svelte";
   import { iconTypeForKind } from "./icon-types";
@@ -15,7 +15,6 @@
   import { groupModules } from "../mechanics/inventory";
   import ModuleEditor from "./ModuleEditor.svelte";
   import { machineKind, mechanicKindLabels, mechanicPlace, mechanicPrimary, mechanicTitle, mechanicUnit } from "$lib/mechanics/presentation";
-  import { shipmentRate } from "$lib/mechanics/item-route";
   import { compactNumber } from "$lib/format";
   import { underflowed } from "./input";
   import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
@@ -215,7 +214,7 @@
     if (!fields.settings && menus.settings) menuChanged("settings", false);
   });
   const amountUnit = $derived(mechanicUnit(entry.mechanic));
-  const kindText = $derived(mechanicKindLabels[kind]);
+  const kindText = $derived(panel?.label ?? mechanicKindLabels[kind]);
   const qualitySuffix = $derived(
     primaryQuality && primaryQuality !== "normal"
       ? ` (${runtime.localizedName("quality", primaryQuality)})`
@@ -504,7 +503,7 @@
     </div>
     <div class="metadata">
       {#if entry.enabled && solution}
-        {@const shipment = shipmentRate(entry.mechanic, solution.amount, runtime.processes)}
+        {@const activity = operatingRate(mode, solution.amount, runtime.selectedProject?.settings.time_scale ?? "seconds")}
         {@const total = solution.amount == null || solution.cost == null ? null : solution.amount * solution.cost}
         <span
           class="amount mono"
@@ -512,7 +511,7 @@
           title={`用量 ${solution.amount ?? "—"} · 单位成本 ${solution.cost ?? "—"} · 总成本 ${total ?? "—"}`}
         >
           <strong>{compactNumber(solution.amount)}</strong> {amountUnit}
-          {#if shipment != null} · 名义运量 {compactNumber(shipment)} 件/s{/if}
+          {#if activity} · {activity}{/if}
           <span class="cost">总成本 {compactNumber(total)}</span>
         </span>
       {:else}<span class="unsolved">{entry.enabled ? "未求解" : "已停用"} · 单位流量</span>{/if}

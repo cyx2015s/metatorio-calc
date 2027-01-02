@@ -172,6 +172,8 @@ struct Mode {
     #[serde(default, deserialize_with = "present")]
     base_cost: Option<Number>,
     #[serde(default, deserialize_with = "present")]
+    cycle_seconds: Option<Number>,
+    #[serde(default, deserialize_with = "present")]
     route: Option<ItemRoute>,
     #[serde(default, deserialize_with = "present")]
     connection: Option<ResourceId>,
@@ -319,6 +321,7 @@ impl Mode {
             tile_output: self.tile_output.map(Yield::compile).transpose()?,
             watts: self.watts.map(scalar).transpose()?.unwrap_or(0.),
             base_cost: self.base_cost.map(scalar).transpose()?.unwrap_or(0.),
+            cycle_seconds: self.cycle_seconds.map(scalar).transpose()?,
             ports: self
                 .ports
                 .into_iter()

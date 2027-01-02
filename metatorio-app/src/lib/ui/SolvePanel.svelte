@@ -344,7 +344,7 @@
     <div class="cost-block">
       <strong class="summary-title">{error || busy || planning ? "上次求解" : "生产概览"}</strong>
       <div class="metrics">
-        <div title="每道工序分别向上取整后相加，不含插件塔和推荐蓄电器">
+        <div title="只统计已绑定的主设备，按工序向上取整。班次附属设施、插件塔和推荐蓄电器另计">
           <span>预计设备</span>
           <strong>{equipment.toLocaleString()} 台</strong>
         </div>
@@ -461,6 +461,7 @@
       <div class="tab-body">
         <BuildingSummary
           {activeEntries}
+          {solutions}
           scope={runtime.selectedAddress}
           {energy}
           {timeScale}

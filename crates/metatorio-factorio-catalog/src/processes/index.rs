@@ -52,6 +52,9 @@ pub struct CatalogAxis {
     /// Author labels are literal, never names in a prototype catalog.
     pub catalog: Option<&'static str>,
     pub choices: Vec<CatalogValue>,
+    /// For shared axes, keep only the choice offsets that distinguish
+    /// rows of each source. The large row lists are never copied.
+    pub by_source: Vec<Vec<usize>>,
 }
 
 #[derive(Debug)]
@@ -302,6 +305,12 @@ impl Projection for ProcessCatalog {
                 rows,
             })
             .collect();
+        let mut owners = vec![0; count];
+        for (source, group) in sources.iter().enumerate() {
+            for &row in &group.rows {
+                owners[row] = source;
+            }
+        }
         let common = [
             (None, "tile", tile),
             (None, "machine", machine),
@@ -322,12 +331,37 @@ impl Projection for ProcessCatalog {
                     return None;
                 }
                 let first = axis.choices.first()?.1;
-                (source.is_some() || first.rows.len() < count).then(|| CatalogAxis {
+                if source.is_none() && first.rows.len() == count {
+                    return None;
+                }
+                let mut by_source = Vec::new();
+                if source.is_none() && sources.len() > 1 {
+                    let mut coverage = vec![0; sources.len()];
+                    by_source.resize_with(sources.len(), Vec::new);
+                    for (choice, c) in axis.choices.values().enumerate() {
+                        for &row in &c.rows {
+                            coverage[owners[row]] += 1;
+                            let offsets = &mut by_source[owners[row]];
+                            if offsets.last() != Some(&choice) {
+                                offsets.push(choice);
+                            }
+                        }
+                    }
+                    // A single value may still select a subset (some modes
+                    // lack that field). Hide it only for a real constant.
+                    for (i, offsets) in by_source.iter_mut().enumerate() {
+                        if offsets.len() == 1 && coverage[i] == sources[i].rows.len() {
+                            offsets.clear();
+                        }
+                    }
+                }
+                Some(CatalogAxis {
                     source,
                     key: key.to_owned(),
                     label: axis.label.to_owned(),
                     catalog: axis.catalog,
                     choices: axis.choices.into_values().collect(),
+                    by_source,
                 })
             })
             .collect();

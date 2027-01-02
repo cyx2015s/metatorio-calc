@@ -1,5 +1,7 @@
 import type { Localize } from "../display-labels";
-import type { IdWithQuality } from "../runtime/types";
+import { compactNumber } from "../format.ts";
+import { rateFactor, rateUnit } from "../target-rate.ts";
+import type { IdWithQuality, TimeScale } from "../runtime/types";
 import type { ProcessOption_Serialize as Option } from "../runtime/bindings";
 
 type Key = Option["process"];
@@ -30,6 +32,22 @@ export function processIcon(option?: Option | null, machine = option?.machine) {
 
 export function matchesProcess(option: ProcessOption, machine?: IdWithQuality | null) {
   return option.machine?.id === machine?.id && option.machine?.quality === machine?.quality;
+}
+
+/** A cycle is an independent observation of a load. A machine can also
+ * move a rated payload. Neither measurement implies a machine count. */
+export function operatingRate(mode: ProcessOption | null | undefined, amount: number | null, scale: TimeScale) {
+  if (amount == null || !mode) return "";
+  const rate = (n: number, unit: string) => {
+    const scaled = n * rateFactor(scale);
+    if (!Number.isFinite(scaled)) return "—";
+    const shown = compactNumber(scaled);
+    return (shown === "0" && n ? scaled.toExponential(3) : shown) + " " + unit + rateUnit(scale);
+  };
+  const parts: string[] = [];
+  if (mode.cycle_seconds) parts.push(rate(amount / mode.cycle_seconds, "次"));
+  if (mode.route?.rate != null) parts.push("名义运量 " + rate(amount * mode.route.rate, "件"));
+  return parts.join(" · ");
 }
 
 /** Search the same identifiers before and after committing a mode.

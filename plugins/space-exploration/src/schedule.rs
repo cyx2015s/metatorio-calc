@@ -183,6 +183,8 @@ pub struct Transfer {
 
 pub(crate) struct Cycle {
     pub seconds: f64,
+    /// A continuous power connection has an accounting period but no trips.
+    pub continuous: bool,
     pub facts: Vec<Figure>,
     pub transfers: Vec<Transfer>,
     pub notes: Vec<String>,
@@ -194,6 +196,7 @@ impl Cycle {
         }
         Ok(Self {
             seconds,
+            continuous: false,
             facts: vec![],
             transfers: vec![],
             notes: vec![],
@@ -341,6 +344,7 @@ pub(crate) fn build(
                     required_site: Some(host.clone()),
                     required_technology: Some(technology.to_owned()),
                     ports,
+                    cycle_seconds: (!cycle.continuous).then_some(cycle.seconds),
                     base_cost: s.cost,
                     ..Default::default()
                 },

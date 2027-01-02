@@ -102,6 +102,7 @@ impl Run<'_> {
             ));
         }
         let mut cycle = Cycle::new(1.)?;
+        cycle.continuous = true;
         let mut efficiency = 10000. / (10000. + self.delta_v());
         if self.a.kind == ZoneKind::Anomaly || self.b.kind == ZoneKind::Anomaly {
             efficiency *= 0.01;

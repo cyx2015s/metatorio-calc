@@ -29,7 +29,7 @@ export const commands = {
 	processInventory: (pin: CatalogPin_Deserialize) => __TAURI_INVOKE<ProcessInventory_Serialize>("process_inventory", { pin }),
 	processPage: (pin: CatalogPin_Deserialize, query: ProcessQuery_Deserialize) => __TAURI_INVOKE<ProcessPage_Serialize>("process_page", { pin, query }),
 	processLookup: (pin: CatalogPin_Deserialize, keys: ProcessKey_Deserialize[]) => __TAURI_INVOKE<ProcessOption_Serialize[]>("process_lookup", { pin, keys }),
-	processValues: (pin: CatalogPin_Deserialize, axis: number, search: string, offset: number) => __TAURI_INVOKE<ProcessValues_Serialize>("process_values", { pin, axis, search, offset }),
+	processValues: (pin: CatalogPin_Deserialize, axis: number, source: number | null, search: string, offset: number) => __TAURI_INVOKE<ProcessValues_Serialize>("process_values", { pin, axis, source, search, offset }),
 	processCoverage: (pin: CatalogPin_Deserialize, rules: ProcessFilter_Deserialize[]) => __TAURI_INVOKE<(ProcessCoverage_Serialize | null)[]>("process_coverage", { pin, rules }),
 	previewTemplate: (request: PreviewRequest_Deserialize, template: NewMechanic_Deserialize, location: Location_Deserialize | null) => __TAURI_INVOKE<ProductionPreview_Serialize>("preview_template", { request, template, location }),
 	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: PickerTarget_Deserialize, field: MechanicPicker_Deserialize) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
@@ -2920,6 +2920,8 @@ export type ProcessAxis_Deserialize = {
 	catalog?: string | null,
 	distinguishes: boolean,
 	values: ProcessValues_Deserialize,
+	/**  Scoped first pages for shared filters. None hides a constant field. */
+	by_source: (ProcessValues_Deserialize | null)[],
 };
 
 export type ProcessAxis_Serialize = {
@@ -2929,6 +2931,8 @@ export type ProcessAxis_Serialize = {
 	catalog: string | null,
 	distinguishes: boolean,
 	values: ProcessValues_Serialize,
+	/**  Scoped first pages for shared filters. None hides a constant field. */
+	by_source?: (ProcessValues_Serialize | null)[],
 };
 
 export type ProcessCoverage = ProcessCoverage_Serialize | ProcessCoverage_Deserialize;
@@ -3084,6 +3088,7 @@ export type ProcessOption = ProcessOption_Serialize | ProcessOption_Deserialize;
 
 export type ProcessOption_Deserialize = {
 	process: ProcessKey_Deserialize,
+	cycle_seconds?: number | null,
 	machine?: IdWithQuality | null,
 	route?: ItemRoute_Deserialize | null,
 	connection?: ResourceId | null,
@@ -3114,6 +3119,7 @@ export type ProcessOption_Deserialize = {
 
 export type ProcessOption_Serialize = {
 	process: ProcessKey_Serialize,
+	cycle_seconds?: number | null,
 	machine?: IdWithQuality,
 	route?: ItemRoute_Serialize,
 	connection?: ResourceId,

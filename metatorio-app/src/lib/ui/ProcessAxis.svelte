@@ -7,9 +7,10 @@
   import { menuChoices } from "$lib/mechanics/process-picker";
   import CatalogPages, { type Position } from "./CatalogPages.svelte";
 
-  let { axis, index, label, selected, choose, all = "全部" }: {
+  let { axis, index, label, selected, choose, source = null, all = "全部" }: {
     axis: Axis;
     index: number;
+    source?: number | null;
     label: string;
     selected?: Choice;
     choose: (choice?: Choice) => void;
@@ -29,10 +30,10 @@
     error = undefined;
     const pin = runtime.catalogPin;
     if (!pin || initial) return;
-    const offset = position.offset, field = index, text = search.trim();
+    const offset = position.offset, field = index, group = source, text = search.trim();
     let current = true;
     const timer = setTimeout(() => {
-      processValues(pin, field, text, offset).then(
+      processValues(pin, field, group, text, offset).then(
         page => { if (current) result = page; },
         reason => { if (current) error = String(reason); },
       );

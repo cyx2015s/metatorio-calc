@@ -243,7 +243,7 @@ async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result
     let values = &menu.axes[rack].values;
     assert_eq!(values.matched, 65);
     assert!(values.entries.len() < values.matched);
-    let last = app::process_values(state, pin.clone(), rack, "64".into(), 0).await?;
+    let last = app::process_values(state, pin.clone(), rack, Some(source), "64".into(), 0).await?;
     assert_eq!(last.matched, 1);
     assert_eq!(last.entries[0].value.as_deref(), Some("64"));
 

@@ -5,7 +5,11 @@
   import { flowName } from "$lib/display-labels";
   import { dimensionLabel } from "$lib/resource-id";
   import { locationLabel } from "$lib/mechanics/located";
-  import { processCaption, processKey } from "$lib/mechanics/processes";
+  import { rateUnit, rateFactor } from "$lib/target-rate";
+  import { rateMagnitude } from "$lib/flow-rate";
+  import type { MechanicSolutionMap } from "$lib/mechanics/workspace";
+  import FlowRef from "./FlowRef.svelte";
+  import { operatingRate, processCaption, processKey } from "$lib/mechanics/processes";
   import { routeLabel } from "$lib/mechanics/item-route";
   import { variantKey } from "$lib/mechanics/inventory";
   import type { DualVar, TimeScale } from "$lib/runtime/types";
@@ -18,7 +22,8 @@
   import LocationIcon from "./LocationIcon.svelte";
   import RichText from "./RichText.svelte";
 
-  let { activeEntries, scope, energy, timeScale }: {
+  let { activeEntries, scope, solutions, energy, timeScale }: {
+    solutions: MechanicSolutionMap;
     activeEntries: readonly ActiveMechanic[];
     scope: ScopeAddress;
     energy: EnergySummary;
@@ -34,7 +39,7 @@
   // 一次行预览同时给出功率、蓄电器配平和实际启用的插件。
   $effect(() => {
     const address = scope;
-    const entries = activeEntries;
+    const entries = activeEntries, loads = solutions, home = runtime.defaultLocation;
     void environmentKey;
     void runtime.flowRevision;
 
@@ -49,7 +54,7 @@
     untrack(() => Promise.all(entries.map(entry =>
       runtime.loadMechanicPreview(address, entry).catch(() => null),
     ))).then(rows => {
-      if (alive) preview = summarizePreviews(entries, rows);
+      if (alive) preview = summarizePreviews(entries, rows, loads, home);
     });
 
     return () => {
@@ -99,12 +104,9 @@
     return groups;
   });
 
-  const timeFactor = $derived(
-    timeScale === "hours" ? 3600 : timeScale === "minutes" ? 60 : 1,
-  );
-  const timeSuffix = $derived(
-    timeScale === "hours" ? "/h" : timeScale === "minutes" ? "/min" : "/s",
-  );
+  const timeFactor = $derived(rateFactor(timeScale));
+  const timeSuffix = $derived(rateUnit(timeScale));
+  const crossings = $derived(activeEntries.filter(entry => preview?.crossings.has(entry.id)));
 </script>
 
 {#snippet moduleList(
@@ -262,11 +264,11 @@
           {/each}
         </div>
       {:else}
-        <div class="bom-empty-note">当前启用机制无需放置本地制造机或发电设备。</div>
+        <div class="bom-empty-note">没有绑定到各站点的主设备。</div>
       {/if}
     {:else}
       {#if globalBucket.buildings.length === 0 && globalBucket.machineModules.length === 0 && globalBucket.beacons.length === 0}
-        <div class="bom-empty-note">当前启用机制无需放置制造机或发电设备。</div>
+        <div class="bom-empty-note">没有单独绑定主设备。运输设施等附属设备未计入台数。</div>
       {:else}
         {@render renderBucket(globalBucket)}
       {/if}
@@ -276,20 +278,20 @@
   {#if activeEntries.length || energy.ports.length}
     <div class="bom-block">
       <div class="bom-head">
-        <span>能源与星际物流</span>
+        <span>能源与跨站生产</span>
       </div>
       {#if preview && (preview.generated || preview.consumed)}
         <div class="bom-stats">
           <div class="bom-stat">
-            <span>设备发电估算</span>
+            <span>电力输出估算</span>
             <strong class="mono ok">{watts(preview.generated)}</strong>
           </div>
           <div class="bom-stat">
-            <span>设备耗电估算</span>
+            <span>电力输入估算</span>
             <strong class="mono">{watts(preview.consumed)}</strong>
           </div>
         </div>
-        <div class="bom-explanation">设备功率按单行预览和折算用量估算。</div>
+        <div class="bom-explanation">按实际负荷折算各端口，跨站输电会同时产生输入和输出。</div>
       {/if}
 
       {#if energy.ports.length}
@@ -311,6 +313,33 @@
         </div>
       {:else}
         <div class="bom-empty-note">未见显著的净电力或热量。</div>
+      {/if}
+
+      {#if crossings.length}
+        <section class="crossings" aria-label="跨站收支">
+          <div class="bom-subhead">跨站收支 · {crossings.length} 项</div>
+          <div class="bom-explanation">按求解负荷统计各站的实际输入和输出，周期活动显示平均执行频率。</div>
+          {#each crossings as row (row.id)}
+            {@const m = row.mechanic}
+            {@const mode = m.process && runtime.processes.lookup(m.process)}
+            {@const rate = operatingRate(mode, row.amount, timeScale)}
+            <details open={crossings.length <= 3}>
+              <summary>{m.process ? processCaption(m.process, m.machine, runtime.processes) : "机制 " + row.id}
+                {#if rate}<b class="mono">{rate}</b>{/if}
+              </summary>
+              {#each preview?.crossings.get(row.id) ?? [] as port}
+                <div class="bom-row">
+                  <span class="site">{locationLabel(port.location, (k,n) => runtime.localizedName(k,n))}</span>
+                  <span class="bom-name"><FlowRef flow={port.flow} dimensions={port.dimensions}
+                    grow size={16} flowRate={port.amount} rateBasis="solution"/></span>
+                  <span class="bom-ceil mono" class:ok={port.amount > 0}>
+                    {Number.isFinite(port.amount) ? (port.amount < 0 ? "−" : "+") + rateMagnitude(port.flow, port.amount, timeScale) : "—"}
+                  </span>
+                </div>
+              {/each}
+            </details>
+          {/each}
+        </section>
       {/if}
 
       {#if logisticsSummary.size > 0}
@@ -393,6 +422,11 @@
     font-size: 12px;
     line-height: 1.5;
   }
+  .crossings { display:grid; gap:5px; min-width:0; }
+  .crossings details { border-top: 1px solid var(--line); padding-block:4px; }
+  .crossings summary { cursor:pointer; font-size:11.5px; overflow-wrap:anywhere; line-height:1.5; }
+  .crossings summary b { display:inline-block; color:var(--accent); }
+  .crossings .site { color:var(--muted); font-size:10px; flex:0 1 26%; overflow-wrap:anywhere; }
   .bom-block {
     display: grid;
     gap: 6px;

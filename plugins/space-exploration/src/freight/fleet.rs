@@ -114,6 +114,7 @@ impl Run<'_> {
             cycle.fact("液罐总容量", tank * f64::from(train.tanks), "");
             charge
         } else {
+            cycle.continuous = true;
             cycle.note("只输电，不计任何列车通过。");
             0.
         };

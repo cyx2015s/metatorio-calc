@@ -171,11 +171,13 @@
           </select>
         </label>
       {/if}
-      {#each fields as { axis, index, label } (index)}
-        <ProcessAxis {axis} {index} {label}
-          selected={filters.picks.some(([i]) => i === index) ? labels.get(index) : undefined}
-          choose={choice => chooseFilter(index, choice)} />
-      {/each}
+      {#key filters.source}
+        {#each fields as { axis, index, label } (index)}
+          <ProcessAxis {axis} {index} {label} source={filters.source}
+            selected={filters.picks.some(([i]) => i === index) ? labels.get(index) : undefined}
+            choose={choice => chooseFilter(index, choice)} />
+        {/each}
+      {/key}
     </div>
     <div class="search">
       <input type="search" aria-label="搜索生产方式" placeholder="名称、物料、科技、参数、来源或 ID" bind:value={search}

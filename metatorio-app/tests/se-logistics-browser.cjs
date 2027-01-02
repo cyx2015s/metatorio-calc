@@ -74,6 +74,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT||5273)}, async (browser,url)=>
     const logistics=add.locator('.mech-add-group').filter({hasText:'太空物流'});
     await logistics.getByRole("button",{name:/^太空探索物流 · /}).click();
     await add.locator(".choice").filter({hasText:"轨道补给"}).waitFor();
+    assert.equal(await add.locator(".picker").getByLabel("设备", {exact:true}).count(),0);
     await image("menu");
     await page.keyboard.press("Escape");
     await add.waitFor({state:"hidden"});
@@ -124,6 +125,16 @@ withBrowser({port:Number(process.env.UI_TEST_PORT||5273)}, async (browser,url)=>
     await click(panel,"放弃修改");
     await idle();
     await image("table");
+    const summary=page.locator(".solve-panel");
+    await summary.getByRole("tab",{name:/^建筑清单/}).click();
+    const stock=summary.getByRole("region",{name:"跨站收支"});
+    await stock.getByText(/次\/s/).first().waitFor();
+    await stock.getByText("Nauvis Orbit",{exact:true}).first().waitFor();
+    const iron=stock.locator(".bom-row").filter({hasText:"iron-plate"});
+    assert.equal(await iron.count(),2);
+    await iron.filter({hasText:"Nauvis Orbit"}).getByText("+1/s",{exact:true}).waitFor();
+    await image("summary");
+    await summary.getByRole("tab",{name:/^流平衡/}).click();
 
     // Show the actual dependency before committing a restart. An in-flight
     // project keeps its installation while preferences for the next run change.

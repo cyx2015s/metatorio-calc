@@ -291,6 +291,9 @@ pub struct Process<P = DualVar> {
     pub tile_output: Option<TileOutput>,
     pub watts: f64,
     pub base_cost: f64,
+    /// Duration of one complete operation at unit load. Optional for
+    /// continuous activity. Ports are still per second, never per cycle.
+    pub cycle_seconds: Option<f64>,
     pub ports: Vec<(P, f64)>,
     /// Select one directed edge of this relation in the active factory.
     pub connection: Option<ResourceId>,
@@ -307,6 +310,7 @@ impl<P> Default for Process<P> {
             tile_output: None,
             watts: 0.,
             base_cost: 0.,
+            cycle_seconds: None,
             ports: Vec::new(),
             connection: None,
             route: None,
@@ -364,6 +368,7 @@ pub struct FrozenProcess {
     research: Option<Accessible>,
     pub(crate) machine: Option<IdWithQuality>,
     base_cost: f64,
+    cycle_seconds: Option<f64>,
     // Only parameterized points retain a template. No item/grade product.
     route: Option<Box<ItemRoute>>,
     parameters: Option<Box<Parameters>>,
@@ -387,6 +392,7 @@ impl FrozenProcess {
             research: None,
             machine: None,
             base_cost: 0.,
+            cycle_seconds: None,
             route: None,
             parameters: None,
             net: net.into(),
@@ -546,6 +552,12 @@ impl<P: Into<ProcessPort>> Process<P> {
         if !self.watts.is_finite() || self.watts < 0. {
             return Err("工作功率必须有限且非负".into());
         }
+        if self
+            .cycle_seconds
+            .is_some_and(|t| !t.is_finite() || t <= 0. || !t.recip().is_finite())
+        {
+            return Err("工作周期须为有限正秒数，且频率可表示".into());
+        }
         if !self.base_cost.is_finite() || self.base_cost < 0. {
             return Err("工作点基础费用必须有限且非负".into());
         }
@@ -619,6 +631,7 @@ impl<P: Into<ProcessPort>> Process<P> {
             }
         }
         point.base_cost = self.base_cost;
+        point.cycle_seconds = self.cycle_seconds;
         if let Some(site) = self.required_site {
             check_site(store, &site)?;
             if let Some(route) = point.route() {
@@ -808,6 +821,8 @@ impl Projection for Stock {
 pub struct ProcessOption {
     pub process: ProcessKey,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<IdWithQuality>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<ItemRoute>,
@@ -858,6 +873,7 @@ impl From<(&ProcessKey, &FrozenProcess)> for ProcessOption {
         }
         ProcessOption {
             process: process.clone(),
+            cycle_seconds: def.cycle_seconds,
             machine: def.machine.clone(),
             route: def.route().cloned(),
             connection: def.connection().cloned(),

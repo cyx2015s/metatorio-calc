@@ -236,7 +236,7 @@ async fn pages_intersect_sparse_facets_and_localized_ports() -> Result<(), Strin
             ..Default::default()
         })
     };
-    let no_tile = process_values(&state, pin.clone(), tile, "无地格".into(), 0).await?;
+    let no_tile = process_values(&state, pin.clone(), tile, None, "无地格".into(), 0).await?;
     assert_eq!(no_tile.entries[0].value, None);
     assert_eq!(ids(select(vec![(tile, None)]).await?), ["E"]);
     let literal = (tile, Some("null".into()));

@@ -85,8 +85,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
     const row = rows.filter({has:page.getByText(label,{exact:true})});
     assert.equal(await row.locator('.bom-ceil').innerText(),rate,label);
   }
-  await bill.locator('.bom-stat').filter({hasText:'设备发电估算'}).getByText('4 MW',{exact:true}).waitFor();
-  await bill.locator('.bom-stat').filter({hasText:'设备耗电估算'}).getByText('3 MW',{exact:true}).waitFor();
+  await bill.locator('.bom-stat').filter({hasText:'电力输出估算'}).getByText('4 MW',{exact:true}).waitFor();
+  await bill.locator('.bom-stat').filter({hasText:'电力输入估算'}).getByText('3 MW',{exact:true}).waitFor();
   // Both planets run half a machine. Each has a minimum of eight beacons
   // equipped with two modules. Coverage cannot cross planetary boundaries.
   await bill.getByText('~16 座',{exact:true}).waitFor();
