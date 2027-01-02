@@ -52,8 +52,8 @@ pub fn install_service(app: &mut App) {
 }
 
 pub fn install_providers(app: &mut App) {
-    for family in standard() {
-        app.provide::<Provider>(registration(family.clone()));
+    for (group, family) in standard() {
+        app.provide::<Provider>(registration(family.clone()).menu_group(*group));
     }
 }
 
@@ -145,7 +145,7 @@ pub(super) fn is_standard(
         .iter()
         .filter(|r| !matches!((&r.1,catalog), (Some(panel),Some(c)) if !(panel.available)(c)))
         .map(|r| Arc::as_ptr(&r.0))
-        .eq(standard().iter().map(Arc::as_ptr))
+        .eq(standard().iter().map(|(_, family)| Arc::as_ptr(family)))
 }
 
 impl Slot for Registration {

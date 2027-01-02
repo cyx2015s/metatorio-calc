@@ -10,8 +10,8 @@ const routes = ['火箭发运', '轨道投送'].map((title, i) => ({
 async function selectRoute(page, title, ground, platform) {
   await page.locator('[data-guide="manual"]').click();
   const menu=page.getByRole('dialog',{name:'选择要添加的机制'});
-  const shortcut=menu.getByRole('button',{name:/^物品运输/});
-  // A catalog made up entirely of routes has no category filter.
+  const shortcut=menu.getByRole('button',{name:/^轨道货运 · /});
+  // A synthetic catalog can omit the installed provider descriptions.
   await menu.getByRole('button',{name:/生产方式.*项/}).waitFor();
   if(await shortcut.count())await shortcut.click();
   else await menu.getByRole('button',{name:/生产方式.*项/}).click();

@@ -31,6 +31,7 @@ pub fn install(app: &mut App) {
         |catalog, plan: FlightPlan| build(catalog, &plan).map(|result| result.0),
         query,
     )
+    .menu_group("太空物流")
     .prepare(|slots| slots.provide::<dyn CatalogPass>(Node::new(ID, Box::new(EquipmentPass))));
     app.provide::<metatorio_games::Provider>(provider);
 }

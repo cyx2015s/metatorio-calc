@@ -42,8 +42,9 @@ pub fn install_processes(
 }
 
 fn load(path: &Path) -> Result<Provider, String> {
-    let script = Compiler::load(path, "factorio-processes")?;
-    Ok(compiled_provider(
+    let mut script = Compiler::load(path, "factorio-processes")?;
+    let group = script.menu_group.take();
+    let provider = compiled_provider(
         script.id.clone(),
         script.revision,
         script.title.clone(),
@@ -67,7 +68,11 @@ fn load(path: &Path) -> Result<Provider, String> {
             }
             Ok(Manifest { inventory, modes })
         },
-    ))
+    );
+    Ok(match group {
+        Some(group) => provider.menu_group(group),
+        None => provider,
+    })
 }
 
 #[derive(Deserialize)]

@@ -268,7 +268,7 @@ impl Form {
             FluidHeat => (POWER, "流体热", "选择提热流体"),
             TileDispose => ("地格处理", "地格销毁", "选择物品"),
             VirtualScience => (MAKE, "虚拟科研", "选择科研包"),
-            Process => (MAKE, "生产方式", "选择生产方式"),
+            Process => ("跨来源查找", "生产方式", "选择生产方式"),
             _ => (POWER, machine?.label, machine?.title),
         };
         let mut f = Form {

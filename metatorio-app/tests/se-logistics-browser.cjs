@@ -69,6 +69,14 @@ withBrowser({port:Number(process.env.UI_TEST_PORT||5273)}, async (browser,url)=>
     await page.evaluate(()=>window.editor.redo());
     assert.deepEqual(await state(),{rows:1,attached:true});
     await page.waitForFunction(()=>window.editor.catalogIndex?.places?.length);
+    await page.locator('[data-guide="manual"]').click();
+    const add=page.getByRole('dialog',{name:'选择要添加的机制'});
+    const logistics=add.locator('.mech-add-group').filter({hasText:'太空物流'});
+    await logistics.getByRole("button",{name:/^太空探索物流 · /}).click();
+    await add.locator(".choice").filter({hasText:"轨道补给"}).waitFor();
+    await image("menu");
+    await page.keyboard.press("Escape");
+    await add.waitFor({state:"hidden"});
     await page.evaluate(async()=>{
       const site=window.editor.catalogIndex.places.find(p=>p.title==="Nauvis Orbit");
       await window.editor.send({scope:"edit",action:{project:1,target:2,action:{

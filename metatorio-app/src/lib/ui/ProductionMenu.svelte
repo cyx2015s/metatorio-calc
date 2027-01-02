@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { MechanicActions, Replacement } from "$lib/mechanics/actions";
-  import { quickFilters, type QuickFilter } from "$lib/mechanics/process-picker";
-  import { mechKindGroups } from "$lib/mechanics/editor";
+  import { productionMenu } from "$lib/mechanics/editor";
+  import { factorioService } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
   import type { Mechanic } from "$lib/runtime/types";
   import ProcessChoices from "./ProcessChoices.svelte";
@@ -11,13 +11,9 @@
   } = $props();
   let draft = $state(false);
   const blank = $derived(draft || !runtime.catalogIndex);
-  const groups = $derived(mechKindGroups.map(({label, items}) => ({
-    label, items: items.filter(option =>
-      (!blank || option.required_selection == null) &&
-      (option.selectors[0].role !== "process" || (runtime.catalogIndex?.process_menu?.count ?? 0) > 0))
-  })).filter(group => group.items.length));
-  const shortcuts = $derived(quickFilters(runtime.catalogIndex?.process_menu));
-  let process = $state.raw<{kind: Mechanic["type"]; filter?: QuickFilter}>();
+  const groups = $derived(productionMenu(blank, runtime.catalogIndex?.process_menu,
+    factorioService("processes").providers));
+  let process = $state.raw<{kind: Mechanic["type"]; source: number | null}>();
 </script>
 
 <div class="mech-add-menu">
@@ -34,18 +30,14 @@
     <div class="mech-add-group">
       <div class="menu-label">{group.label}</div>
       <div class="mech-add-grid">
-        {#each group.items as option (option.kind)}
-          {#if option.selectors[0].role === "process"}
-            {@const expanded = process?.kind === option.kind}
-            <button aria-expanded={expanded}
-              onclick={() => process = expanded ? undefined : {kind: option.kind}}>
-              {option.label} · {(runtime.catalogIndex?.process_menu?.count ?? 0)} 项 {expanded ? "▴" : "▾"}
+        {#each group.items as option}
+          {#if option.source !== undefined}
+            {@const source = option.source}
+            {@const expanded = process?.source === source}
+            <button aria-expanded={expanded} title={option.description}
+              onclick={() => process = expanded ? undefined : {kind: option.kind, source}}>
+              {option.label} · {option.count} 项 {expanded ? "▴" : "▾"}
             </button>
-            {#each shortcuts as filter}
-              <button title="筛选生产方式" onclick={() => process = {kind: option.kind, filter}}>
-                {filter.choice.text} ▸
-              </button>
-            {/each}
           {:else}
             <button onclick={() => {
                 close();
@@ -54,9 +46,9 @@
           {/if}
         {/each}
       </div>
-      {#if process && group.items.some(option => option.kind === process?.kind)}
+      {#if process && group.items.some(option => option.source === process?.source)}
         {#key process}
-          <ProcessChoices {actions} kind={process.kind} initial={process.filter} {replacing} {close} />
+          <ProcessChoices {actions} kind={process.kind} initial={process.source} {replacing} {close} />
         {/key}
       {/if}
     </div>

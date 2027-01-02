@@ -794,7 +794,7 @@ struct Stock(Processes);
 impl Projection for Stock {
     fn build(store: &PrototypeStore) -> Self {
         let mut modes = Processes::default();
-        for family in standard() {
+        for (_, family) in standard() {
             modes = family
                 .bind(store, modes, || Ok(()))
                 .expect("checked standard mechanism manifest");

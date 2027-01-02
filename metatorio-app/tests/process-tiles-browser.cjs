@@ -22,8 +22,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5262)}, async (browser, ur
 
   try {
     await page.locator('[data-guide="manual"]').click();
-    await page.getByRole('button',{name:/^生产方式 · /}).click();
-    await pick.getByLabel('搜索生产方式').fill('offshore brine');
+    const terrain = page.locator('.mech-add-group').filter({hasText:'地格处理'});
+    await terrain.getByRole('button',{name:/^地格抽取 · /}).click();
+    await pick.getByLabel('搜索生产方式').fill('brine');
     await preview.getByText('+60/s',{exact:true}).waitFor();
     assert.equal(await tile.inputValue(),'marsh');
     await select('lake','+60/s');
@@ -92,7 +93,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5262)}, async (browser, ur
     table.on('pageerror', e => errors.push(String(e)));
     const picker = table.locator('.picker');
     await table.locator('[data-guide="manual"]').click();
-    await table.getByRole('button',{name:/^生产方式 · /}).click();
+    await table.locator('.mech-add-group').filter({hasText:'地格处理'})
+      .getByRole('button',{name:/^水泵筛分 · /}).click();
     await picker.getByLabel('搜索生产方式').fill('vapor-lift brine');
     await picker.getByLabel('有向连接').waitFor();
     assert.equal(await picker.getByLabel('抽取地格',{exact:true}).inputValue(), 'marsh');

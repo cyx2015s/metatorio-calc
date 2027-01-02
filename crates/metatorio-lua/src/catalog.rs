@@ -13,6 +13,8 @@ metatorio_json::json_record! {
         revision: u32,
         title: String,
         description: String,
+        #[serde(default)]
+        menu_group: Option<String>,
         script: String,
     }
 }
@@ -22,6 +24,7 @@ pub struct Compiler {
     pub revision: u32,
     pub title: String,
     pub description: String,
+    pub menu_group: Option<String>,
     source: String,
 }
 
@@ -46,6 +49,7 @@ impl Compiler {
             revision: spec.revision,
             title: spec.title,
             description: spec.description,
+            menu_group: spec.menu_group,
             source,
         })
     }

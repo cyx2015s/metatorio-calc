@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PRODUCTION_FORMS } from '../src/lib/runtime/bindings.ts';
-import { controls, selected, machineKind, mechanicUnit, mechKindGroups } from '../src/lib/mechanics/editor.ts';
+import { controls, selected, machineKind, mechanicUnit, productionMenu } from '../src/lib/mechanics/editor.ts';
 import { mechanicPrimary } from '../src/lib/mechanics/presentation.ts';
 import { acceptsQuality, catalogLabels, deviceCatalogs, prototypeGroup } from '../src/lib/catalog.ts';
 import { prototypeMilestone } from '../src/lib/runtime/types.ts';
@@ -14,16 +14,15 @@ const rated = (id, quality = 'normal') => ({ id, quality });
 const installed = (values = {}) => ({controls: {fluid: false, input: false, output: false, heat: null, fuel: null, ...values}});
 const roles = fields => fields.pickers.map(p => p.role);
 
-test('primary icons, picker slots and new row menus share the generated registry', () => {
-  const menu = mechKindGroups.flatMap(group => group.items.map(c => c.kind));
+test('empty drafts never install a row that requires a binding', () => {
+  const choices = productionMenu(true, undefined, []).flatMap(group => group.items.map(item => item.kind));
+  assert.ok(choices.includes("recipe"));
+  assert.ok(!choices.includes("process"));
+});
+
+test('primary icons and editable slots reflect the selected components', () => {
   for (const form of PRODUCTION_FORMS) {
     const row = {type: form.kind};
-    assert.equal(menu.filter(kind => kind === row.type).length, 1);
-    assert.equal(form.required_selection, row.type === 'process' ? 'process' : null);
-    if (form.required_selection) assert.equal(form.selectors[0].role, form.required_selection);
-    const entry = mechKindGroups.flatMap(g => g.items).find(i => i.kind === row.type);
-    assert.equal(entry, form, 'both menus must use the complete Rust form');
-    assert.ok(entry.selectors[0]);
     assert.equal(controls(row, null, false).pickers.length, 0);
     if (row.type === 'process') {
       row.process = {provider:'peer', id:'flow', revision:1};

@@ -60,7 +60,7 @@ export type CapabilityDescriptor_Deserialize = {
 	input_schema?: Value | null,
 	/**  Absent for read-only capabilities. */
 	write?: WriteMode | null,
-	providers: ProviderDescriptor[],
+	providers: ProviderDescriptor_Deserialize[],
 };
 
 export type CapabilityDescriptor_Serialize = {
@@ -80,7 +80,7 @@ export type CapabilityDescriptor_Serialize = {
 	input_schema: Value | null,
 	/**  Absent for read-only capabilities. */
 	write?: WriteMode,
-	providers: ProviderDescriptor[],
+	providers: ProviderDescriptor_Serialize[],
 };
 
 export type ChosenDocument = {
@@ -192,10 +192,22 @@ export type GameDescriptor_Serialize = {
 	capabilities: CapabilityDescriptor_Serialize[],
 };
 
-export type ProviderDescriptor = {
+export type ProviderDescriptor = ProviderDescriptor_Serialize | ProviderDescriptor_Deserialize;
+
+export type ProviderDescriptor_Deserialize = {
 	id: string,
 	label: string,
 	description: string,
+	/**  Presentation hint only. Hosts may combine it with native actions. */
+	menu_group?: string | null,
+};
+
+export type ProviderDescriptor_Serialize = {
+	id: string,
+	label: string,
+	description: string,
+	/**  Presentation hint only. Hosts may combine it with native actions. */
+	menu_group?: string,
 };
 
 /**

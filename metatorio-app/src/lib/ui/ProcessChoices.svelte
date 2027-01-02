@@ -4,7 +4,7 @@
   import { iconTypeForKind } from "./icon-types";
   import { processIcon, indexProcesses, matchesProcess, processKey, processLabel, type ProcessOption } from "$lib/mechanics/processes";
   import { locationKey, locationLabel } from "$lib/mechanics/located";
-  import { processFields, type QuickFilter } from "$lib/mechanics/process-picker";
+  import { processFields } from "$lib/mechanics/process-picker";
   import type {
     ProcessSelection_Deserialize as Selection, ProcessValue_Serialize as Choice,
     ProcessPage_Serialize as Page, ProcessQuery_Deserialize as Query,
@@ -22,7 +22,7 @@
 
   let { actions, kind, editing, replacing, close, initial }: {
     actions: MechanicActions; kind: MechanicEntry["mechanic"]["type"]; close: () => void;
-    editing?: MechanicEntry; replacing?: Replacement; initial?: QuickFilter;
+    editing?: MechanicEntry; replacing?: Replacement; initial?: number | null;
   } = $props();
 
   const session = untrack(() => {
@@ -66,12 +66,11 @@
 
   // Derive the opening filters on the host, including a saved point
   // outside the first page. Editing a filter never changes the document.
-  const first = session.initial;
   let query = $state.raw<Query>({
-    selection: { source: null, picks: first ? [[first.index, first.choice.value]] : [] }, offset: 0, search: "",
+    selection: { source: session.initial ?? null, picks: [] }, offset: 0, search: "",
     focus: session.focus,
   });
-  const labels = new Map<number, Choice>(first ? [[first.index, first.choice]] : []);
+  const labels = new Map<number, Choice>();
   const filters = $derived(query.focus && page ? page.selection : query.selection);
   const fields = $derived(menu ? processFields(menu, filters.source ?? null) : []);
   const recent = $derived(fields.find(f => f.index === last && filters.picks.some(([i]) => i === last)));
@@ -97,7 +96,7 @@
         }
         page = reply;
         const first = reply.entries[0];
-      if (first && (first.needs_tile || first.inlet || first.connection) && (reply.matched === 1 ||
+        if (first && (first.needs_tile || first.inlet || first.connection) && (reply.matched === 1 ||
             (read.focus && processKey(first.process) === processKey(read.focus.process)))) {
           inspected = {key: processKey(first.process), location: installationSite(first.required_site, session.location, session.ambient)};
         }

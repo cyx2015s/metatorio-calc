@@ -140,6 +140,9 @@ pub struct ProviderDescriptor {
     pub id: String,
     pub label: String,
     pub description: String,
+    /// Presentation hint only. Hosts may combine it with native actions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub menu_group: Option<String>,
 }
 
 /// Selection policy for one host instance. An explicit request can override
@@ -546,6 +549,7 @@ impl Provider {
                 id: id.into(),
                 label: label.into(),
                 description: description.into(),
+                menu_group: None,
             },
             preferred: false,
             offers_example: false,
@@ -554,6 +558,12 @@ impl Provider {
             // Any requires a sized payload even when the provider is a trait object.
             implementation: Arc::new(implementation),
         }
+    }
+
+    #[must_use]
+    pub fn menu_group(mut self, group: impl Into<String>) -> Self {
+        self.info.menu_group = Some(group.into());
+        self
     }
 
     /// This implementation contributes a starter to [Document::example].
@@ -893,6 +903,11 @@ impl Games {
             } = provider.contract;
             let info = &provider.info;
             validate(&info.id, &info.label, &info.description)?;
+            if let Some(group) = &info.menu_group
+                && (group.is_empty() || group.trim() != group || group.contains(char::is_control))
+            {
+                return Err(format!("注册项 {:?} 的菜单分组无效", info.id));
+            }
             let (g, s) = next.locate(game, id)?;
             let entry = &mut Arc::make_mut(&mut next.entries)[g];
             let owner = &mut Arc::make_mut(&mut entry.services)[s];

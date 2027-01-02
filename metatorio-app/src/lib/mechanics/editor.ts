@@ -1,5 +1,6 @@
+import type { ProviderDescriptor } from "../runtime/game-bindings";
 import type { Selector } from "../catalog.ts";
-import { PRODUCTION_FORMS } from "../runtime/bindings.ts";
+import { PRODUCTION_FORMS, type ProcessDirectory_Serialize as Directory } from "../runtime/bindings.ts";
 import type { CatalogKind, EditorFacts, IdWithQuality, Mechanic } from "../runtime/types";
 
 type Template = (typeof PRODUCTION_FORMS)[number];
@@ -11,17 +12,42 @@ const templates = new Map<Mechanic['type'], Template>(PRODUCTION_FORMS.map(form 
 export const mechanicKindLabels: Record<string, string> =
   Object.fromEntries(PRODUCTION_FORMS.map(f => [f.kind, f.label]));
 
-function menus() {
-  const groups = new Map<string, Template[]>();
-  for (const form of PRODUCTION_FORMS) {
-    const items = groups.get(form.group) ?? [];
-    items.push(form);
-    groups.set(form.group, items);
+type MenuEntry = {
+  kind: Mechanic["type"];
+  label: string;
+  description?: string;
+  /** Omitted for direct actions. Null opens the cross-source search. */
+  source?: number | null;
+  count?: number;
+};
+
+export function productionMenu(blank: boolean, directory: Directory | undefined,
+  providers: readonly ProviderDescriptor[]) {
+  const groups = new Map<string, MenuEntry[]>();
+  function add(group: string, entry: MenuEntry) {
+    const items = groups.get(group) ?? [];
+    items.push(entry);
+    groups.set(group, items);
+  }
+  for (const {kind, label, group, required_selection} of PRODUCTION_FORMS) {
+    if (blank && required_selection != null) continue;
+    if (required_selection !== "process") {
+      add(group, {kind, label});
+      continue;
+    }
+    if (!directory?.count) continue;
+    directory.sources.forEach((source, index) => {
+      const provider = providers.find(p => p.id === source.provider);
+      if (!provider) return;
+      add(provider.menu_group ?? "扩展", {
+        kind, label:provider.label, description:provider.description,
+        count:source.count, source:index,
+      });
+    });
+    add(group, {kind, label, count:directory.count, source:null});
   }
   return Array.from(groups, ([label, items]) => ({label, items}));
 }
-
-export const mechKindGroups = menus();
 
 export function selectors(kind: Mechanic['type']): readonly Selector[] {
   return templates.get(kind)?.selectors ?? [];
