@@ -133,8 +133,8 @@ async function verifyWindowExit(browser, url) {
     await page.getByRole('alert').filter({hasText:'无法关闭窗口'}).waitFor();
     assert.equal(await page.evaluate(() => window.gameWindow.closed),false);
     assert.equal(await input.inputValue(),tag);
-    await dialog.getByRole('button',{name:'关闭文档'}).click();
-    await dialog.getByRole('button',{name:'放弃修改'}).click();
+    await button('关闭文档').click();
+    await button('放弃修改').click();
     await dialog.waitFor({state:'detached'});
 
     // The last native tab going away must not disable window protection.

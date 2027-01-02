@@ -15,6 +15,7 @@ pub async fn sync_document(
     host: &Arc<FactorioEditor>,
     base: Option<u64>,
 ) -> Result<FactorioSync, String> {
+    host.resume().await;
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
         let state = &host;

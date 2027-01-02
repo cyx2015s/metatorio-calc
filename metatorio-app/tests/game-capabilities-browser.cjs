@@ -91,13 +91,13 @@ async function verifyIndependentGame(browser, url) {
   await exit.getByRole('listitem').filter({hasText:'粘贴的文档'}).waitFor();
   await exit.getByRole('button', {name:'继续编辑'}).click();
   assert.equal(await dialog.getByLabel('或粘贴游戏文档').inputValue(), 'second document');
-  await dialog.getByRole('button', {name:'关闭文档'}).click();
-  await dialog.getByRole('button', {name:'放弃修改', exact:true}).click();
+  await page.getByRole('button', {name:'关闭文档'}).click();
+  await page.getByRole('button', {name:'放弃修改', exact:true}).click();
   assert.equal(await name.inputValue(), '星河');
-  await dialog.getByRole('button', {name:'关闭文档'}).click();
+  await page.getByRole('button', {name:'关闭文档'}).click();
   // A system request cannot turn an existing modal discard into an exit.
   await page.evaluate(() => window.gameWindow.request());
-  await page.getByRole('button', {name:'放弃修改', exact:true}).click();
+  await page.getByRole('button', {name:'不保存关闭', exact:true}).click();
   await dialog.waitFor({state:'detached'});
   await page.getByRole('button', {name:'打开游戏文档'}).click();
   await dialog.waitFor();

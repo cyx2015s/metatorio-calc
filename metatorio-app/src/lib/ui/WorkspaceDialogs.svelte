@@ -28,7 +28,6 @@
     | { kind: "project"; name: string; expected: EditGuard }
     | ({ kind: "factory" } & FactoryTarget);
 
-  export type CloseProjectState = import("$lib/runtime/game-bindings").GameDocumentTicket_Serialize;
 </script>
 
 <script lang="ts">
@@ -44,7 +43,6 @@
     confirmState = $bindable<ConfirmState | null>(null),
     renameCtx = $bindable<RenameContextState | null>(null),
     renameTarget = $bindable<RenameTargetState | null>(null),
-    closeProjectState = $bindable<CloseProjectState | null>(null),
   }: {
     newProjectOpen: boolean;
     newFactory: EditGuard | null;
@@ -52,7 +50,6 @@
     confirmState: ConfirmState | null;
     renameCtx: RenameContextState | null;
     renameTarget: RenameTargetState | null;
-    closeProjectState: CloseProjectState | null;
   } = $props();
 
   let newProjectName = $state("新项目");
@@ -96,17 +93,6 @@
     runtime.addFactory(name, expected).catch(() => {});
   }
 
-  function closeProject(decision: "save" | "discard") {
-    if (!closeProjectState) return;
-    const tab = closeProjectState;
-    closeProjectState = null;
-    if (String(runtime.selectedProjectId) !== tab.id) {
-      onNotice("当前项目已切换，操作已取消。请在目标项目中重新操作。", "warn");
-      return;
-    }
-    runtime.closeProject(tab, decision).catch(() => {});
-  }
-
   function confirmRename() {
     const name = renameCtxName.trim();
     if (renameCtx && name) {
@@ -124,7 +110,6 @@
   const confirmBackdrop = createBackdropClose(cancelConfirm);
   const renameCtxBackdrop = createBackdropClose(() => (renameCtx = null));
   const renameTargetBackdrop = createBackdropClose(() => (renameTarget = null));
-  const closeProjectBackdrop = createBackdropClose(() => (closeProjectState = null));
 
   function autoSelect(node: HTMLInputElement) {
     void tick()
@@ -248,23 +233,6 @@
       <div class="mini-actions">
         <button class="btn ghost" onclick={() => (renameTarget = null)}>取消</button>
         <button class="btn primary" onclick={confirmRenameTarget}>确定</button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-{#if closeProjectState}
-  {@const closing = closeProjectState}
-  <div class="backdrop" role="button" tabindex="0" {...closeProjectBackdrop}>
-    <div class="mini-modal">
-      <div class="mini-title">关闭项目「{closing.title}」</div>
-      <div class="confirm-text">
-        关闭后项目从当前工作区移除（文件不会删除）。未保存的改动将丢失。
-      </div>
-      <div class="mini-actions">
-        <button class="btn ghost" onclick={() => (closeProjectState = null)}>取消</button>
-        <button class="btn" onclick={() => closeProject("save")}>保存并关闭</button>
-        <button class="btn danger" onclick={() => closeProject("discard")}>不保存关闭</button>
       </div>
     </div>
   </div>

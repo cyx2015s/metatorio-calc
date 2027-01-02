@@ -62,7 +62,9 @@ impl GameServer {
 
     /// Explicit opt-in to live tabs and local file writes, before tool selection.
     pub fn with_tabs(self) -> Result<Self, String> {
-        self.register(Self::tab_tools(), Clone::clone)
+        self.register(Self::tab_tools(), |server| {
+            std::future::ready(server.clone())
+        })
     }
 
     pub fn documents(&self) -> &Arc<DocumentHost> {
@@ -71,13 +73,14 @@ impl GameServer {
 
     /// Bind a typed rmcp router to its receiver. Construct the receiver
     /// from the restricted server so tool hints honor the active selection.
-    pub fn register<S>(
+    pub fn register<S, F>(
         mut self,
         routes: ToolRouter<S>,
-        acquire: impl Fn(&GameServer) -> S + Send + Sync + Clone + 'static,
+        acquire: impl Fn(&GameServer) -> F + Send + Sync + Clone + 'static,
     ) -> Result<Self, String>
     where
         S: Send + Sync + 'static,
+        F: Future<Output = S> + Send + 'static,
     {
         let tools = Arc::make_mut(&mut self.tools);
         for route in routes {
@@ -90,6 +93,7 @@ impl GameServer {
                 let service = acquire(cx.service);
                 let invoke = invoke.clone();
                 Box::pin(async move {
+                    let service = service.await;
                     // rmcp's context is non-exhaustive. Keep the original
                     // request context and all arguments, including retry state.
                     let mut request = CallToolRequestParams::new(cx.name);

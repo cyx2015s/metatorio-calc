@@ -1,50 +1,9 @@
 const { withBrowser } = require('./browser-harness.cjs');
-const {editSession} = require('./edit-session.cjs');
+const {editSession, fileDialogs} = require('./edit-session.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-
-// The browser only supplies the picker. Rust owns the files, document
-// lifecycle, import warnings, history and disk conflict checks.
-function fileDialogs({files, pending = []}) {
-  const api = window.__TAURI_INTERNALS__, callbacks = new Map();
-  const {invoke, transformCallback} = api;
-  let listener;
-  api.transformCallback = callback => {
-    const id = transformCallback(callback);
-    callbacks.set(id, callback);
-    return id;
-  };
-  const handles = new Map();
-  let rid = 1000;
-  const choose = path => {
-    if (!path) return null;
-    const position = files.indexOf(path);
-    if (position < 0) throw Error("Unknown selection");
-    handles.set(++rid, position);
-    return {file: rid, name: path.split(/[\\\\/]/).at(-1)};
-  };
-  window.__queueFiles = files => {pending.push(...files); callbacks.get(listener)?.({payload: null});};
-  window.__opened = [];
-  api.invoke = async (command, args = {}) => {
-    if (command === 'plugin:event|listen' && args.event === 'documents-requested') listener = args.handler;
-    if (command === 'take_open_requests') return pending.splice(0).map(path => ({
-      game: typeof path === 'string' ? 'factorio' : path.game,
-      source: choose(typeof path === 'string' ? path : path.source),
-    }));
-    if (command === 'plugin:resources|close' && handles.delete(args.rid)) return;
-    if (command === 'pick_game_document') return choose(window.__pickedFile);
-    if (command === 'persist_tab' && args.saveAs) {
-      if (!window.__pickedFile) return null;
-      args = {...args, file:files.indexOf(window.__pickedFile)};
-    }
-    if (command === 'open_project_file') args = {file: handles.get(args.file)};
-    const result = await invoke(command, args);
-    if (command === 'open_project_file') window.__opened.push(result);
-    return result;
-  };
-}
 
 withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, url) => {
   await protectedImports(browser, url);
@@ -81,10 +40,12 @@ async function protectedImports(browser, url) {
     await page.evaluate(async () => {window.editor = (await import('/src/lib/runtime/store.svelte.ts')).runtime;});
     const selected = name => page.waitForFunction(name =>
       !window.editor.openingProjectPath && window.editor.selectedProject?.name === name, name);
-    const current = () => page.evaluate(() => {
+    const current = () => page.evaluate(async () => {
       const rt = window.editor, p = rt.selectedProject, f = p.scopes[0];
-      return {project: p.id, count: rt.document.projects.length, path: rt.projectSaveName(p.id),
-        dirty: rt.projectUnsaved(p.id), prices: f.external_inputs.map(i => i.penalty),
+      const {documentTab} = await import('/src/lib/documents/session.svelte.ts');
+      const {file, modified} = documentTab("factorio", p.id);
+      return {project: p.id, count: rt.document.projects.length, path: file && !file.protected ? file.name : null,
+        dirty: modified, prices: f.external_inputs.map(i => i.penalty),
         rows: f.mechanics.map(m => [m.id, m.enabled]), opened: window.__opened.at(-1)};
     });
     // A later clean open must not hide earlier repairs. Reopening the same
@@ -114,12 +75,12 @@ async function protectedImports(browser, url) {
     assert.notEqual(remapped, kept);
     await page.locator(`[data-mechanic-row="${remapped}"]`).getByRole('switch').click();
     await page.waitForFunction(() => !window.editor.busy && !window.editor.selectedScope.mechanics[1].enabled);
-    await page.evaluate(async files => {
-      for (const file of files) {
-        window.__pickedFile = file;
-        await window.editor.openProject();
-      }
-    }, [clean, damaged]);
+    for (const [file,name] of [[clean,'正常'], [damaged,'重复编号']]) {
+      await page.evaluate(file => { window.__pickedFile = file; }, file);
+      await page.locator('.project-trigger').click();
+      await page.getByRole('button', {name:'导入项目…'}).click();
+      await selected(name);
+    }
     const reopened = await current();
     assert.equal(reopened.opened.reused, true);
     assert.equal(reopened.project, repaired.project);
@@ -130,15 +91,21 @@ async function protectedImports(browser, url) {
     await warnings.getByRole('button', {name: '关闭导入警告'}).click();
     await warnings.waitFor({state: 'detached'});
 
-    const save = destination => page.evaluate(async path => {
-      window.__pickedFile = path;
-      return window.editor.saveCurrentProject();
-    }, destination);
-    await assert.rejects(save(damaged));
+    const save = async (destination, conflict = false) => {
+      await page.evaluate(path => { window.__pickedFile = path; }, destination);
+      await page.getByRole('button', {name:'保存',exact:true}).click();
+      await page.getByLabel('处理中').waitFor({state:'detached'});
+      if (conflict) {
+        const notice = page.getByRole('alert').filter({has:page.getByRole('button',{name:'知道了'})});
+        await notice.waitFor();
+        await notice.getByRole('button',{name:'知道了'}).click();
+      }
+    };
+    await save(damaged, true);
     assert.equal((await current()).path, null);
     assert.equal((await current()).dirty, true);
     assert.equal(await fs.readFile(damaged, 'utf8'), original);
-    assert.equal(await save(copy), true);
+    await save(copy);
     assert.equal((await current()).dirty, false);
     assert.equal(await fs.readFile(damaged, 'utf8'), original);
     const document = JSON.parse(await fs.readFile(copy, 'utf8'));
@@ -150,7 +117,7 @@ async function protectedImports(browser, url) {
     await page.evaluate(() => window.editor.setFactoryName('继续编辑', {
       project:window.editor.selectedProjectId, target:window.editor.selectedTarget,
     }));
-    await assert.rejects(page.evaluate(() => window.editor.saveCurrentProject()));
+    await save(copy,true);
     assert.equal(await fs.readFile(copy, 'utf8'), 'edited elsewhere');
     assert.equal((await current()).dirty, true);
     assert.deepEqual(errors, []);
@@ -176,7 +143,7 @@ async function hiddenProjectRequests(browser, url, clean) {
     await page.goto(url);
     const button = name => page.getByRole('button',{name,exact:true});
     const open = button('打开游戏文档');
-    await open.waitFor();
+    await page.locator(".factory-tabs").getByText("起点", {exact:true}).first().waitFor();
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       window.editor = runtime;

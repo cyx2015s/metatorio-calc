@@ -40,15 +40,16 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     const modal = page.locator('.mini-modal');
     const name = modal.locator('input');
     const busyDone = () => page.waitForFunction(() => !window.workspace.busy);
+    const closeDone = () => page.getByLabel('处理中').waitFor({state:'detached'});
 
     // A project switch behind the modal must not redirect a close request.
-    await openProjectAction('关闭项目…');
+    await button('关闭文档').click();
     await button('不保存关闭').focus();
     await select(3);
     await project.filter({ hasText: '项目乙' }).waitFor();
-    assert.match(await modal.innerText(), /项目甲/);
+    assert.match(await page.getByRole("dialog", {name:"关闭文档"}).innerText(), /项目甲/);
     await button('不保存关闭').click();
-    await page.getByText(/当前项目已切换/).first().waitFor();
+    await page.getByText(/当前文档已切换/).first().waitFor();
     assert.deepEqual(await projects(), ['项目甲', '项目乙']);
 
     // The other drafts must also retain their original destination.
@@ -72,10 +73,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
       await peerEdit(page,{scope:'edit',action:{project:1,target:2,action:{'set-strict-source':{strict}}}});
     };
     await select(1);
-    await openProjectAction('关闭项目…');
+    await button('关闭文档').click();
     await changeBehindDialog();
     await button('保存并关闭').click();
-    await busyDone();
+    await closeDone();
     assert.deepEqual(await projects(),['项目甲','项目乙']);
     assert.deepEqual(await fs.readdir(temp),[], 'an old close confirmation must not write');
     await button('甲工厂').click({ button: 'right' });
@@ -96,15 +97,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     await name.press('Enter');
     await busyDone();
     assert.equal(await page.evaluate(() => window.workspace.selectedProject.name), '新名称');
-    await openProjectAction('关闭项目…');
+    await button('关闭文档').click();
     await button('不保存关闭').click();
-    await busyDone();
+    await closeDone();
     assert.deepEqual(await page.evaluate(() => window.workspace.document.projects.map(p => p.id)), [3]);
     assert.deepEqual(await projects(),['项目乙']);
     assert.deepEqual(await fs.readdir(temp),[], 'discard must not write either');
-    await openProjectAction('关闭项目…');
+    await button('关闭文档').click();
     await button('保存并关闭').click();
-    await busyDone();
+    await closeDone();
     assert.deepEqual(await projects(),[]);
     assert.equal(JSON.parse(await fs.readFile(destination,'utf8')).projects[0].name,'项目乙');
   } finally {

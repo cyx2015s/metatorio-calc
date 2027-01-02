@@ -117,10 +117,16 @@ impl FactoryTools {
         let routes = Self::routes(&host);
         let mounted = session.clone();
         let editor = host.clone();
-        let server = server.register(routes, move |server| Self {
-            host: editor.clone(),
-            server: server.clone(),
-            session: mounted.clone(),
+        let server = server.register(routes, move |server| {
+            let tools = Self {
+                host: editor.clone(),
+                server: server.clone(),
+                session: mounted.clone(),
+            };
+            async move {
+                tools.host.resume().await;
+                tools
+            }
         })?;
         Ok(Self {
             host,

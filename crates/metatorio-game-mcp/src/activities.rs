@@ -22,7 +22,9 @@ impl GameServer {
         if !self.documents().tasks().same_instance(host.tasks()) {
             return Err("活动与游戏文档须共用同一任务组".into());
         }
-        self.register(Activities::tools(), move |_| Activities(host.clone()))
+        self.register(Activities::tools(), move |_| {
+            std::future::ready(Activities(host.clone()))
+        })
     }
 }
 

@@ -38,12 +38,13 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
     await waitFor(() => writes.length > index);
     writes[index]();
   }
-  const snapshot = () => page.evaluate(() => {
+  const snapshot = () => page.evaluate(async () => {
     const r = window.planningRuntime;
+    const {gameTabs} = await import('/src/lib/documents/session.svelte.ts');
     return {
       selected:r.selectedProjectId,
       busy:r.busy, diagnostic:r.lastDiagnostic?.code ?? null, canUndo:r.activeHistory?.undo != null,
-      unsaved:r.document.projects.filter(p => r.projectUnsaved(p.id)).map(p => p.id),
+      unsaved:gameTabs('factorio').filter(t => t.modified).map(t => Number(t.id)),
       plans:r.document.projects.map(p => p.planning.enumerate_beacons.map(plan =>
         plan.module_config.beacons.map(tower => tower.beacon.quality))),
     };

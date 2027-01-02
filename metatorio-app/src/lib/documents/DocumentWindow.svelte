@@ -1,17 +1,17 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick, type Snippet } from "svelte";
+  import { onDestroy, onMount, type Snippet } from "svelte";
   import {
     discard, documentReaders, documents, hasEditor, installedGame, listenWorkspace,
     nativeGames, refreshTabs, type OpenRequest,
   } from "./session.svelte";
   import { WindowExit } from "./exit.svelte";
-  import { DocumentTabs, type Menu, type Pane } from "./tabs.svelte";
+  import { DocumentTabs, type Menu, type EditorView } from "./tabs.svelte";
   import GameDocument from "./GameDocument.svelte";
 
   import WindowMenu from "./WindowMenu.svelte";
 
   let { views = [], tools, children }: {
-    views?: { game: string; render: Snippet }[];
+    views?: EditorView[];
     tools?: Menu;
     children?: Snippet;
   } = $props();
@@ -41,10 +41,9 @@
     const { game, source } = request;
     if (disposed) return discard(source);
     if (game && hasEditor(game)) {
-      const editor = tabs.editors.get(game);
+      const editor = tabs.editor(game);
       if (editor) {
-        tabs.current = game;
-        if (source) await editor.open(source);
+        await tabs.openEditor(editor, source);
         return;
       }
     } else if (nativeGames().length && (!game || nativeGames().some(g => g.id === game))) {
@@ -68,12 +67,12 @@
 
   function receive(startup = false) {
     const target = tabs.current;
-    const changed = () => !startup && (tabs.current !== target || tabs.selected?.draft
-      || tabs.overlay || tabs.active?.blocked || exit.busy || !!exit.question);
+    const changed = () => !startup && (tabs.current !== target || target?.view?.draft
+      || tabs.overlay || target?.blocked || exit.busy || !!exit.question);
     const deferred = changed();
     inbox = inbox.then(async () => {
       const batch = await documents.takeOpenRequests();
-      if (!batch.length && startup && !installed.length && nativeGames().length) tabs.add();
+      if (!batch.length && startup && !tabs.current && !installed.length && nativeGames().length) tabs.add();
       for (const request of batch) {
         if (disposed) { discard(request.source); continue; }
         const other = !startup && request.game && request.game !== tabs.selected?.game;
@@ -94,17 +93,20 @@
       await exit.connect();
       stop?.();
       stop = await listenWorkspace(({ game, revision }) => {
-        if (revision !== null) tabs.editors.get(game)?.changed(revision);
+        if (revision !== null) tabs.editor(game)?.mounted?.changed(revision);
         void refreshTabs().catch(e => { if (!exit.busy) exit.error = String(e); });
       }, error => {
         if (error) showFailure(error);
         if (accepting) receive();
       });
       if (disposed) return stop();
-      tabs.current = installed[0]?.game ?? null;
+      tabs.mount(installed);
+      if (!tabs.current && documentReaders().length === 1)
+        tabs.current = tabs.panes[0] ?? null;
       mode = "ready";
-      // A mounted view registers its open action during component creation.
-      await tick();
+      // Discovering a game does not load its editor or data. A file request
+      // also uses openEditor, which waits for the renderer to attach.
+      if (tabs.current?.editor) await tabs.openEditor(tabs.current);
       if (disposed) return;
       accepting = true;
       receive(true);
@@ -119,7 +121,7 @@
     return { destroy: () => dialog.close() };
   }
 
-  const actions = $derived(tabs.active);
+  const current = $derived(tabs.current);
   const pages = $derived(tabs.pages);
   let nav = $state<HTMLElement>();
   $effect(() => {
@@ -132,13 +134,6 @@
   onMount(() => { void start(); });
 </script>
 
-{#snippet tabTitle(pane: Pane)}
-  <small>{installedGame(pane.game)?.label ?? pane.game}</small>
-  <span>{pane.title}</span>
-  {#if pane.busy}<small aria-label="处理中">…</small>{/if}
-  {#if pane.modified}<small class="dirty" aria-label="有修改">●</small>{/if}
-{/snippet}
-
 <svelte:window onkeydown={event => tabs.keydown(event)} />
 
 <div class="desk" inert={exit.busy}>
@@ -148,24 +143,29 @@
         {#each pages as page (page.key)}
           <button class="tab" aria-current={page.selected ? "page" : undefined}
             title={page.title} onclick={page.select}>
-            {@render tabTitle(page)}
+            <small>{installedGame(page.game)?.label ?? page.game}</small>
+            <span>{page.title}</span>
+            {#if page.busy}<small aria-label="处理中">…</small>{/if}
+            {#if page.modified}<small class="dirty" aria-label="有修改">●</small>{/if}
           </button>
         {/each}
       </nav>
-      {#if nativeGames().length}
+      {#if documentReaders().length}
         <button class="new" aria-label="打开游戏文档" title="在新标签打开游戏文档" onclick={() => tabs.add()}>＋<span>打开文档</span></button>
       {/if}
-      {#if actions}
+      {#if current}
         <div class="actions" role="group" aria-label="当前文档操作">
-          <button aria-label="撤销" title={`撤销 ${actions.undoLabel ?? ""} (Ctrl+Z)`}
-            disabled={!actions.undo || actions.blocked} onclick={actions.undo}>↶</button>
-          <button aria-label="重做" title={`重做 ${actions.redoLabel ?? ""} (Ctrl+Shift+Z)`}
-            disabled={!actions.redo || actions.blocked} onclick={actions.redo}>↷</button>
-          <button title="保存 (Ctrl+S)" disabled={!actions.save || actions.blocked} onclick={actions.save}>保存</button>
-          <button title="另存为 (Ctrl+Shift+S)" disabled={!actions.saveAs || actions.blocked} onclick={actions.saveAs}>另存为…</button>
+          <button aria-label="撤销" title={`撤销 ${current.view?.undoLabel ?? ""} (Ctrl+Z)`}
+            disabled={!tabs.canHistory("undo")} onclick={() => tabs.history("undo")}>↶</button>
+          <button aria-label="重做" title={`重做 ${current.view?.redoLabel ?? ""} (Ctrl+Shift+Z)`}
+            disabled={!tabs.canHistory("redo")} onclick={() => tabs.history("redo")}>↷</button>
+          <button title={current.ticket?.file && !current.ticket.file.protected ? `保存到 ${current.ticket.file.name} (Ctrl+S)` : "保存 (Ctrl+S)"} disabled={!current.canSave} onclick={() => tabs.save()}>保存</button>
+          <button title="另存为 (Ctrl+Shift+S)" disabled={!current.canSave} onclick={() => tabs.save(true)}>另存为…</button>
+          <button aria-label="关闭文档" title="关闭文档 (Ctrl+W)" disabled={current.blocked || (!!current.editor && !current.ticket)}
+            onclick={() => tabs.requestClose()}>×</button>
         </div>
       {/if}
-      <WindowMenu {tools} editor={actions?.menu} />
+      <WindowMenu {tools} editor={current?.view?.menu} />
     </div>
   {/if}
   {@render children?.()}
@@ -192,14 +192,16 @@
     <div role="alert">{exit.error} <button class="btn" onclick={() => (exit.error = "")}>知道了</button></div>
   {/if}
 
-  {#if mode === "ready"}
-    {#each installed as view (view.game)}
-      <div class="page" hidden={tabs.current !== view.game} inert={tabs.current !== view.game}>
-        {@render view.render()}
-      </div>
-    {/each}
-  {/if}
-  {#if !tabs.items.length && (mode !== "ready" || !installed.length)}
+  {#each tabs.panes as pane (pane.key)}
+    <div class="page" hidden={current !== pane} inert={current !== pane || pane.saving}>
+      {#if pane.editor}
+        {#if pane.component}<pane.component tab={pane} />{/if}
+      {:else}
+        <GameDocument tab={pane} />
+      {/if}
+    </div>
+  {/each}
+  {#if !current}
     <main>
       <h1>切向量化</h1>
       {#if mode === "loading"}
@@ -207,11 +209,11 @@
       {:else if mode === "error"}
         <p role="alert">{error}</p>
         <button class="btn" onclick={start}>重试连接</button>
-      {:else if nativeGames().length}
+      {:else if documentReaders().length}
         <p>选择加载器，可以同时打开多份文档。</p>
         <div class="games">
-          {#each nativeGames() as game (game.id)}
-            <button class="btn" onclick={() => tabs.add({game: game.id, source: null})}>{game.label}</button>
+          {#each documentReaders() as game (game.id)}
+            <button class="btn" onclick={() => open({game: game.id, source: null}).catch(showFailure)}>{game.label}</button>
           {/each}
         </div>
         <button class="btn primary" onclick={() => tabs.add()}>打开游戏文档</button>
@@ -220,12 +222,23 @@
       {/if}
     </main>
   {/if}
-  {#each tabs.items as tab (tab.id)}
-    <div class="page" hidden={tab !== tabs.current} inert={tab !== tabs.current}>
-      <GameDocument {tab} />
-    </div>
-  {/each}
 </div>
+
+{#if tabs.closing}
+  {@const request = tabs.closing}
+  <dialog class="confirm" aria-label="关闭文档" use:show
+    oncancel={e => { e.preventDefault(); tabs.closing = null; }}>
+    <h3>关闭「{request.title}」？</h3>
+    <p>关闭会移除当前文档，未保存的修改和未提交的草稿将丢失。</p>
+    <footer>
+      <button class="btn ghost" onclick={() => (tabs.closing = null)}>继续编辑</button>
+      {#if request.pane.canSave}
+        <button class="btn primary" onclick={() => tabs.confirm(true)}>保存并关闭</button>
+      {/if}
+      <button class="btn danger" onclick={() => tabs.confirm(false)}>{request.tab && !request.replace ? "不保存关闭" : "放弃修改"}</button>
+    </footer>
+  </dialog>
+{/if}
 
 {#if exit.question}
   {@const question = exit.question}

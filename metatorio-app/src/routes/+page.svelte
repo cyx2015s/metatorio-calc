@@ -1,7 +1,6 @@
 <script lang="ts">
   import "$lib/app.css";
   import DocumentWindow from "$lib/documents/DocumentWindow.svelte";
-  import Editor from "$lib/factorio/Editor.svelte";
   import DesktopUpdate from "$lib/ui/DesktopUpdate.svelte";
 
   const preview = import.meta.env.VITE_METATORIO_PREVIEW === "1";
@@ -10,9 +9,7 @@
 
 <svelte:head><title>切向量化</title></svelte:head>
 
-{#snippet factorio()}<Editor />{/snippet}
-
-<DocumentWindow views={[{ game: "factorio", render: factorio }]}>
+<DocumentWindow views={[{ game: "factorio", load: () => import("$lib/factorio/Editor.svelte") }]}>
   {#snippet tools(close)}
     {#if preview}
       <span>Metatorio 2.0 预览版</span>

@@ -386,7 +386,7 @@ async function verifyGameTools(browser, url) {
   await grid.locator(retired).waitFor({state:'attached'});
   const catalogSession = session;
   await button('更换文档或范围').click();
-  await dialog.getByRole('button', {name:'关闭文档'}).click();
+  await button('关闭文档').click();
   await dialog.waitFor({state:'detached'});
   await waitFor(()=>released.length===6);
   assert.deepEqual(released,[editedSession,weighSession,metersSession,plainCatalog,exampleSession,catalogSession]);
@@ -549,7 +549,7 @@ async function verifyProjectReview(browser, url) {
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
   assert.doesNotMatch(await title(),/→|复核卸货点/);
   await page.keyboard.press('Escape');
-  await button('放弃修改').click();
+  await button('不保存关闭').click();
   await dialog.waitFor({state:'detached'});
   await waitFor(async () => (await invoke('workspace_tabs')).tabs.length === 0);
   assert.deepEqual(downloads,['review-copy.metatorio']);

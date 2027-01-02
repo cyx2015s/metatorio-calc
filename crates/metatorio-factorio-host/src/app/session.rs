@@ -17,6 +17,7 @@ pub struct FactorioEditor {
     pub(crate) autoplan_jobs: solve_jobs::SolveJobs<()>,
     pub(crate) context_loads: metatorio_workspace::jobs::KeyLocks<String>,
     pub(crate) contexts: Arc<Mutex<ContextRegistry>>,
+    pub(super) startup: Option<(String, tokio::sync::OnceCell<()>)>,
     // Bindings and disk versions belong to one mounted workspace.
     pub(super) project_files: Arc<Mutex<project_io::Files>>,
 }
@@ -102,6 +103,7 @@ impl FactorioEditor {
             autoplan_jobs: solve_jobs::SolveJobs::for_auto_plan(),
             context_loads: Default::default(),
             contexts,
+            startup: None,
         })
     }
 

@@ -163,6 +163,7 @@ async fn restart_never_selects_a_save_specific_profile_even_if_it_is_the_only_ca
     fs::copy(&file, staging.join("context.json")).unwrap();
     fs::write(staging.join("data-raw-dump.json"), RAW).unwrap();
     let restarted = open(dir.path());
+    restarted.resume().await;
     let list = list_contexts(restarted.as_ref());
     assert_eq!(list.contexts.len(), 2);
     assert_eq!(list.active.as_ref(), Some(&id));
@@ -227,6 +228,7 @@ async fn cache_content_and_manifest_are_checked_before_install_and_never_overwri
         fs::write(&file, metadata).unwrap();
         fs::write(&dump, content).unwrap();
         let restarted = open(dir.path());
+        restarted.resume().await;
         let state = restarted.as_ref();
         assert_eq!(list_contexts(state).active.as_ref(), active);
         assert!(ensure_context_loaded_offlock(state, &a.id).await.is_err());

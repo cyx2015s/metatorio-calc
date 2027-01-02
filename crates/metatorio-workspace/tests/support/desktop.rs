@@ -37,8 +37,12 @@ impl Desktop {
         let run = || arg::<String>(args, "runId");
         let session = || arg::<String>(args, "session");
         let source = || {
-            arg::<host::DocumentSource<u32>>(args, "document")?
-                .resolve(|_| Err("this test has no document picker".into()))
+            arg::<host::DocumentSource<u32>>(args, "document")?.resolve(|file| {
+                self.paths
+                    .get(file as usize)
+                    .map(std::path::PathBuf::from)
+                    .ok_or_else(|| "unsupported fixture file".into())
+            })
         };
         Ok(match command {
             "workspace_tabs" => json!(host.read_tabs()?),

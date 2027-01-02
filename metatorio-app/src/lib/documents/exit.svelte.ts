@@ -7,6 +7,7 @@ import { documents, refreshTabs, installedGame, stamp } from "./session.svelte";
 // Only unsubmitted drafts or pending UI actions belong to a view.
 // Saved status and the single close reservation belong to the host.
 type Review = {
+  drafts?: {ticket: {game: string; id: string} | null; title: string}[];
   unsaved?: readonly string[];
   writing?: boolean;
   confirming?: boolean;
@@ -88,8 +89,17 @@ export class WindowExit {
     try {
       const {tabs} = await refreshTabs();
       if (this.#disposed) return;
-      const unsaved = tabs.filter(t => t.modified).map(t =>
-        `${installedGame(t.game)?.label ?? t.game} · ${t.title} (#${t.id})`);
+      // One document can have both uncommitted input and a dirty World.
+      // Show it once, and keep drafts without a matching live ticket visible.
+      const drafts = reviews.flatMap(s => s.drafts ?? []);
+      const unsaved: string[] = [];
+      for (const tab of tabs) {
+        const i = drafts.findIndex(d => d.ticket?.id === tab.id && d.ticket.game === tab.game);
+        const draft = i < 0 ? undefined : drafts.splice(i, 1)[0];
+        if (tab.modified || draft)
+          unsaved.push(`${installedGame(tab.game)?.label ?? tab.game} · ${draft?.title ?? tab.title} (#${tab.id})${draft ? " · 未应用的草稿" : ""}`);
+      }
+      unsaved.push(...drafts.map(d => d.title + " · 未应用的草稿"));
       unsaved.push(...reviews.flatMap(s => s.unsaved ?? []));
       if (unsaved.length) {
         const proceed = await new Promise<boolean>(answer => {

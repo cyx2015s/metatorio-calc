@@ -65,11 +65,16 @@ impl Startup {
                     }
                     None => editor.start(data_dir),
                 };
+                editor.resume().await;
                 let path = app::project_path_text(&project)?.to_owned();
                 app::import_project_copy(&editor, path, self.context_id.as_deref()).await?;
                 editor
             }
-            None if self.rows.is_none() && self.dump.is_none() => editor.start(data_dir),
+            None if self.rows.is_none() && self.dump.is_none() => {
+                let editor = editor.start(data_dir);
+                editor.resume().await;
+                editor
+            }
             None => {
                 let demo = self.rows.map_or_else(scenario::demo, scenario::document);
                 let dump = self

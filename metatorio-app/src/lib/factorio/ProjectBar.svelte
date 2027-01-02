@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { documentTabs } from "$lib/documents/tabs.svelte";
   import { tick } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import type {
@@ -9,14 +10,13 @@
   import { contextSummary } from "$lib/ui/GameDataModal.svelte";
   import type {
     FactoryTarget,
-    CloseProjectState,
     ConfirmState,
   } from "$lib/ui/WorkspaceDialogs.svelte";
 
+  const documents = documentTabs();
   let {
     project,
     projectContext,
-    projectUnsaved = false,
     leftCollapsed = false,
     rightCollapsed = false,
     onOpenData,
@@ -26,18 +26,14 @@
     onNewFactory,
     onRenameProject,
     onRenameFactory,
-    onCloseProject,
     onRequestConfirm,
     onMenuOpen,
     onToggleLeftRail,
     onToggleRightRail,
     onOpenCommandPalette,
-    onSaveProject,
-    onSaveProjectAs,
   }: {
     project: ProjectDocument | null;
     projectContext: ContextInfo | null;
-    projectUnsaved?: boolean;
     leftCollapsed?: boolean;
     rightCollapsed?: boolean;
     onOpenData: () => void;
@@ -47,14 +43,11 @@
     onNewFactory: () => void;
     onRenameProject: () => void;
     onRenameFactory: (tab: FactoryTarget) => void;
-    onCloseProject: (state: CloseProjectState) => void;
     onRequestConfirm: (state: ConfirmState) => void;
     onMenuOpen?: () => void;
     onToggleLeftRail?: () => void;
     onToggleRightRail?: () => void;
     onOpenCommandPalette?: () => void;
-    onSaveProject?: () => void;
-    onSaveProjectAs?: () => void;
   } = $props();
 
   let projectMenuOpen = $state(false);
@@ -138,14 +131,12 @@
     <span class="brand-name">向量化</span>
   </div>
 
-  <!-- 项目：切换 / 新建 / 导入 / 保存 / 关闭都收进一个菜单 -->
+  <!-- 文档切换与保存由窗口统一处理。这里只列出项目操作。 -->
   <div class="menu-wrap">
     <button
       class="project-trigger" data-guide="project"
       aria-expanded={projectMenuOpen}
-      title={project
-        ? `当前项目：${project.name}${projectUnsaved ? "（有未保存更改）" : ""} · 点击切换或管理项目`
-        : "选择或新建项目"}
+      title={project ? `管理项目：${project.name}` : "新建或导入项目"}
       onclick={() => {
         projectMenuOpen = !projectMenuOpen;
         factoryMenuOpen = false;
@@ -154,78 +145,23 @@
     >
       <span class="trigger-label">项目</span>
       <span class="trigger-value">{project?.name ?? "未选择项目"}</span>
-      {#if project && projectUnsaved}
-        <span class="unsaved-dot" title="有未保存更改（Ctrl+S 保存）" aria-label="未保存">•</span>
-      {/if}
       <span class="caret">{projectMenuOpen ? "▴" : "▾"}</span>
     </button>
     {#if projectMenuOpen}
       <div class="menu-catcher" aria-hidden="true" onclick={() => (projectMenuOpen = false)}></div>
       <div class="menu project-menu">
-        <div class="menu-label">切换项目</div>
-        {#each runtime.document?.projects ?? [] as item (item.id)}
-          <button
-            class:active={item.id === runtime.selectedProject?.id}
-            title={item.id === runtime.selectedProject?.id ? "当前项目" : `切换到项目：${item.name}`}
-            onclick={() => {
-              projectMenuOpen = false;
-              runtime.selectProject(item.id).catch(() => {});
-            }}
-          >
-            <span class="menu-item-main">{item.name}</span>
-            <span class="menu-meta">{item.scopes.length} 工厂</span>
-          </button>
-        {:else}
-          <div class="menu-empty">还没有项目</div>
-        {/each}
-        <div class="menu-sep"></div>
         <button data-guide="new" onclick={() => { projectMenuOpen = false; onNewProject(); }}>新建项目…</button>
         <button
           disabled={runtime.busy}
-          onclick={() => { projectMenuOpen = false; runtime.openProject().catch(() => {}); }}
+          onclick={() => { projectMenuOpen = false; documents.pick(); }}
         >导入项目…</button>
         <button
           title="从 JSON 预览和求解独立模型，不修改项目"
           onclick={() => { projectMenuOpen = false; onOpenActivityCatalog(); }}
         >外部生产模型…</button>
         {#if project}
-          {@const currentProject = project}
           <div class="menu-sep"></div>
           <button onclick={() => { projectMenuOpen = false; onRenameProject(); }}>重命名项目…</button>
-          <button
-            disabled={runtime.busy}
-            title={runtime.projectSaveName(currentProject.id) ? `保存到 ${runtime.projectSaveName(currentProject.id)}（Ctrl+S）` : "保存项目（首次保存会询问位置 · Ctrl+S）"}
-            onclick={() => {
-              projectMenuOpen = false;
-              if (onSaveProject) onSaveProject();
-              else runtime.saveCurrentProject().catch(() => {});
-            }}
-          >
-            <span class="menu-item-main">
-              保存项目
-              {#if projectUnsaved}<span class="menu-unsaved-dot" aria-hidden="true">•</span>{/if}
-            </span>
-            <span class="menu-meta">Ctrl+S</span>
-          </button>
-          <button
-            disabled={runtime.busy}
-            onclick={() => {
-              projectMenuOpen = false;
-              if (onSaveProjectAs) onSaveProjectAs();
-              else runtime.saveProjectAs().catch(() => {});
-            }}
-          >
-            <span class="menu-item-main">另存为…</span>
-            <span class="menu-meta">Ctrl+Shift+S</span>
-          </button>
-          <button
-            class="danger"
-            onclick={() => {
-              projectMenuOpen = false;
-              const tab = runtime.projectTab(currentProject.id);
-              if (tab) onCloseProject(tab);
-            }}
-          >关闭项目…</button>
         {/if}
         <div class="menu-sep"></div>
         <div class="menu-label">工作区历史 · 所有异星工厂项目</div>
@@ -761,11 +697,6 @@
     background: var(--card-hover);
   }
 
-  .menu button.active {
-    background: var(--accent-dim);
-    box-shadow: inset 2px 0 0 var(--accent);
-  }
-
   .menu button.danger {
     color: var(--danger);
   }
@@ -793,28 +724,10 @@
     font-size: 9px;
   }
 
-  .menu-empty {
-    padding: 7px 8px;
-    color: var(--faint);
-    font-size: 11px;
-  }
-
   .menu-sep {
     height: 1px;
     margin: 5px 4px;
     background: var(--line);
-  }
-
-  .unsaved-dot,
-  .menu-unsaved-dot {
-    flex: 0 0 auto;
-    color: var(--warn);
-    font-size: 14px;
-    line-height: 1;
-  }
-
-  .menu-unsaved-dot {
-    margin-left: 4px;
   }
 
   .scale-switch {

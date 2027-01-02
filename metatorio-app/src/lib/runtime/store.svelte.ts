@@ -1,5 +1,5 @@
-import { closeTab, discard, documentTab, documents, refreshTabs, saveTab } from "$lib/documents/session.svelte";
-import type { ChosenDocument, GameDocumentTicket_Serialize as Ticket } from "./game-bindings";
+import { documents, refreshTabs } from "$lib/documents/session.svelte";
+import type { ChosenDocument } from "./game-bindings";
 import { factorioService } from "./games.svelte";
 import { editorFacts } from "./client";
 import { reorderIds } from '../reorder.ts';
@@ -189,7 +189,6 @@ class RuntimeStore {
   openingProjectPath = $state<string | null>(null);
   fileOpenNotice = $state<string | null>(null);
   readonly fileOpenWarnings = new SvelteMap<string, string[]>();
-  private fileOpenQueue: Promise<unknown> = Promise.resolve();
   // Only the request that inserted a token may retire it. An event may
   // represent a merged job, an edit in a different client, or a background plan.
   private readonly requests = new SvelteMap<string, {project:ProjectId; notified:boolean}>();
@@ -855,70 +854,23 @@ class RuntimeStore {
     this.fileOpenWarnings.set(path, [...new Set([...previous, ...notices.map(d => d.message)])]);
   }
 
-  /** The chooser and OS requests both transfer one native file handle. */
-  openProject(source?: ChosenDocument): Promise<boolean> {
+  async openProject(file: ChosenDocument): Promise<void> {
     this.pendingSends++;
-    const task = this.fileOpenQueue.then(async () => {
-      try {
-        await this.init();
-        const file = source ?? await documents.pickGameDocument();
-        if (!file) return false;
-        source = file;
-        this.openingProjectPath = file.name;
-        this.fileOpenNotice = null;
-        this.lastError = null; this.operationFailure = null;
-        const opened = await openProjectFile(file.file);
-        this.rememberImportWarnings(opened.path, opened.notices);
-        await Promise.all([this.refresh(), refreshTabs()]);
-        const project = opened.projects.at(-1);
-        if (project == null) throw new Error(`工程「${file.name}」没有可打开的项目`);
-        await this.selectProject(project);
-        if (opened.reused) this.fileOpenNotice = `此工程已打开，已切换到现有项目：${opened.path}`;
-        else if (opened.projects.length > 1) this.fileOpenNotice = `已导入 ${opened.projects.length} 个项目；请分别另存为，避免覆盖原工程合集。`;
-        return true;
-      } catch (error) {
-        this.setOperationError(error);
-        throw error;
-      } finally {
-        discard(source);
-        this.openingProjectPath = null;
-        this.pendingSends--;
-      }
-    });
-    this.fileOpenQueue = task.catch(() => {});
-    return task;
-  }
-
-  projectTab(project: ProjectId) {
-    const tab = documentTab("factorio", project);
-    if (!tab) this.setOperationError("项目已关闭或正在刷新，请重新选择项目。");
-    return tab;
-  }
-
-  saveCurrentProject() {
-    return this.writeProject(false);
-  }
-
-  saveProjectAs() {
-    return this.writeProject(true);
-  }
-
-  private async writeProject(saveAs: boolean, closing?: { tab: Ticket; discard: boolean }): Promise<boolean> {
-    const tab = closing?.tab ?? this.projectTab(this.requireProject());
-    if (!tab) return false;
-    this.pendingSends++;
-    this.lastError = null;
-    this.operationFailure = null;
     try {
-      if (closing?.discard) await closeTab(tab);
-      else if (!await saveTab(tab, saveAs, !!closing)) return false;
-      await Promise.all([refreshTabs(), ...(closing ? [this.refresh()] : [])]);
-      return true;
-    } catch (error) {
-      this.setOperationError(error);
-      await Promise.allSettled([this.refresh(), refreshTabs()]);
-      throw error;
+      this.openingProjectPath = file.name;
+      await this.init();
+      this.fileOpenNotice = null;
+      this.lastError = null; this.operationFailure = null;
+      const opened = await openProjectFile(file.file);
+      this.rememberImportWarnings(opened.path, opened.notices);
+      await Promise.all([this.refresh(), refreshTabs()]);
+      const project = opened.projects.at(-1);
+      if (project == null) throw new Error(`工程「${file.name}」没有可打开的项目`);
+      await this.selectProject(project);
+      if (opened.reused) this.fileOpenNotice = `此工程已打开，已切换到现有项目：${opened.path}`;
+      else if (opened.projects.length > 1) this.fileOpenNotice = `已导入 ${opened.projects.length} 个项目；请分别另存为，避免覆盖原工程合集。`;
     } finally {
+      this.openingProjectPath = null;
       this.pendingSends--;
     }
   }
@@ -1134,25 +1086,8 @@ class RuntimeStore {
     return this.createAndSelect({ scope: "application", action: { "new-project": { name } } });
   }
 
-  closeProject(tab: Ticket, decision: "discard" | "save") {
-    return this.writeProject(false, {tab, discard: decision === "discard"});
-  }
-
-  projectSaveName(project: ProjectId): string | null {
-    const file = documentTab("factorio", project)?.file;
-    return file && !file.protected ? file.name : null;
-  }
-
-  exitReview(draftProject?: ProjectId) {
-    const draft = this.document?.projects.find(p => p.id === draftProject);
-    return {
-      unsaved: draft ? [`${draft.name} · 未应用的规划草稿`] : [],
-      writing: this.pendingSends > 0 || this.localPlans.size > 0,
-    };
-  }
-
-  projectUnsaved(project: ProjectId): boolean {
-    return documentTab("factorio", project)?.modified ?? true;
+  get writing() {
+    return this.pendingSends > 0 || this.localPlans.size > 0;
   }
 
   async addFactory(name: string, expected?: EditGuard): Promise<void> {

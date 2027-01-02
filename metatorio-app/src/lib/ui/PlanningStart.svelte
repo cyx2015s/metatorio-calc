@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { documentTabs } from "$lib/documents/tabs.svelte";
   import { factorioEnabled } from "$lib/runtime/games.svelte";
   import type { Snippet } from "svelte";
   import type { PlanningInputs } from "$lib/planning-inputs.svelte";
@@ -10,6 +11,7 @@
   import SupplyActions from "./SupplyActions.svelte";
   import TargetAmount from "./TargetAmount.svelte";
 
+  const documents = documentTabs();
   let {
     inputs, targets, expressions, budgets, ready, supplyCount, hasData, onData, onCreate, onAddTarget, plan,
   }: {
@@ -50,7 +52,7 @@
           {runtime.contextBusy ? "正在载入…" : runtime.contexts.length ? "选择游戏数据" : "选择游戏路径"}
         </button>
         {#if !runtime.selectedProject}
-          <button class="btn" onclick={() => runtime.openProject().catch(() => {})}>打开已有项目</button>
+          <button class="btn" onclick={() => documents.pick()}>打开已有项目</button>
         {/if}
       </div>
     {:else if !inputs}
@@ -59,7 +61,7 @@
       <div class="actions">
         <button class="btn primary" onclick={onCreate}>{runtime.selectedProject ? "新建工厂" : "创建新项目"}</button>
         {#if !runtime.selectedProject}
-          <button class="btn" onclick={() => runtime.openProject().catch(() => {})}>打开已有项目</button>
+          <button class="btn" onclick={() => documents.pick()}>打开已有项目</button>
         {/if}
       </div>
     {:else}

@@ -140,9 +140,8 @@ async function editScopes(page) {
   await click(button(page, '重做'));
   await hasUnit(page, '/m');
   await attached(fields(page, copied));
-  const dirty = page.locator('.project-trigger .unsaved-dot');
-  await click(page.locator('.project-trigger'));
-  const save = page.getByRole('button', { name: /^保存项目/ });
+  const dirty = page.getByRole('navigation',{name:'已打开的文档'}).getByLabel('有修改');
+  const save = button(page,'保存');
   await attached(save.and(page.locator(':not(:disabled)')));
   assert.ok((await save.getAttribute('title'))?.includes(project));
   await dirty.waitFor({ state: 'detached' });
@@ -157,7 +156,6 @@ async function editScopes(page) {
   await attached(dirty);
   assert.deepEqual(fs.readFileSync(project), outside);
   fs.writeFileSync(project, automatic);
-  await click(page.locator('.project-trigger'));
   await click(save);
   await dirty.waitFor({ state: 'detached' });
   const [saved] = JSON.parse(fs.readFileSync(project, 'utf8')).projects;

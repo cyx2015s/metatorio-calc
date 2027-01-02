@@ -217,6 +217,10 @@ async fn local_catalog_and_project_copy_use_the_session_installation() {
         .unwrap()
         .start(dir.path());
     let reopened = app::open_project_file(&fresh, path(&file)).await.unwrap();
+    app::ensure_context_for_project_offlock(&fresh, reopened.projects[0])
+        .await
+        .unwrap();
+    assert_eq!(rating(&fresh, &id), Some(11));
     fresh
         .try_read(|runtime| {
             let pin = runtime
@@ -225,7 +229,6 @@ async fn local_catalog_and_project_copy_use_the_session_installation() {
                 .unwrap()
                 .unwrap();
             assert_eq!(pin, id);
-            assert!(runtime.context_store_by_id(pin).is_some());
         })
         .unwrap()
         .unwrap();
@@ -424,6 +427,10 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
     drop(h);
 
     let h = open(root);
+    let cached = app::list_contexts(&h);
+    assert!(cached.active.is_none() && cached.contexts.iter().all(|c| !c.loaded));
+    let frame = app::sync_document(&h, None).await.unwrap();
+    assert_eq!(frame.active_context.as_ref(), Some(&base));
     assert_eq!(rating(&h, &base), Some(7));
     assert_eq!(rating(&h, &projected), None);
     assert!(

@@ -165,24 +165,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lines = io::stdin().lock().lines();
     let initial = lines.next().ok_or("missing projects")??;
     // Only the runner can choose a startup mode or authorize paths.
-    let mut args = std::env::args().skip(1);
-    let mut files = Vec::new();
-    let host = match args.next().as_deref() {
-        Some("--prototypes") => serde_json::from_str::<Scenario>(&initial)?.open(None)?,
-        Some("--extension") => serde_json::from_str::<Scenario>(&initial)?.open(Some(
-            args.next().ok_or("missing extension directory")?.into(),
-        ))?,
-        source => {
-            let racks = match source {
-                Some("--files") => {
-                    files.extend(args);
-                    None
-                }
-                count => count.map(str::parse).transpose()?,
+    let mut args = std::env::args().skip(1).peekable();
+    let host = match args.peek().map(String::as_str) {
+        Some("--prototypes" | "--extension") => {
+            let extension = if args.next().as_deref() == Some("--extension") {
+                Some(args.next().ok_or("missing extension directory")?.into())
+            } else {
+                None
+            };
+            serde_json::from_str::<Scenario>(&initial)?.open(extension)?
+        }
+        other => {
+            let racks = match other {
+                Some("--files" | "--companion") | None => None,
+                Some(_) => args.next().map(|s| s.parse()).transpose()?,
             };
             fixture::session(serde_json::from_str(&initial)?, racks)?
         }
     };
+    let mut files = Vec::new();
+    let mut companion = None;
+    while let Some(option) = args.next() {
+        match option.as_str() {
+            "--companion" => {
+                companion = Some(std::path::PathBuf::from(
+                    args.next().ok_or("missing companion data")?,
+                ))
+            }
+            "--files" => files.extend(args.by_ref()),
+            _ => return Err(format!("unknown fixture argument {option}").into()),
+        }
+    }
     let state = &host;
     let mut desktop = desktop::Desktop::with_paths(files.clone());
     for line in lines {
@@ -194,7 +207,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let command = value["command"].as_str().ok_or("missing command")?;
                 reply(
                     desktop
-                        .invoke(state.documents(), None, command, &value["args"])
+                        .invoke(
+                            state.documents(),
+                            companion.as_deref(),
+                            command,
+                            &value["args"],
+                        )
                         .await,
                 )?;
                 continue;
@@ -294,7 +312,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 message,
                 run_id,
             } => {
-                reply(app::dispatch_desktop(&host, expected, message, run_id.as_deref()).await)?;
+                // Carry actual publications alongside the line reply. A solve
+                // triggered by an edit is not repeated by the test harness.
+                let (tx, rx) = std::sync::mpsc::channel();
+                let results = tx.clone();
+                let _solution = host.events.solution.listen(move |payload| {
+                    let _ = results.send(serde_json::json!(["solve-result", payload]));
+                });
+                let _error = host.events.solve_error.listen(move |payload| {
+                    let _ = tx.send(serde_json::json!(["solve-error", payload]));
+                });
+                let result =
+                    app::dispatch_desktop(&host, expected, message, run_id.as_deref()).await;
+                let mut frame = serde_json::to_value(result)?;
+                frame["events"] = rx.try_iter().collect();
+                reply(frame)?;
             }
         }
     }

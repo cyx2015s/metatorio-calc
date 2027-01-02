@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { guardWindow } from "$lib/documents/exit.svelte";
   import ReferenceProvider from "$lib/ui/ReferenceProvider.svelte";
-  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import type { ActiveClusterZone } from "$lib/cluster";
   import { factorioEnabled, factorioSelectable } from "$lib/runtime/games.svelte";
@@ -27,7 +26,7 @@
   import FactoryTargetsPanel from "$lib/ui/FactoryTargetsPanel.svelte";
   import AnalysisModal from "$lib/ui/analysis/AnalysisModal.svelte";
   import MachineReviewDialog, { type ReviewOwner } from "$lib/ui/MachineReviewDialog.svelte";
-  import { documentTabs } from "$lib/documents/tabs.svelte";
+  import { documentTabs, type DocumentPane } from "$lib/documents/tabs.svelte";
   import ActivityCatalog from "$lib/ui/analysis/ActivityCatalog.svelte";
   import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
   import LocationPicker from "$lib/ui/LocationPicker.svelte";
@@ -45,7 +44,6 @@
   import SuggestionsModal, { type SuggestionsState } from "$lib/ui/SuggestionsModal.svelte";
   import ProductionMenu from "$lib/ui/ProductionMenu.svelte";
   import WorkspaceDialogs, {
-    type CloseProjectState,
     type ConfirmState,
     type RenameContextState,
     type RenameTargetState,
@@ -117,7 +115,7 @@
     await runtime.init();
     let status = null;
     try { status = localStorage.getItem(guideKey); } catch { /* 依据工作区判断 */ }
-    if (status === null) setGuide(!runtime.contexts.length && !runtime.document?.projects.length);
+    if (status === null) setGuide(!runtime.openingProjectPath && !runtime.contexts.length && !runtime.document?.projects.length);
     else guiding = status === "active";
   }
 
@@ -158,7 +156,6 @@
   let confirmState = $state.raw<ConfirmState | null>(null);
   let renameCtx = $state<RenameContextState | null>(null);
   let renameTarget = $state.raw<RenameTargetState | null>(null);
-  let closeProjectState = $state.raw<CloseProjectState | null>(null);
 
   // 轻量提示（自动消失）；noticeTone 传给 ErrorBanner Toast
   let notice = $state<string | null>(null);
@@ -270,6 +267,7 @@
     return () => owner?.cancelPending();
   });
 
+  let { tab }: { tab: DocumentPane } = $props();
   const tabs = documentTabs();
   const planningInputs = $derived(actions
     ? createPlanningInputs(actions.commands.scope, (request) => (flowSelector = request), showNotice, revealInput,
@@ -292,7 +290,7 @@
       // Cancellation is a decision to keep the previous plan, not a failed
       // solve. Only its own tab may acknowledge the host's actual outcome.
       const diagnostic = diagnosticFrom(error);
-      if (diagnostic.code === "cancelled" && inputs === planningInputs && tabs.current === "factorio")
+      if (diagnostic.code === "cancelled" && inputs === planningInputs && tabs.current === tab)
         showNotice(diagnostic.message);
     }
   }
@@ -314,8 +312,6 @@
     reviewOwner = { project: project.id, target, label: `${project.name} / 工厂 · ${selected.name}` };
   }
   let activityCatalogOpen = $state(false);
-  const draftProject = $derived(planningInputs?.hasDraft ? planningInputs.scope.project : undefined);
-  guardWindow(() => runtime.exitReview(draftProject));
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
   const solve = $derived(runtime.solve);
@@ -357,65 +353,37 @@
     return used ? "自动规划已写入 " + used + " 条机制，复算未通过。请检查目标和外部输入。" : null;
   });
 
-  const modified = (id: number) => id === draftProject || runtime.projectUnsaved(id);
-  const projectUnsaved = $derived(!!project && modified(project.id));
-  let saving = $state(false);
-  // A toolbar click can follow the field's native change event. Keep save
-  // available while that write is pending, then wait for its actual result.
-  const saveBusy = $derived(saving || (runtime.busy && !planningInputs?.writingNumber));
-
-  async function saveProjectAction(saveAs: boolean) {
-    if (!project || saveBusy) return;
-    const id = project.id;
-    const inputs = planningInputs, owner = runtime.settingsOwner;
-    saving = true;
-    try {
-      if (inputs && !(await inputs.flush())) return;
-      if (inputs !== planningInputs || owner !== runtime.settingsOwner || tabs.current !== "factorio" ||
-          tabs.exit.question || tabs.exit.busy || runtime.busy) return;
-      const ok = await (saveAs ? runtime.saveProjectAs() : runtime.saveCurrentProject());
-      if (!ok || owner !== runtime.settingsOwner || tabs.current !== "factorio") return;
-      if (modified(id)) {
-        showNotice("已写入保存时的版本，仍有未保存的更改。", "warn");
-      } else {
-        showNotice(saveAs ? "项目已另存为" : "项目已保存");
-      }
-    } catch {
-      /* lastError 已由 runtime 展示 */
-    } finally {
-      saving = false;
-    }
-  }
-  const saveCurrentProjectAction = () => saveProjectAction(false);
-  const saveProjectAsAction = () => saveProjectAction(true);
-
-  // Multiple projects share this renderer. The window owns activation and
-  // shortcuts; selecting a page only changes this renderer's World address.
-  tabs.editors.set("factorio", {
+  // The shared World keeps one active scope. The window resolves this
+  // address to a ticket and owns the lifetime of its file and tab.
+  untrack(() => tab.bind({
     get selection() { return runtime.selectedProjectId == null ? null : String(runtime.selectedProjectId); },
+    get title() { return project?.name ?? "项目"; },
     open: file => runtime.openProject(file),
-    select(key) {
-      const id = Number(key);
-      if (id !== runtime.selectedProjectId) void runtime.selectProject(id);
-    },
-    busy(key) {
-      return key === null ? runtime.busy : runtime.planningProject(Number(key))
-        || (Number(key) === runtime.selectedProjectId && (runtime.isSolvingCurrent || runtime.busy));
-    },
-    draft: key => Number(key) === draftProject,
+    select(id) { void runtime.selectProject(Number(id)); },
     changed: revision => runtime.invalidate(revision),
-    actions: {
-      menu: projectMenu,
-      get blocked() { return saveBusy || hasOpenModal(); },
-      get save() { return project ? saveCurrentProjectAction : undefined; },
-      get saveAs() { return project ? saveProjectAsAction : undefined; },
-      get undo() { return !runtime.busy && runtime.activeHistory?.undo != null ? () => void runtime.undo().catch(() => {}) : undefined; },
-      get redo() { return !runtime.busy && runtime.activeHistory?.redo != null ? () => void runtime.redo().catch(() => {}) : undefined; },
-      get undoLabel() { return runtime.activeHistory?.undo; },
-      get redoLabel() { return runtime.activeHistory?.redo; },
+    busy(id) {
+      return id === null ? runtime.busy : runtime.planningProject(Number(id))
+        || (Number(id) === runtime.selectedProjectId && (runtime.isSolvingCurrent || runtime.busy));
     },
-  });
-  onDestroy(() => { tabs.editors.delete("factorio"); });
+    menu: projectMenu,
+    get blocked() { return hasOpenModal() || (runtime.busy && !planningInputs?.writingNumber); },
+    get writing() { return runtime.writing; },
+    get draft() { return !!planningInputs?.hasDraft; },
+    get writable() { return !!project; },
+    get undoLabel() { return runtime.activeHistory?.undo; },
+    get redoLabel() { return runtime.activeHistory?.redo; },
+    history(action) { void runtime[action]().catch(() => {}); },
+    async flush() {
+      const inputs = planningInputs, owner = runtime.settingsOwner;
+      if (inputs && !await inputs.flush()) return false;
+      return inputs === planningInputs && owner === runtime.settingsOwner && !runtime.busy;
+    },
+    saved(ticket, chosen) {
+      if (ticket.modified) showNotice("已写入保存时的版本，仍有未保存的更改。", "warn");
+      else showNotice(chosen ? "项目已另存为" : "项目已保存");
+    },
+    closed: () => runtime.refresh(),
+  }));
 
   // ── 栏宽拖拽与折展 ────────────────────────────────────────────
   function toggleLeftRail() {
@@ -922,7 +890,7 @@
         shortcut: "Ctrl+S",
         disabled: !project || runtime.busy,
         keywords: "save project 保存 项目",
-        action: saveCurrentProjectAction,
+        action: () => tabs.save(),
       },
       {
         id: "project:save-as",
@@ -931,7 +899,7 @@
         shortcut: "Ctrl+Shift+S",
         disabled: !project || runtime.busy,
         keywords: "save as 另存为",
-        action: saveProjectAsAction,
+        action: () => tabs.save(true),
       },
       {
         id: "data:manage",
@@ -1003,14 +971,13 @@
         confirmState ||
         renameCtx ||
         renameTarget ||
-        closeProjectState ||
         suggestions,
     );
   }
 
   // Project-specific shortcuts. The window handles history and persistence.
   function handleGlobalKeydown(event: KeyboardEvent): void {
-    if (tabs.current !== "factorio" || tabs.exit.question || tabs.exit.busy || event.isComposing || tabs.overlay) return;
+    if (tabs.current !== tab || tabs.exit.question || tabs.exit.busy || event.isComposing || tabs.overlay) return;
     if (event.key === "Escape" && mechMenuOpen) {
       closeMenus();
       return;
@@ -1134,7 +1101,6 @@
   <ProjectBar
     {project}
     projectContext={runtime.effectiveContext}
-    {projectUnsaved}
     {leftCollapsed}
     {rightCollapsed}
     onOpenData={() => (dataOpen = true)}
@@ -1144,7 +1110,6 @@
     onRenameProject={promptRenameProject}
     onRenameFactory={(tab) => (renameTarget = { kind: "factory", ...tab })}
     onMilestones={() => (milestonesOpen = true)}
-    onCloseProject={(state) => (closeProjectState = state)}
     onRequestConfirm={(state) => (confirmState = state)}
     onMenuOpen={closeMenus}
     onToggleLeftRail={compact.current || !project ? undefined : toggleLeftRail}
@@ -1153,8 +1118,6 @@
       closeMenus();
       commandPaletteOpen = true;
     }}
-    onSaveProject={() => void saveCurrentProjectAction()}
-    onSaveProjectAs={() => void saveProjectAsAction()}
   />
 
   <ErrorBanner
@@ -1656,7 +1619,6 @@
   bind:confirmState
   bind:renameCtx
   bind:renameTarget
-  bind:closeProjectState
 />
 
 <PlanningPreferencesModal

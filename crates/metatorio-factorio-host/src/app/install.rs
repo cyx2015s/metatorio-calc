@@ -184,7 +184,8 @@ impl FactorioEditor {
         path: &Path,
         expected: Option<&str>,
     ) -> Result<Arc<Self>, String> {
-        let editor = self.scan_contexts(data_dir);
+        self.scan_contexts(data_dir);
+        let editor = Arc::new(self);
         let info = import_dump(&editor, path, expected)
             .map_err(|e| format!("{} · {e}", path.display()))?;
         if info.profile.is_some() {

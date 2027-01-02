@@ -445,32 +445,42 @@ pub async fn ensure_context_for_project_offlock(
     }
     Ok(())
 }
-/// 启动时恢复上下文注册表并激活最近使用的上下文（Tauri setup 与 headless 共用）。
+/// 启动时只恢复缓存清单和默认选择。
 impl FactorioEditor {
-    // This consumes the unpublished editor. Neither a task nor a second
-    // caller can rescan the cache over an active session.
-    pub(super) fn scan_contexts(self, data_dir: &Path) -> Arc<Self> {
-        {
-            let mut registry = self.contexts.lock().expect("unpublished context registry");
-            registry.dir = data_dir.join("contexts");
-            registry.scan();
-        }
+    pub(super) fn scan_contexts(&self, data_dir: &Path) {
+        let mut registry = self.contexts.lock().expect("unpublished context registry");
+        registry.dir = data_dir.join("contexts");
+        registry.scan();
+    }
+
+    /// Registration only discovers the cache. A manifest is not proof that
+    /// the dump is valid, and is never published as an active context.
+    pub fn start(mut self, data_dir: &Path) -> Arc<Self> {
+        self.scan_contexts(data_dir);
+        self.startup = self
+            .contexts
+            .lock()
+            .expect("context registry")
+            .newest_default()
+            .map(|id| (id, tokio::sync::OnceCell::new()));
         Arc::new(self)
     }
 
-    /// Open the product cache. A stale default must not block the user
-    /// from importing its replacement or editing a different game.
-    pub fn start(self, data_dir: &Path) -> Arc<Self> {
-        let editor = self.scan_contexts(data_dir);
-        let newest = editor.contexts.lock().ok().and_then(|r| r.newest_default());
-        if let Some(id) = newest
-            && let Err(error) = with_loaded_context(&editor, &id, |runtime| {
-                runtime.set_active_context(Some(id.clone()));
-                Ok(())
-            })
-        {
-            eprintln!("载入缓存上下文失败：{error}");
-        }
-        editor
+    /// The first Factorio client (desktop or tools) restores the default
+    /// once. Explicit dump requests bypass this, as do all other games.
+    pub async fn resume(self: &Arc<Self>) {
+        let Some((id, once)) = &self.startup else {
+            return;
+        };
+        once.get_or_init(|| async {
+            if self
+                .read(|rt| rt.active_context().is_none())
+                .unwrap_or(false)
+                && let Err(error) = activate_context(self, Some(id.clone())).await
+            {
+                eprintln!("载入缓存上下文失败：{error}");
+            }
+        })
+        .await;
     }
 }
