@@ -279,8 +279,6 @@ export type WorkspaceTabs_Serialize = {
 export type WriteMode =
 /**  Read a document-specific form, then submit its answers. */
 "editor" |
-/**  Edit named records next to a live native solve. */
-"worksheet" |
 /**  Run once with the operation input and review the exact native draft. */
 "proposal";
 

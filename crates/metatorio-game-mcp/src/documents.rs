@@ -104,7 +104,7 @@ impl GameServer {
     }
 
     #[tool(
-        description = "对提交的原生文档副本执行一次编辑或生成方案。查看 game_capabilities 的 write。editor 和 worksheet 先用 evaluate_game 读取表单或工作表。worksheet 一次提交非空数组，每项为 set 或 remove，所有行号均以原工作表为准。proposal 按 input_schema 传参，一次生成 result 和对应副本。三者都用 input JSON 字符串。配套数据可用原文或含 base64 字段的对象。返回 changed、原文导入警告 source_warnings、saved.document、saved.selection 和编辑后警告 saved.warnings。请先核对两组警告。不会写入磁盘或更改桌面工程。"
+        description = "对提交的原生文档副本执行一次编辑或生成方案。查看 game_capabilities 的 write。editor 先用 evaluate_game 读取表单。proposal 按 input_schema 传参，一次生成 result 和对应副本。两者都用 input JSON 字符串。配套数据可用原文或含 base64 字段的对象。返回 changed、原文导入警告 source_warnings、saved.document、saved.selection 和编辑后警告 saved.warnings。请先核对两组警告。不会写入磁盘或更改桌面工程。"
     )]
     async fn edit_game_copy(
         &self,

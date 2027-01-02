@@ -116,7 +116,6 @@ pub(super) enum Write {
 impl Handler {
     pub(crate) fn write_mode(&self) -> Option<crate::WriteMode> {
         self.write.map(|write| match write {
-            Write::Edit(_) if self.worksheet.is_some() => crate::WriteMode::Worksheet,
             Write::Edit(_) => crate::WriteMode::Editor,
             Write::Propose { .. } => crate::WriteMode::Proposal,
         })
@@ -134,7 +133,6 @@ impl Service {
         service.operation = Some(Handler {
             document: TypeId::of::<D>(),
             schema: schema::<Empty>,
-            worksheet: None,
             supports: |document, selected| C::supports(typed(document)?, selected.typed::<C>()),
             invoke: |document, provider, input, _| {
                 arguments::<Empty>(input)?;
@@ -189,7 +187,7 @@ pub struct EditRequest {
     pub selection: Option<String>,
     pub capability: String,
     pub provider: Option<String>,
-    /// JSON text for an editor form, a worksheet edit array or a proposal's input_schema.
+    /// JSON text for an editor form or a proposal's input_schema.
     pub input: String,
 }
 
@@ -335,17 +333,7 @@ impl Session {
             });
             return Ok((query, proposed));
         }
-        let query = match self.dispatch(command, input, true) {
-            Ok(reply) => reply.into_query()?,
-            Err(problem) if problem.hints.is_empty() => return Err(problem.message),
-            Err(problem) => GameQuery {
-                raw: serde_json::to_string_pretty(&problem).map_err(|e| e.to_string())?,
-                worksheet: None,
-                view: None,
-                actions: Vec::new(),
-                problem: Some(problem),
-            },
-        };
+        let query = self.dispatch(command, input, true)?.into_query()?;
         Ok((query, None))
     }
 

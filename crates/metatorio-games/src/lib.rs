@@ -39,7 +39,6 @@ pub use assets::{AssetKey, Assets};
 mod document;
 mod preferences;
 mod report;
-pub mod worksheet;
 pub use document::{
     DataRoot, DirectoryImport, Document, DocumentDescriptor, EditReply, EditRequest, Editable,
     Editor, Empty, FileContract, FileFeatures, GameSelection, Operation, Proposal, ProposedVersion,
@@ -122,8 +121,6 @@ pub struct CapabilityDescriptor {
 pub enum WriteMode {
     /// Read a document-specific form, then submit its answers.
     Editor,
-    /// Edit named records next to a live native solve.
-    Worksheet,
     /// Run once with the operation input and review the exact native draft.
     Proposal,
 }

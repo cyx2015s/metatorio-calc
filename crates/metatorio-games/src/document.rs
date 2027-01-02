@@ -3,15 +3,11 @@
 //! leaving publication and undo with the host.
 
 use super::{Binding, Capability, Game, Games, Selected, Service, Slots};
-use crate::worksheet::SheetProblem;
 use crate::{GameQuery, ReportView, Response};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::any::{Any, TypeId};
-use std::sync::Arc;
-
-mod worksheet;
 
 mod requirements;
 pub use requirements::{FileContract, FileFeatures};
@@ -214,8 +210,6 @@ pub struct Reply {
     pub result: Value,
     #[serde(skip)]
     view: Option<ReportView>,
-    #[serde(skip)]
-    worksheet: Option<Arc<crate::worksheet::Worksheet>>,
 }
 
 impl Reply {
@@ -223,8 +217,6 @@ impl Reply {
         let raw = serde_json::to_string_pretty(&self).map_err(|e| e.to_string())?;
         Ok(GameQuery {
             raw,
-            worksheet: self.worksheet,
-            problem: None,
             view: self.view.map(ReportView::bounded),
             actions: Vec::new(),
         })
@@ -249,7 +241,6 @@ pub struct UnavailableCommand {
 /// under a host lock must never run a third-party callback.
 struct Native {
     assets: Option<crate::Assets>,
-    displayed: worksheet::Displayed,
     data: Box<dyn Any + Send + Sync>,
     protect_source: bool,
     warnings: Vec<String>,
@@ -263,7 +254,6 @@ impl Native {
             protect_source: document.protect_source(),
             assets: document.assets(),
             data: Box::new(document),
-            displayed: Default::default(),
             unavailable: Vec::new(),
         }
     }
@@ -380,7 +370,6 @@ pub(super) struct Handler {
     supports: fn(&Native, Binding<'_>) -> Result<(), String>,
     invoke: fn(&Native, Binding<'_>, &str, bool) -> Encoded,
     write: Option<editing::Write>,
-    worksheet: Option<worksheet::SheetHandler>,
 }
 
 fn schema<T: JsonSchema>() -> Value {
@@ -458,7 +447,6 @@ impl Service {
                 schema
             },
             write: None,
-            worksheet: None,
             supports: |document, selected| C::supports(typed(document)?, selected.typed::<C>()),
             invoke: |document, provider, input, view| {
                 let d = document.for_command::<D>(provider)?;
@@ -584,9 +572,7 @@ impl Games {
             self.entries[index].command(r.capability.as_deref(), r.provider.as_deref())?;
         Ok(move |source: Source<'_>| {
             let session = self.load(index, source, r.selection.as_deref().unwrap_or("{}"))?;
-            session
-                .dispatch(command, r.input.as_deref().unwrap_or("{}"), view)
-                .map_err(|e| e.message)
+            session.dispatch(command, r.input.as_deref().unwrap_or("{}"), view)
         })
     }
 
@@ -760,7 +746,6 @@ impl Session {
             input,
             false,
         )
-        .map_err(|e| e.message)
     }
 
     pub fn query(
@@ -773,8 +758,7 @@ impl Session {
             self.games.entries[self.game].command(capability, provider)?,
             input,
             true,
-        )
-        .map_err(|e| e.message)?
+        )?
         .into_query()
     }
 
@@ -783,11 +767,8 @@ impl Session {
         command: Option<Command<'_>>,
         input: &str,
         view: bool,
-    ) -> Result<Reply, SheetProblem> {
+    ) -> Result<Reply, String> {
         let (selected, response) = if let Some(Command { handler, selected }) = command {
-            if let Some(worksheet) = handler.worksheet {
-                return worksheet.run(self, selected, input, view);
-            }
             (
                 Some(selected),
                 (handler.invoke)(&self.document, selected, input, view)?,
@@ -827,7 +808,6 @@ impl Session {
             warnings: self.warnings().to_vec(),
             unavailable: self.unavailable().to_vec(),
             result,
-            worksheet: None,
             view,
         }
     }
