@@ -23,6 +23,9 @@
   let notice=$state("");
   let error=$state("");
   const catalog=$derived(runtime.catalogIndex?.process_menu);
+  // Read from the document even when its catalog failed to compile.
+  const projects=$derived(runtime.document?.projects??[]);
+  const needs=$derived(Object.entries(runtime.projectDefaults?.process_plans?.providers??{}));
   const active=$derived(inventory?.entries.filter(e=>e.active && !e.error).length??0);
 
   guardWindow(()=>({writing:loading}));
@@ -116,10 +119,17 @@
           <button type="button" class="btn" disabled={loading} onclick={()=>change({type:"back-up-and-reset"})}>备份并恢复默认设置</button>
         </div>
       {/if}
+      {#each needs as [id,version]}
+        {@const provider=inventory.entries.find(item=>item.origin.type==="builtin"&&item.id===id)}
+        {#if !provider || provider.revision!==version}
+          <p class="error hint" role="alert">当前项目需要 {id} 第 {version} 版。请使用包含该版本的计算器打开，工程中的插件数据会保留。</p>
+        {/if}
+      {/each}
       {#each inventory.entries as entry}
         {@const origin=entry.origin}
         {@const panel=origin.type==="builtin"?editors.find(e=>e.source.provider===entry.id):undefined}
         {@const state=status(entry)}
+        {@const using=origin.type==="builtin" ? projects.filter(p=>Object.hasOwn(p.process_plans?.providers??{},entry.id)) : []}
         <article aria-label={entry.title}>
           <div class="badge" class:local={origin.type!=="builtin"}>{origin.type==="builtin"?"内置":"Lua"}</div>
           <div class="info">
@@ -141,9 +151,15 @@
               <code>{origin.path}</code>
               {#if origin.type==="environment"}<small>由 {origin.variable} 指定，请在启动环境中更改。</small>{/if}
             {/if}
+            {#if using.length}
+              <p class:pending={!entry.enabled}>
+                项目「{using.map(p=>p.name).join("」「")}」正在使用。
+                {#if !entry.enabled}停用时无法计算这些项目，已保存的插件数据会保留。{/if}
+              </p>
+            {/if}
             {#if entry.error}<p class="error">{entry.error}</p>{/if}
             <div class="controls">
-              {#if panel && runtime.selectedScope}
+              {#if panel && runtime.selectedProject}
                 <button type="button" class="btn primary" disabled={loading} onclick={()=>openEditor(panel)}>打开{entry.title}</button>
               {:else if origin.type==="builtin" && entry.active}
                 <button type="button" class="btn" disabled={loading} onclick={openData}>管理游戏数据</button>

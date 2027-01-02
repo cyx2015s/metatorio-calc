@@ -1,0 +1,25 @@
+{
+  "planet": {"nauvis": {"map_gen_settings": {"autoplace_settings": {"tile": {"settings": {"stone-path": {}}}}}}},
+  "quality": {"normal": {"level": 0}},
+  "item": {"iron-plate": {"stack_size": 100}, "copper-plate": {"stack_size": 100}, "se-space-capsule": {"stack_size": 1}, "se-cargo-rocket-section": {"stack_size": 1}, "se-space-elevator-cable": {"stack_size": 100}, "se-delivery-cannon-capsule": {"stack_size": 20}, "rocket-fuel": {"stack_size": 10, "fuel_value": "100MJ"}, "station-part": {"stack_size": 100}, "water-barrel": {"stack_size": 10}, "packed-iron-plate": {"stack_size": 1}, "packed-copper-plate": {"stack_size": 1}},
+  "technology": {"se-rocket-launch-pad": {}, "se-space-elevator": {}, "se-delivery-cannon": {}, "se-spaceship": {}, "se-space-capsule-navigation": {}, "se-energy-beaming": {}, "se-linked-container": {}},
+  "resource": {"copper-ore": {}, "iron-ore": {}, "se-methane-ice": {}, "se-water-ice": {}, "stone": {}, "uranium-ore": {}, "coal": {}, "crude-oil": {}},
+  "fluid": {"se-liquid-rocket-fuel": {"default_temperature": 25, "fuel_value": "2MJ"}, "water": {"default_temperature": 15, "max_temperature": 100}, "steam": {"default_temperature": 15, "max_temperature": 500}, "se-ion-stream": {"default_temperature": 5000}},
+  "tile": {"se-space-platform-scaffold": {"collision_mask": {"layers": {"sky": true}}}, "stone-path": {"collision_mask": {"layers": {"ground": true}}}, "se-asteroid": {"collision_mask": {"layers": {"sky": true}}}},
+  "container": {"se-rocket-launch-pad": {"inventory_size": 500}, "se-space-capsule": {"inventory_size": 40}},
+  "linked-container": {"se-linked-container": {"inventory_size": 10}},
+  "locomotive": {"locomotive": {"energy_source": {"type": "burner", "fuel_inventory_size": 3}}},
+  "cargo-wagon": {"cargo-wagon": {"inventory_size": 40}},
+  "fluid-wagon": {"fluid-wagon": {"capacity": 50000}},
+  "electric-energy-interface": {"se-delivery-cannon-energy-interface": {"energy_source": {"type": "electric", "input_flow_limit": "50MW", "buffer_capacity": "1000MJ", "drain": "100kW"}}},
+  "reactor": {
+    "se-energy-transmitter-injector-reactor":{"consumption":"1GW","energy_source":{"type":"electric","input_flow_limit":"1GW"},"heat_buffer":{"max_temperature":100000,"specific_heat":"1GJ","max_transfer":"100GW"}},
+    "se-energy-receiver": {"energy_source":{"type":"void"},"consumption":"1W","heat_buffer": {"max_temperature": 10000, "specific_heat": "500MJ", "max_transfer": "10GW"}}},
+  "assembling-machine": {
+    "se-space-elevator":{"energy_source":{"type":"electric"},"energy_usage":"1MW","crafting_speed":1,"fixed_recipe":"se-space-elevator-maintenance"},
+    "se-energy-transmitter-emitter":{"energy_source":{"type":"electric"},"energy_usage":"1GW","crafting_speed":1},
+    "se-delivery-cannon": {"crafting_speed": 1, "crafting_categories": ["delivery-cannon"], "energy_usage": "100kW", "energy_source": {"type": "void"}}, "orbital-assembly": {"crafting_speed": 1, "crafting_categories": ["assemble"], "collision_mask": {"layers": {"ground": true}}, "energy_usage": "1W", "energy_source": {"type": "void"}}, "ground-assembly": {"crafting_speed": 2, "crafting_categories": ["assemble"], "collision_mask": {"layers": {"sky": true}}, "energy_usage": "1W", "energy_source": {"type": "void"}}},
+  "recipe": {
+    "se-space-elevator-maintenance":{"enabled":false,"energy_required":0.25,"ingredients":[{"type":"item","name":"se-space-elevator-cable","amount":1}],"results":[]},
+    "station-part": {"category": "assemble", "energy_required": 1, "ingredients": [{"name": "iron-plate", "amount": 5, "type": "item"}], "results": [{"name": "station-part", "amount": 1, "type": "item"}]}, "se-delivery-cannon-pack-iron-plate": {"category": "delivery-cannon", "energy_required": 5, "ingredients": [{"name": "se-delivery-cannon-capsule", "amount": 1, "type": "item"}, {"name": "iron-plate", "amount": 25, "type": "item"}], "results": [{"name": "packed-iron-plate", "amount": 1, "type": "item"}]}, "se-delivery-cannon-pack-copper-plate": {"category": "delivery-cannon", "energy_required": 5, "ingredients": [{"name": "se-delivery-cannon-capsule", "amount": 1, "type": "item"}, {"name": "copper-plate", "amount": 30, "type": "item"}], "results": [{"name": "packed-copper-plate", "amount": 1, "type": "item"}]}}
+}

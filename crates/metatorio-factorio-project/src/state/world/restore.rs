@@ -74,7 +74,7 @@ impl DocumentWorld {
 
     fn revive(w: &mut World, id: Entity, rev: u64) {
         if w.get::<ProjectId>(id).is_some() || w.get::<FactoryId>(id).is_some() {
-            invalidate(w, id, rev);
+            invalidate_inventory(w, id, rev);
         } else {
             w.insert(id, Changed(rev));
         }
@@ -96,10 +96,16 @@ impl DocumentWorld {
             }
         }
         for (e, deps) in after.w.changed_pages::<Dependencies>(&before.w) {
-            if (deps.inputs == authored || deps.solve == authored || deps.planning == authored)
+            if (deps.inventory == authored
+                || deps.inputs == authored
+                || deps.solve == authored
+                || deps.planning == authored)
                 && let Some(now) = current(w, e)
             {
                 let active = invalidation(w, now);
+                if deps.inventory == authored {
+                    active.inventory = rev;
+                }
                 if deps.inputs == authored {
                     active.inputs = rev;
                 }

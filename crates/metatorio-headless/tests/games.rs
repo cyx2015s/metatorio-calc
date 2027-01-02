@@ -244,30 +244,12 @@ fn delivery_survives_planning_save_and_plugin_selection() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../plugins/space-exploration"
     );
-    let survey: Value = serde_json::from_str(include_str!(
-        "../../../plugins/space-exploration/known.json"
-    ))
-    .unwrap();
+    // Use the same example users can open. Replan from its orders rather
+    // than replaying its working production rows as the only candidates.
+    let document = include_str!("../../../plugins/space-exploration/example/sample.metatorio");
     let item = |id: &str| json!({"Item":{"id":id,"quality":"normal"}});
     let orbit =
         json!({"kind":"custom","id":{"namespace":"space-exploration","revision":1,"id":"961"}});
-    let document=json!({
-        "schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories","inventory-sites","project-processes"]},
-        "projects":[{"id":1, "settings":{"all_accessible":true,"solver":"highs","time_scale":"seconds"},
-            "process_plans":{"space-exploration":{"revision":1,"input":{
-                "survey":survey,"stations":[],"services":[{"id":1,"name":"轨道补给","cost":1,
-                    "from":960,"to":961,"vehicle":{"type":"cannon","quality":"normal"}}]
-            }}},
-            "scopes":[{"id":2,"settings":{"planet":"nauvis"},"discover_sites":true,
-                "strict_source":true,"strict_sink":true,
-                "external_inputs":[
-                    {"id":3,"flow":{"flow":item("iron-plate")},"penalty":1},
-                    {"id":4,"flow":{"flow":item("se-delivery-cannon-capsule")},"penalty":1},
-                    {"id":5,"flow":{"flow":"Electricity"},"penalty":1e-9}],
-                "targets":[{"id":6,"flow":{"location":orbit,"flow":item("station-part")},"amount":1}]
-            }]
-        }]
-    }).to_string();
     let proposed = |method| {
         offline::run(
             DIR,
@@ -276,7 +258,9 @@ fn delivery_survives_planning_save_and_plugin_selection() {
                 "factorio",
                 "-",
                 "--data",
-                "tests/dump.json",
+                "example/dump.json",
+                "--selection",
+                r#"{"scope":2}"#,
                 "--capability",
                 "plan",
                 "--provider",
@@ -284,14 +268,14 @@ fn delivery_survives_planning_save_and_plugin_selection() {
                 "--input",
                 "{}",
             ],
-            Some(&document),
+            Some(document),
             &[],
         )
         .unwrap()
     };
     let dir = tempfile::tempdir().unwrap();
     let change = |enabled| {
-        let mut manager = Manager::open(dir.path()).unwrap();
+        let mut manager = Manager::open(dir.path());
         manager
             .change(Change::Builtin {
                 id: "space-exploration".into(),
@@ -307,7 +291,15 @@ fn delivery_survives_planning_save_and_plugin_selection() {
         let solve = |enabled| {
             offline::run_configured(
                 DIR,
-                &["game", "factorio", "-", "--data", "tests/dump.json"],
+                &[
+                    "game",
+                    "factorio",
+                    "-",
+                    "--data",
+                    "example/dump.json",
+                    "--selection",
+                    r#"{"scope":2}"#,
+                ],
                 Some(saved),
                 |cmd| {
                     cmd.env(CONFIG, change(enabled));

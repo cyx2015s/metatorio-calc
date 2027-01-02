@@ -321,11 +321,15 @@ export type Vehicle = Vehicle_Serialize | Vehicle_Deserialize;
 
 export type Vehicle_Deserialize = { type: "rocket"; seconds: number | null; cargo: Parcel[]; landing: Landing } |
 /**  None makes every actual packaging recipe available as an alternative. */
-{ type: "cannon"; recipe?: string | null; quality: string } | { type: "elevator"; seconds: number | null; train: Train; up: Hold; down: Hold; cable_at_orbit: boolean } | { type: "ship"; seconds: number | null; stress: number | null; outbound: Leg; inbound: Leg } | { type: "beam"; injectors: number; temperature: number | null } | { type: "capsule"; seconds: number | null; cargo: Parcel[]; passenger_stacks: number } | { type: "linked"; seconds: number | null; cargo: Parcel[]; channel: number };
+{ type: "cannon"; recipe?: string | null; quality: string } | { type: "elevator"; seconds: number | null; train: Train; up: Hold; down: Hold; cable_at_orbit: boolean;
+/**  Net power delivered through the closed switch. Positive to orbit. */
+power_mw?: number | null } | { type: "ship"; seconds: number | null; stress: number | null; outbound: Leg; inbound: Leg } | { type: "beam"; injectors: number; temperature: number | null } | { type: "capsule"; seconds: number | null; cargo: Parcel[]; passenger_stacks: number } | { type: "linked"; seconds: number | null; cargo: Parcel[]; channel: number };
 
 export type Vehicle_Serialize = { type: "rocket"; seconds: number | null; cargo: Parcel[]; landing: Landing } |
 /**  None makes every actual packaging recipe available as an alternative. */
-{ type: "cannon"; recipe: string | null; quality: string } | { type: "elevator"; seconds: number | null; train: Train; up: Hold; down: Hold; cable_at_orbit: boolean } | { type: "ship"; seconds: number | null; stress: number | null; outbound: Leg; inbound: Leg } | { type: "beam"; injectors: number; temperature: number | null } | { type: "capsule"; seconds: number | null; cargo: Parcel[]; passenger_stacks: number } | { type: "linked"; seconds: number | null; cargo: Parcel[]; channel: number };
+{ type: "cannon"; recipe: string | null; quality: string } | { type: "elevator"; seconds: number | null; train: Train; up: Hold; down: Hold; cable_at_orbit: boolean;
+/**  Net power delivered through the closed switch. Positive to orbit. */
+power_mw: number | null } | { type: "ship"; seconds: number | null; stress: number | null; outbound: Leg; inbound: Leg } | { type: "beam"; injectors: number; temperature: number | null } | { type: "capsule"; seconds: number | null; cargo: Parcel[]; passenger_stacks: number } | { type: "linked"; seconds: number | null; cargo: Parcel[]; channel: number };
 
 export type Zone = Zone_Serialize | Zone_Deserialize;
 

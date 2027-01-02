@@ -53,7 +53,7 @@ async fn a_wharf_requires_its_planet_but_does_not_inherit_its_ore_or_atmosphere(
     runtime.install_context("barge".into(), store).unwrap();
     let state = FactorioEditor::from_runtime(runtime).unwrap();
     let store = context_store_arc(&state, "barge").await.unwrap();
-    let index = desktop(&state, "barge", None).await.unwrap().index;
+    let index = desktop(&state, "barge", None).await.unwrap().inventory;
     let planet = Location::planet("nauvis");
     let place = index
         .places
@@ -171,7 +171,7 @@ async fn supplementing_a_locale_retires_untranslated_pages_even_without_a_store_
     assert!(in_flight.locale(&state).is_err());
     assert!(
         in_flight
-            .publish(&state, before.index, before.process_menu, before.project)
+            .publish(&state, before.index, before.inventory, before.project)
             .is_err()
     );
     let after = desktop(&state, &id, None).await.unwrap();
@@ -231,7 +231,7 @@ async fn replacement_rejects_old_store_handles_and_the_cache_retains_at_most_one
     // and ID still agree. Only the installation can disambiguate them.
     assert!(
         worker
-            .publish(&state, before.index, before.process_menu, before.project)
+            .publish(&state, before.index, before.inventory, before.project)
             .is_err()
     );
     let after = desktop(&state, "id", None).await.unwrap();

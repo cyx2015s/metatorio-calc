@@ -14,6 +14,15 @@ pub(crate) async fn catalog_index(
 
 #[tauri::command]
 #[specta::specta]
+pub(crate) async fn process_inventory(
+    host: HostState<'_>,
+    pin: app::CatalogPin,
+) -> Result<app::ProcessInventory, String> {
+    app::process_inventory(&host, pin).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) async fn suggest(
     host: HostState<'_>,
     pin: app::CatalogPin,

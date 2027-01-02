@@ -9,7 +9,8 @@ description = "切向量化：纯 MCP 服务（无 GUI，不链接 tauri/webview
 
 [features]
 default = ["product", "all-lp", "updater"]
-product = ["factorio-mcp", "metatorio-bundle/product", "factorio-lua", "stdio", "http"]
+product = ["offline", "http"]
+offline = ["factorio-mcp", "metatorio-bundle/product", "factorio-lua", "stdio"]
 factorio-mcp = ["factorio-editor", "dep:metatorio-factorio-mcp", "dep:metatorio-game-mcp"]
 factorio-editor = ["dep:metatorio-forms", "dep:metatorio-extensions", "dep:metatorio-factorio-host", "metatorio-bundle/factorio-editor"]
 updater = ["dep:base64", "dep:minisign-verify", "dep:semver", "dep:reqwest"]

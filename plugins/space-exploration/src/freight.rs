@@ -51,10 +51,11 @@ pub(crate) fn compile(
             up,
             down,
             cable_at_orbit,
+            power_mw,
         } => (
             "太空电梯",
             "se-space-elevator",
-            run.elevator(*seconds, train, up, down, *cable_at_orbit)?,
+            run.elevator(*seconds, train, up, down, *cable_at_orbit, *power_mw)?,
         ),
         Vehicle::Ship {
             seconds,

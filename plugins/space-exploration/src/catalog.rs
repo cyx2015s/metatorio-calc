@@ -3,9 +3,10 @@
 //! Read their missing fields at import, never from the dump during a solve.
 use super::*;
 use metatorio_data::{
-    ContainerComponent, CraftingMachineComponent, FluidComponent, ItemComponent, RecipeComponent,
+    ContainerComponent, CraftingMachineComponent, FluidComponent, ItemComponent, ReactorComponent,
+    RecipeComponent,
     store::{Annotation, CatalogBuilder, PrototypeGroup},
-    types::{ElectricEnergySource, Ingredient, Product},
+    types::{ElectricEnergySource, EnergySource, Ingredient, Product},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,9 +47,107 @@ pub struct Equipment {
     pub cannon_watts: f64,
     pub cannon_drain: f64,
     pub receiver_temperature: f64,
+    #[serde(skip)]
+    pub(crate) beam: Option<Beam>,
+    #[serde(skip)]
+    pub(crate) maintenance: Option<Maintenance>,
     pub warnings: Vec<String>,
 }
 impl Annotation for Equipment {}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Beam {
+    pub emitter_watts: f64,
+    pub injector_watts: f64,
+    pub injection_per_pulse: f64,
+    pub receiver_heat: f64,
+    pub receiver_limit: f64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Maintenance {
+    pub idle_watts: f64,
+    pub joules: f64,
+    pub seconds: f64,
+}
+
+fn electric<'a>(
+    c: &'a PrototypeCatalog,
+    name: &str,
+) -> Option<(&'a CraftingMachineComponent, f64)> {
+    let machine = c.entity(name)?.component::<CraftingMachineComponent>()?;
+    if !matches!(machine.energy_source, EnergySource::Electric(_)) {
+        return None;
+    }
+    let drain = metatorio_core::energy::electric_drain_watts(
+        &machine.energy_source,
+        machine.energy_usage,
+        true,
+    );
+    Some((machine, drain))
+}
+
+fn maintenance(c: &PrototypeCatalog) -> Option<Maintenance> {
+    let (machine, idle_watts) = electric(c, "se-space-elevator")?;
+    let assembler = c
+        .entity("se-space-elevator")?
+        .component::<metatorio_data::AssemblingMachineComponent>()?;
+    let recipe = c
+        .get(PrototypeGroup::Recipe, &assembler.fixed_recipe)?
+        .component::<RecipeComponent>()?;
+    let [Ingredient::Item(item)] = recipe.ingredients.as_slice() else {
+        return None;
+    };
+    if item.name != CABLE
+        || item.amount != 1
+        || machine.crafting_speed <= 0.
+        || recipe.energy_required <= 0.
+    {
+        return None;
+    }
+    let seconds = recipe.energy_required / machine.crafting_speed;
+    Some(Maintenance {
+        idle_watts,
+        seconds,
+        joules: seconds * machine.energy_usage.amount * 60.,
+    })
+}
+
+fn beam(c: &PrototypeCatalog, receiver: &ReactorComponent) -> Option<Beam> {
+    let (emitter, drain) = electric(c, "se-energy-transmitter-emitter")?;
+    let injector = c
+        .entity("se-energy-transmitter-injector-reactor")?
+        .component::<ReactorComponent>()?;
+    let EnergySource::Electric(grid) = &injector.energy_source else {
+        return None;
+    };
+    let watts = injector.consumption.amount * 60.;
+    let standby = metatorio_core::energy::electric_drain_watts(
+        &injector.energy_source,
+        injector.consumption,
+        false,
+    );
+    let input = grid
+        .input_flow_limit
+        .map_or(watts + standby, |n| (watts + standby).min(n.amount * 60.));
+    let heat = injector.heat_buffer.specific_heat.amount;
+    if heat <= 0. || input <= standby || receiver.heat_buffer.specific_heat.amount <= 0. {
+        return None;
+    }
+    // One pulse each second. At equilibrium the degrees extracted equal
+    // the degrees restored between pulses. SE soft-clips above one degree.
+    let rise = (input - standby) / heat;
+    if rise > (injector.heat_buffer.max_temperature - 15.) * 0.05 {
+        return None;
+    }
+    Some(Beam {
+        emitter_watts: emitter.energy_usage.amount * 60. + drain,
+        injector_watts: input,
+        injection_per_pulse: rise,
+        receiver_heat: receiver.heat_buffer.specific_heat.amount,
+        receiver_limit: receiver.heat_buffer.max_transfer.amount * 60.,
+    })
+}
 
 pub(crate) struct EquipmentPass;
 fn supported(c: &PrototypeCatalog) -> bool {
@@ -140,11 +239,15 @@ impl CatalogPass for EquipmentPass {
             .as_u64()
             .and_then(|v| v.try_into().ok())
             .unwrap_or_default();
-        let receiver_temperature =
-            source["reactor"]["se-energy-receiver"]["heat_buffer"]["max_temperature"]
-                .as_f64()
-                .unwrap_or_default();
+        let receiver = c
+            .entity("se-energy-receiver")
+            .and_then(|r| r.component::<ReactorComponent>());
+        let receiver_temperature = receiver.map_or(0., |r| r.heat_buffer.max_temperature);
+        let beam = receiver.and_then(|receiver| beam(c, receiver));
+        let maintenance = maintenance(c);
         builder.attach_resource(Equipment {
+            beam,
+            maintenance,
             rocket_slots,
             capsule_slots,
             link_slots,

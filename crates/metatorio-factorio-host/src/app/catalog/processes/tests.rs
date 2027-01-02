@@ -173,7 +173,7 @@ async fn coast(
         stamp: catalog.stamp,
         context_id: context.id,
     };
-    Ok((state, pin, catalog.process_menu))
+    Ok((state, pin, catalog.inventory.process_menu))
 }
 
 fn ids(page: ProcessPage) -> Vec<String> {

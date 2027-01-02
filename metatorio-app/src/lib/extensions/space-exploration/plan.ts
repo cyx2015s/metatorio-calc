@@ -2,8 +2,7 @@ import type {
   Editor_Serialize as Editor, Vehicle_Serialize as Vehicle, Service_Serialize as Service,
   FlightPlan_Serialize as FlightPlan, Zone_Serialize as Zone, Hold, Leg, ZoneKind, Parcel,
 } from "$lib/runtime/space-exploration-bindings";
-import { runtime } from "$lib/runtime/store.svelte";
-import { richTextPlain } from "$lib/rich-text";
+export { localize } from "../editors";
 
 export type { Editor, Vehicle, FlightPlan, Zone, Service };
 export type Method = Vehicle["type"];
@@ -22,9 +21,6 @@ export const kinds: Record<ZoneKind,string> = {
   planet: "行星", moon: "卫星", orbit: "轨道", anomaly: "异常区",
   "asteroid-field": "小行星区", "asteroid-belt": "小行星带",
 };
-export function localize(type: string,name: string) {
-  return richTextPlain(runtime.localizedName(type,name)) || name;
-}
 
 export type Choice = { value:string; name:string; detail?: string; icon?: string; kind?: string };
 export function zoneChoices(zones:Zone[]) {
@@ -56,7 +52,7 @@ export function newVehicle(method:Method,editor:Editor,channel?:number):Vehicle 
     case "elevator":return {type:method,seconds:60,train:{
       engine:first(fleet.engines,"locomotive"), engines:1, wagon:first(fleet.wagons,"cargo-wagon"),wagons:1,
       tank:first(fleet.tanks,"fluid-wagon"), tanks:0,
-    },cable_at_orbit:false,up:{...hold(),cargo:[parcel(editor)]},down:hold()};
+    },power_mw:0,cable_at_orbit:false,up:{...hold(),cargo:[parcel(editor)]},down:hold()};
     case "beam":return {type:method,injectors:1,temperature: Math.min(500,receiver_temperature??500)};
     case "ship":return {type:method,seconds:600,stress:1,outbound:{...leg(),load:{...hold(),cargo:[parcel(editor)]}},inbound:leg()};
     case "capsule":return {type:method,seconds:60,cargo:[parcel(editor)],passenger_stacks:0};
@@ -64,11 +60,10 @@ export function newVehicle(method:Method,editor:Editor,channel?:number):Vehicle 
   }
 }
 
-export function nextService(plan:FlightPlan, editor:Editor, source?:Service):Service {
+export function nextService(id:number, plan:FlightPlan, editor:Editor, source?:Service):Service {
   const zones = plan.survey.zones;
   const from = zones.find(z => z.surface===1) ?? zones.find(z=>z.home) ?? zones[0];
   const to = zones.find(z=>z.kind==="orbit" && z.parent===from.id) ?? zones.find(z=>z.id!==from.id) ?? from;
-  const id = plan.services.reduce((n,s)=>Math.max(n,s.id),0)+1;
   if (source) return {...source, name:source.name+" 副本",id};
   return {
     id, name: "班次 " + String(id).padStart(2,"0"), from:from.id,to:to.id,cost:1,

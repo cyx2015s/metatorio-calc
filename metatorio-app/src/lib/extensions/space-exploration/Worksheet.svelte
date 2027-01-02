@@ -1,12 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { runtime } from "$lib/runtime/store.svelte";
-  import { guardWindow } from "$lib/documents/exit.svelte";
-  import { commands } from "$lib/runtime/bindings";
-  import { commands as plugins } from "$lib/runtime/plugin-bindings";
+  import type { Worksheet } from "../editors";
   import type { Request_Deserialize, Reply_Serialize, Survey_Serialize as Survey,
     ServicePreview_Serialize as Preview } from "$lib/runtime/space-exploration-bindings";
-  import type { ProcessEditor, ProcessKey_Serialize as Key } from "$lib/runtime/bindings";
   import { diagnosticFrom } from "$lib/diagnostic";
   import Icon from "$lib/ui/Icon.svelte";
   import ServiceForm from "./ServiceForm.svelte";
@@ -14,19 +10,17 @@
   import {methods,number,kinds,localize,zoneChoices,nextService,
     type Editor,type Service,type FlightPlan} from "./plan";
 
-  let {source,close,focus}: {source:ProcessEditor;close:()=>void;focus?:Key}=$props();
-  const {project,factory,pin,qualities}=untrack(()=>({
-    project:runtime.selectedProjectId!,factory:runtime.selectedScope!,
-    pin:runtime.catalogPin!,qualities:runtime.catalogIndex?.qualities??[],
-  }));
-  const guard=runtime.captureEdit(project);
-  const query = (request:Request_Deserialize) =>
-    commands.queryProcessEditor(pin,source.provider,request) as Promise<Reply_Serialize>;
+  let {session,close}: { session: Worksheet; close: () => void } = $props();
+  const {label, focus, factory, qualities, track} = untrack(() => session);
+  const query = (request: Request_Deserialize) => session.query(request) as Promise<Reply_Serialize>;
   let file:HTMLInputElement;
   let editor=$state.raw<Editor>();
   let survey=$state.raw<Survey>();
   let stations=$state<number[]>([]);
   let services=$state<Service[]>([]);
+  // A deleted service can still be referenced by another factory. Never
+  // reuse its key for a new service within the same draft.
+  let sequence=0;
   let selected=$state<number>();
   let selectedIndex=$derived(services.findIndex(s=>s.id===selected));
   const service=$derived(services[selectedIndex]);
@@ -59,11 +53,12 @@
     node.showModal();
     return {destroy:()=>node.close()};
   }
-  guardWindow(() => ({unsaved: changes ? [source.label+" · 未应用的草稿"] : [],writing:busy}));
+  track(() => ({changed: changes, busy}));
   function restore(data?:FlightPlan){
     survey=data?.survey;
     services=data?.services??[];
     stations=data?.stations??[];
+    sequence=services.reduce((max,s)=>Math.max(max,s.id),sequence);
     selected=services[0]?.id;
     stationFilter="";
     confirmation=undefined;
@@ -115,7 +110,7 @@
   }
   function add(duplicate?:Service) {
     if(!plan||!editor)return;
-    const entry=nextService(plan,editor,duplicate && $state.snapshot(duplicate));
+    const entry=nextService(++sequence,plan,editor,duplicate && $state.snapshot(duplicate));
     services.push(entry);
     selected=entry.id;
     error=message="";
@@ -153,18 +148,14 @@
 
   async function apply(addRow:boolean) {
     if(addRow && !modes[choice])return;
-    const install:[number,Preview["process"]]|undefined=addRow ? [factory.id,modes[choice].process] : undefined;
-    await perform(async()=>{
-      await runtime.send({scope:"project",action:{project,action:{
-        "configure-processes":{provider:source.provider,install,
-          plan:plan ? {revision:source.revision,input:$state.snapshot(plan)} : null}
-      }}},guard);
+    await perform(async () => {
+      await session.apply(plan ? $state.snapshot(plan) : null, addRow ? modes[choice].process : undefined);
       close();
     });
   }
 </script>
 
-<dialog aria-label={source.label} use:show oncancel={e=>{e.preventDefault();exit();}}>
+<dialog aria-label={label} use:show oncancel={e=>{e.preventDefault();exit();}}>
   <div class="se" class:empty={!survey}>
     <header>
       <span class="mark" aria-hidden="true">
@@ -175,7 +166,7 @@
         </svg>
       </span>
       <div class="identity">
-        <h2>{source.label}</h2>
+        <h2>{label}</h2>
         {#if survey}
           <small>SE {survey.se} · {survey.force} · 种子 {survey.seed} · {survey.zones.length} 个区域</small>
         {:else}
@@ -206,7 +197,7 @@
             <strong>启用伴随 Mod</strong>
             <p>把导出的压缩包放入异星工厂的 mods 文件夹，重启游戏并启用 Metatorio SE。</p>
             <button type="button" class="minor" disabled={busy} onclick={()=>perform(async()=>{
-              if(await plugins.saveCompanion(source.provider))message="已保存伴随 Mod。请在游戏内启用后导出星图。";
+              if(await session.saveCompanion())message="已保存伴随 Mod。请在游戏内启用后导出星图。";
             })}>导出伴随 Mod</button>
           </div>
           <span>2</span>
@@ -307,8 +298,8 @@
           <button type="button" class="minor" disabled={busy||!changes||pending||!!flightError} onclick={()=>apply(false)}>
             {survey?"应用到项目":"从项目移除"}
           </button>
-          {#if service && !focus}
-            <button type="button" class="primary" title={"加入工厂「"+factory.name+"」"} disabled={busy||pending||!modes[choice]} onclick={()=>apply(true)}>
+          {#if service && !focus && factory}
+            <button type="button" class="primary" title={"加入工厂「"+factory+"」"} disabled={busy||pending||!modes[choice]} onclick={()=>apply(true)}>
               {changes?"应用并加入生产表":"加入生产表"}
             </button>
           {/if}

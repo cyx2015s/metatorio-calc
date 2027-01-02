@@ -1,0 +1,395 @@
+{
+  "schema_version": {
+    "game": "factorio",
+    "requires": [
+      "inventory-sites",
+      "process-keys",
+      "project-processes",
+      "parameterized-processes",
+      "ordered-scopes",
+      "unified-factories"
+    ]
+  },
+  "projects": [
+    {
+      "id": 1,
+      "name": "太空探索物流",
+      "settings": {
+        "reactor_neighbours": {},
+        "orbital_transport_costs": {
+          "rocket_export_per_kg": 262144.0,
+          "orbital_drop_per_stack": 64.0,
+          "orbital_drop_spoil_penalty": 262144.0,
+          "item_flow_penalty_per_sec": 0.0
+        },
+        "time_scale": "seconds",
+        "milestones": [],
+        "recipe_productivity": [],
+        "infinite_levels": [],
+        "ignore_productivity": false,
+        "mining_productivity": 0.0,
+        "all_accessible": true,
+        "quality_limit": null,
+        "major_quality": "normal",
+        "solver": "highs"
+      },
+      "planning": {
+        "preserve_existing_mechanics": false,
+        "ignore_surface_conditions": false,
+        "alternative_count": null,
+        "machine_preferences": [],
+        "process_filters": [],
+        "enumerate_modules": [],
+        "enumerate_beacons": []
+      },
+      "context_id": null,
+      "process_plans": {
+        "space-exploration": {
+          "revision": 1,
+          "input": {
+            "services": [
+              {
+                "cost": 1,
+                "from": 960,
+                "id": 1,
+                "name": "轨道补给",
+                "to": 961,
+                "vehicle": {
+                  "quality": "normal",
+                  "recipe": null,
+                  "type": "cannon"
+                }
+              },
+              {
+                "cost": 1,
+                "from": 960,
+                "id": 8,
+                "name": "轨道送电 · 100 MW",
+                "to": 961,
+                "vehicle": {
+                  "cable_at_orbit": true,
+                  "down": {
+                    "cargo": [],
+                    "liquids": []
+                  },
+                  "power_mw": -100,
+                  "seconds": 60,
+                  "train": {
+                    "engine": "locomotive",
+                    "engines": 1,
+                    "tank": "fluid-wagon",
+                    "tanks": 0,
+                    "wagon": "cargo-wagon",
+                    "wagons": 1
+                  },
+                  "type": "elevator",
+                  "up": {
+                    "cargo": [],
+                    "liquids": []
+                  }
+                }
+              }
+            ],
+            "stations": [],
+            "survey": {
+              "force": "player",
+              "rocket": {
+                "cargo_loss": 1,
+                "reusability": 0.2,
+                "survivability_loss": 1
+              },
+              "se": "0.7.64",
+              "seed": 177,
+              "tick": 0,
+              "version": 1,
+              "zones": [
+                {
+                  "deposits": [
+                    "copper-ore",
+                    "iron-ore",
+                    "se-methane-ice",
+                    "se-water-ice",
+                    "stone",
+                    "uranium-ore"
+                  ],
+                  "discovered": true,
+                  "id": 959,
+                  "kind": "orbit",
+                  "name": "Calidus Orbit",
+                  "parent": 958,
+                  "planet_well": 0,
+                  "resource": "uranium-ore",
+                  "solar": 15.20831646457561,
+                  "star": 958,
+                  "star_well": 18.958,
+                  "water": false,
+                  "x": 0.768700586709557,
+                  "y": -27.927171562243252
+                },
+                {
+                  "day_ticks": 25000,
+                  "deposits": [
+                    "coal",
+                    "copper-ore",
+                    "crude-oil",
+                    "iron-ore",
+                    "stone",
+                    "uranium-ore"
+                  ],
+                  "discovered": true,
+                  "home": true,
+                  "id": 960,
+                  "jumps": [
+                    961
+                  ],
+                  "kind": "planet",
+                  "name": "Nauvis",
+                  "parent": 958,
+                  "planet_well": 16.43461482140262,
+                  "radius": 5691.72916546474,
+                  "resource": "stone",
+                  "solar": 1,
+                  "star": 958,
+                  "star_well": 12.322700000000001,
+                  "surface": 1,
+                  "water": false,
+                  "x": 0.768700586709557,
+                  "y": -27.927171562243252
+                },
+                {
+                  "deposits": [
+                    "copper-ore",
+                    "iron-ore",
+                    "se-methane-ice",
+                    "se-water-ice",
+                    "stone",
+                    "uranium-ore"
+                  ],
+                  "discovered": true,
+                  "id": 961,
+                  "jumps": [
+                    960
+                  ],
+                  "kind": "orbit",
+                  "name": "Nauvis Orbit",
+                  "parent": 960,
+                  "planet_well": 15.434614821402619,
+                  "resource": "stone",
+                  "solar": 4.668312572453063,
+                  "star": 958,
+                  "star_well": 12.322700000000001,
+                  "water": false,
+                  "x": 0.768700586709557,
+                  "y": -27.927171562243252
+                }
+              ]
+            }
+          }
+        }
+      },
+      "scopes": [
+        {
+          "id": 2,
+          "name": "投送炮 · 轨道组装",
+          "settings": {
+            "planet": "nauvis",
+            "surface": null,
+            "debug": false
+          },
+          "discover_sites": true,
+          "targets": [
+            {
+              "id": 6,
+              "flow": {
+                "location": {
+                  "kind": "custom",
+                  "id": {
+                    "namespace": "space-exploration",
+                    "id": "961",
+                    "revision": 1
+                  }
+                },
+                "flow": {
+                  "Item": {
+                    "id": "station-part",
+                    "quality": "normal"
+                  }
+                }
+              },
+              "amount": 1.0
+            }
+          ],
+          "target_expressions": [],
+          "external_inputs": [
+            {
+              "id": 3,
+              "flow": {
+                "location": null,
+                "flow": {
+                  "Item": {
+                    "id": "iron-plate",
+                    "quality": "normal"
+                  }
+                }
+              },
+              "penalty": 1.0
+            },
+            {
+              "id": 4,
+              "flow": {
+                "location": null,
+                "flow": {
+                  "Item": {
+                    "id": "se-delivery-cannon-capsule",
+                    "quality": "normal"
+                  }
+                }
+              },
+              "penalty": 1.0
+            },
+            {
+              "id": 5,
+              "flow": {
+                "location": null,
+                "flow": "Electricity"
+              },
+              "penalty": 1e-09
+            }
+          ],
+          "mechanics": [
+            {
+              "id": 18,
+              "enabled": true,
+              "mechanic": {
+                "location": {
+                  "kind": "planet",
+                  "name": "nauvis"
+                },
+                "activity": {
+                  "type": "process",
+                  "process": {
+                    "provider": "space-exploration",
+                    "id": "[1,\"se-delivery-cannon-pack-iron-plate\"]",
+                    "revision": 1
+                  }
+                }
+              }
+            },
+            {
+              "id": 19,
+              "enabled": true,
+              "mechanic": {
+                "location": {
+                  "kind": "custom",
+                  "id": {
+                    "namespace": "space-exploration",
+                    "id": "961",
+                    "revision": 1
+                  }
+                },
+                "activity": {
+                  "type": "recipe",
+                  "recipe": {
+                    "id": "station-part",
+                    "quality": "normal"
+                  },
+                  "machine": {
+                    "id": "orbital-assembly",
+                    "quality": "normal"
+                  },
+                  "module_config": {
+                    "modules": [],
+                    "beacons": []
+                  },
+                  "fuel": null
+                }
+              }
+            }
+          ],
+          "strict_source": true,
+          "strict_sink": true
+        },
+        {
+          "id": 10,
+          "name": "电梯 · 地面用电",
+          "settings": {
+            "planet": "nauvis",
+            "surface": null,
+            "debug": false
+          },
+          "discover_sites": true,
+          "targets": [
+            {
+              "id": 16,
+              "flow": {
+                "location": null,
+                "flow": "Electricity"
+              },
+              "amount": 100000000.0
+            }
+          ],
+          "target_expressions": [],
+          "external_inputs": [
+            {
+              "id": 13,
+              "flow": {
+                "location": {
+                  "kind": "custom",
+                  "id": {
+                    "namespace": "space-exploration",
+                    "id": "961",
+                    "revision": 1
+                  }
+                },
+                "flow": {
+                  "Item": {
+                    "id": "se-space-elevator-cable",
+                    "quality": "normal"
+                  }
+                }
+              },
+              "penalty": 1.0
+            },
+            {
+              "id": 14,
+              "flow": {
+                "location": {
+                  "kind": "custom",
+                  "id": {
+                    "namespace": "space-exploration",
+                    "id": "961",
+                    "revision": 1
+                  }
+                },
+                "flow": "Electricity"
+              },
+              "penalty": 1e-09
+            }
+          ],
+          "mechanics": [
+            {
+              "id": 17,
+              "enabled": true,
+              "mechanic": {
+                "location": {
+                  "kind": "planet",
+                  "name": "nauvis"
+                },
+                "activity": {
+                  "type": "process",
+                  "process": {
+                    "provider": "space-exploration",
+                    "id": "[8,null]",
+                    "revision": 1
+                  }
+                }
+              }
+            }
+          ],
+          "strict_source": true,
+          "strict_sink": true
+        }
+      ]
+    }
+  ]
+}

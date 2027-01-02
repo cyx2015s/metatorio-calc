@@ -23,6 +23,7 @@
   // Preserve a draft when comparing vehicles, but publish just one.
   const drafts = new Map<Method,Vehicle>();
   function switchTo(method: Method){
+    if (method===service.vehicle.type) return;
     drafts.set(service.vehicle.type,$state.snapshot(service.vehicle));
     service.vehicle=drafts.get(method)??newVehicle(method,editor,channels[0]);
   }
@@ -95,6 +96,10 @@
   <small>选择全部时，自动规划可以按需选用各包装配方。加入生产表时只添加右侧预览中的货物。</small>
 {:else if service.vehicle.type==="elevator"}
   {@const train=service.vehicle.train}
+  <label>电网净输送（MW）
+    <input aria-label="电网净输送" type="number" step="any" bind:value={service.vehicle.power_mw}/>
+  </label>
+  <small>正数送往轨道，负数送回地面。清空上下行货物可只输电。</small>
   <div class="consist">
     <strong>机车</strong>
     <select aria-label="机车型号" bind:value={train.engine}>

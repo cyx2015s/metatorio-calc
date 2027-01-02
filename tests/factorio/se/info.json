@@ -1,8 +1,0 @@
-{
-  "name": "metatorio-se-probe",
-  "version": "0.1.0",
-  "title": "Metatorio isolated zone export check",
-  "author": "Metatorio",
-  "factorio_version": "2.1",
-  "dependencies": ["base", "metatorio-se"]
-}

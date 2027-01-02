@@ -26,6 +26,7 @@ export const commands = {
 	naturalSources: (request: PreviewRequest_Deserialize) => __TAURI_INVOKE<Resource_Serialize[]>("natural_sources", { request }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
 	queryProcessEditor: (pin: CatalogPin_Deserialize, provider: string, request: Value) => __TAURI_INVOKE<Value>("query_process_editor", { pin, provider, request }),
+	processInventory: (pin: CatalogPin_Deserialize) => __TAURI_INVOKE<ProcessInventory_Serialize>("process_inventory", { pin }),
 	processPage: (pin: CatalogPin_Deserialize, query: ProcessQuery_Deserialize) => __TAURI_INVOKE<ProcessPage_Serialize>("process_page", { pin, query }),
 	processLookup: (pin: CatalogPin_Deserialize, keys: ProcessKey_Deserialize[]) => __TAURI_INVOKE<ProcessOption_Serialize[]>("process_lookup", { pin, keys }),
 	processValues: (pin: CatalogPin_Deserialize, axis: number, search: string, offset: number) => __TAURI_INVOKE<ProcessValues_Serialize>("process_values", { pin, axis, search, offset }),
@@ -533,10 +534,6 @@ export type CatalogIndex_Deserialize = {
 	 */
 	names: { [key in string]: string },
 	entries: IndexEntry_Deserialize[],
-	locations: Location_Deserialize[],
-	places: Place_Deserialize[],
-	relations: Relation_Deserialize[],
-	dimensions: DimensionValue[],
 };
 
 export type CatalogIndex_Serialize = {
@@ -551,10 +548,6 @@ export type CatalogIndex_Serialize = {
 	 */
 	names: { [key in string]: string },
 	entries: IndexEntry_Serialize[],
-	locations: Location_Serialize[],
-	places: Place_Serialize[],
-	relations: Relation_Serialize[],
-	dimensions: DimensionValue[],
 };
 
 export type CatalogPin = CatalogPin_Serialize | CatalogPin_Deserialize;
@@ -1086,11 +1079,11 @@ export type EditGuard = {
 export type EditorDocument = EditorDocument_Serialize | EditorDocument_Deserialize;
 
 export type EditorDocument_Deserialize = {
-	projects: (ProjectContent_Deserialize<ProductionTable_Deserialize, number>)[],
+	projects: (ProjectContent_Deserialize<ProductionTable_Deserialize, ProcessSummary>)[],
 };
 
 export type EditorDocument_Serialize = {
-	projects: (ProjectContent_Serialize<ProductionTable_Serialize, number>)[],
+	projects: (ProjectContent_Serialize<ProductionTable_Serialize, ProcessSummary>)[],
 };
 
 export type EditorFacts = EditorFacts_Serialize | EditorFacts_Deserialize;
@@ -3009,6 +3002,36 @@ export type ProcessFilter_Serialize = {
 };
 
 /**
+ *  The part of a catalog a project compiler can change. Prototype rows and
+ *  their translations belong to the installed game, not to a flight plan.
+ */
+export type ProcessInventory = ProcessInventory_Serialize | ProcessInventory_Deserialize;
+
+/**
+ *  The part of a catalog a project compiler can change. Prototype rows and
+ *  their translations belong to the installed game, not to a flight plan.
+ */
+export type ProcessInventory_Deserialize = {
+	process_menu: ProcessDirectory_Deserialize,
+	locations: Location_Deserialize[],
+	places: Place_Deserialize[],
+	relations: Relation_Deserialize[],
+	dimensions: DimensionValue[],
+};
+
+/**
+ *  The part of a catalog a project compiler can change. Prototype rows and
+ *  their translations belong to the installed game, not to a flight plan.
+ */
+export type ProcessInventory_Serialize = {
+	process_menu: ProcessDirectory_Serialize,
+	locations: Location_Serialize[],
+	places: Place_Serialize[],
+	relations: Relation_Serialize[],
+	dimensions: DimensionValue[],
+};
+
+/**
  *  Stable identity owned by one installed family. A revision change
  *  requires an explicit new selection in an existing document.
  */
@@ -3249,6 +3272,12 @@ export type ProcessSource = {
 	revision: number,
 	filterable: boolean,
 	count: number,
+};
+
+/**  The document feed needs dependency versions, not the authored data. */
+export type ProcessSummary = {
+	revision: number,
+	providers: { [key in string]: number },
 };
 
 export type ProcessValue = ProcessValue_Serialize | ProcessValue_Deserialize;
@@ -3824,16 +3853,14 @@ export type PublishedCatalog = PublishedCatalog_Serialize | PublishedCatalog_Des
 export type PublishedCatalog_Deserialize = {
 	session: string,
 	stamp: CatalogStamp_Deserialize,
-	process_menu: ProcessDirectory_Deserialize,
 	project?: CatalogProject | null,
-} & CatalogIndex_Deserialize;
+} & ProcessInventory_Deserialize & CatalogIndex_Deserialize;
 
 export type PublishedCatalog_Serialize = {
 	session: string,
 	stamp: CatalogStamp_Serialize,
-	process_menu: ProcessDirectory_Serialize,
 	project: CatalogProject | null,
-} & CatalogIndex_Serialize;
+} & ProcessInventory_Serialize & CatalogIndex_Serialize;
 
 export type QualityCalculation = {
 	quality: string,

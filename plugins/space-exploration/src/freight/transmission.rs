@@ -111,13 +111,45 @@ impl Run<'_> {
         if self.a.solid() {
             efficiency *= 0.5;
         }
-        let input = f64::from(injectors) * 1e9;
-        cycle.port(self.a, DualVar::electricity(), -input);
-        cycle.port(self.b, DualVar::heat_at(temperature), input * efficiency);
-        cycle.fact("传输效率", efficiency * 100., "%");
-        cycle.note(
-            "以单个注入器持续输入 1 GW 的稳态计算，接收端有足够散热，未计发射器待机及过载损耗。",
+        let beam = self
+            .equipment
+            .beam
+            .as_ref()
+            .ok_or("缺少可用的发射器、注入器或接收器原型")?;
+        let input = f64::from(injectors) * beam.injector_watts;
+        let degrees = beam.injection_per_pulse;
+        let pulse = f64::from(injectors)
+            * if degrees > 1. {
+                degrees.sqrt()
+            } else {
+                degrees
+            };
+        if pulse <= 0.1 {
+            return Err("所有注入器合计温升低于发射阈值".into());
+        }
+        // The control stage raises the receiver by twice the effective pulse.
+        // The energy stored per degree comes from the receiver prototype.
+        let output = pulse * efficiency * 2. * beam.receiver_heat;
+        if output > (ceiling - 15.) * beam.receiver_heat
+            || (beam.receiver_limit > 0. && output > beam.receiver_limit)
+        {
+            return Err("单个接收器无法稳态接收该能量，请减少注入器".into());
+        }
+        cycle.port(
+            self.a,
+            DualVar::electricity(),
+            -(input + beam.emitter_watts),
         );
+        cycle.port(self.b, DualVar::heat_at(temperature), output);
+        cycle.fact("发射器用电", beam.emitter_watts / 1e6, "MW");
+        cycle.fact("注入器用电", input / 1e6, "MW");
+        cycle.fact("传输效率", efficiency * 100., "%");
+        cycle.fact(
+            "总电热效率",
+            output / (input + beam.emitter_watts) * 100.,
+            "%",
+        );
+        cycle.note("按满载稳态、一个发射器和一个接收器计算，要求接收端能连续取热。未模拟启动、储热波动和过热停机。");
         Ok(cycle)
     }
 }

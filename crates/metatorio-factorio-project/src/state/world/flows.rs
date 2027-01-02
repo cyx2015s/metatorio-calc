@@ -37,17 +37,26 @@ impl<'tx> Edit<'tx> {
     }
 }
 
+fn resource_entries(w: &World, scope: Entity) -> impl Iterator<Item = Entity> + '_ {
+    let terms =
+        nodes::<TargetExpressionId>(w, scope).flat_map(move |e| nodes::<TargetTermId>(w, e));
+    nodes::<ExternalInputId>(w, scope)
+        .chain(nodes::<TargetId>(w, scope))
+        .chain(terms)
+}
+
+pub(super) fn resources(w: &World, scope: Entity) -> impl Iterator<Item = &Resource> {
+    let resource = w.reader::<Resource>();
+    resource_entries(w, scope).map(move |e| resource(e).expect("committed resource"))
+}
+
 /// Zero orders still require a balance. Only zero expression terms are
 /// dormant. Their authored resources stay in the World for later edits.
 pub(super) fn balance_keys(w: &World, scope: Entity) -> impl Iterator<Item = &Resource> {
     let resource = w.reader::<Resource>();
     let coefficient = w.reader::<Coefficient>();
-    let terms = nodes::<TargetExpressionId>(w, scope)
-        .flat_map(move |e| nodes::<TargetTermId>(w, e))
-        .filter(move |&e| coefficient(e).expect("term coefficient").0 != 0.);
-    nodes::<ExternalInputId>(w, scope)
-        .chain(nodes::<TargetId>(w, scope))
-        .chain(terms)
+    resource_entries(w, scope)
+        .filter(move |&e| coefficient(e).is_none_or(|v| v.0 != 0.))
         .map(move |e| resource(e).expect("committed resource"))
 }
 

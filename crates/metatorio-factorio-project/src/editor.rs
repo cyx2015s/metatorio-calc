@@ -26,7 +26,15 @@ pub use site::ProcessSite;
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct EditorDocument {
-    pub projects: Vec<ProjectContent<ProductionTable, u64>>,
+    pub projects: Vec<ProjectContent<ProductionTable, ProcessSummary>>,
+}
+
+/// The document feed needs dependency versions, not the authored data.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProcessSummary {
+    pub revision: u64,
+    pub providers: std::collections::BTreeMap<String, u32>,
 }
 
 /// Raw row coordinates are editable independently of the resolved default.

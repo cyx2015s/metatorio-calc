@@ -50,6 +50,11 @@ fn edit_row(w: &World, scope: Entity, action: &ScopeAction) -> Option<Entity> {
 pub(super) fn deps(w: &World, e: Entity) -> Dependencies {
     w.get::<Dependencies>(e).copied().unwrap_or_default()
 }
+pub(super) fn inventory(w: &World, id: Entity) -> Option<u64> {
+    w.get::<rows::ProjectPlans>(id)
+        .map(|_| deps(w, id).inventory)
+}
+
 pub(super) fn changed(w: &World, e: Entity) -> u64 {
     w.get::<Changed>(e).map_or(0, |v| v.0)
 }
@@ -60,6 +65,7 @@ impl DocumentWorld {
         let local = deps(&self.w, scope);
         let solve = base.solve.max(local.solve);
         Dependencies {
+            inventory: base.inventory,
             inputs: base.inputs.max(local.inputs),
             solve,
             planning: solve.max(local.planning).max(base.planning),

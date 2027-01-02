@@ -22,7 +22,7 @@ pub struct ProcessPlan {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(transparent)]
-pub struct ProjectPlans(Arc<BTreeMap<String, ProcessPlan>>);
+pub struct ProjectPlans(Arc<BTreeMap<String, Arc<ProcessPlan>>>);
 
 impl Annotation for ProjectPlans {}
 
@@ -95,7 +95,12 @@ where
 
 impl ProjectPlans {
     pub fn get(&self, provider: &str) -> Option<&ProcessPlan> {
-        self.0.get(provider)
+        self.0.get(provider).map(AsRef::as_ref)
+    }
+
+    /// Remains available when a provider or game data is missing.
+    pub fn requirements(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.0.iter().map(|(id, plan)| (id.as_str(), plan.revision))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -106,10 +111,10 @@ impl ProjectPlans {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    pub fn with(&self, provider: String, plan: Option<ProcessPlan>) -> Result<Self, String> {
+    pub fn with(&self, provider: String, plan: Option<Arc<ProcessPlan>>) -> Result<Self, String> {
         metatorio_games::validate_id(&provider)?;
         let mut next = self.clone();
-        if self.get(&provider) != plan.as_ref() {
+        if self.0.get(&provider) != plan.as_ref() {
             let map = Arc::make_mut(&mut next.0);
             if let Some(plan) = plan {
                 map.insert(provider, plan);

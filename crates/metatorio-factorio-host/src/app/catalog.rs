@@ -214,7 +214,7 @@ impl Slot {
         &self,
         state: &FactorioEditor,
         index: CatalogIndex,
-        process_menu: ProcessDirectory,
+        inventory: ProcessInventory,
         project: Option<CatalogProject>,
     ) -> Result<PublishedCatalog, String> {
         // Leave the large index outside the validation closure. On
@@ -224,26 +224,41 @@ impl Slot {
             project,
             session,
             stamp,
-            process_menu,
+            inventory,
             index,
         })
     }
 
     fn build(&self, store: &PrototypeStore) -> CatalogIndex {
         let locale = self.labels();
-        let processes = metatorio_core::Processes::active(store);
         CatalogIndex {
             context_id: self.id.clone(),
             qualities: store.quality_order().to_vec(),
             ranked_machines: metatorio_factorio_catalog::prototype::RankedMachines::choices(store),
             names: auxiliary_names(locale),
             entries: catalog_index_from_store(store, locale),
+        }
+    }
+}
+
+impl ProcessInventory {
+    fn read(store: &PrototypeStore) -> Self {
+        let processes = metatorio_core::Processes::active(store);
+        Self {
+            process_menu: ProcessDirectory::read(store),
             locations: metatorio_core::Location::catalog(store).collect(),
             places: processes.places().cloned().collect(),
             relations: processes.relations().cloned().collect(),
             dimensions: processes.dimensions().cloned().collect(),
         }
     }
+}
+
+pub async fn process_inventory(
+    state: &FactorioEditor,
+    pin: CatalogPin,
+) -> Result<ProcessInventory, String> {
+    read_catalog(state, &pin, |store, _| Ok(ProcessInventory::read(store))).await
 }
 
 pub(super) async fn desktop(
@@ -253,12 +268,13 @@ pub(super) async fn desktop(
 ) -> Result<PublishedCatalog, String> {
     let store = context_store_arc(state, context_id).await?;
     let slot = Slot::for_store(state, context_id, &store)?;
-    let store = processes::for_project(state, context_id, store, project)?;
+    let effective = processes::for_project(state, context_id, store.clone(), project)?;
     let worker = slot.clone();
-    let (index, menu) =
-        tokio::task::spawn_blocking(move || (worker.build(&store), ProcessDirectory::read(&store)))
-            .await
-            .map_err(|error| error.to_string())?;
+    let (index, menu) = tokio::task::spawn_blocking(move || {
+        (worker.build(&store), ProcessInventory::read(&effective))
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     slot.publish(state, index, menu, project)
 }
 

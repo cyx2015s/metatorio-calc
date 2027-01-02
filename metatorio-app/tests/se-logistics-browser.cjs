@@ -7,7 +7,7 @@ const {withBrowser} = require("./browser-harness.cjs");
 const {editSession} = require("./edit-session.cjs");
 
 const prototypes=JSON.parse(fs.readFileSync(process.env.METATORIO_SE_DUMP ||
-  path.resolve(__dirname,"../../plugins/space-exploration/tests/dump.json"),"utf8"));
+  path.resolve(__dirname,"../../plugins/space-exploration/example/dump.json"),"utf8"));
 const project = {
   id:1, name:"轨道物流", settings:{solver:"highs",all_accessible:true,time_scale:"seconds"},
   scopes:[{id:2,name:"Nauvis",settings:{planet:"nauvis"},strict_source:true,strict_sink:false,
@@ -46,7 +46,11 @@ withBrowser({port:Number(process.env.UI_TEST_PORT||5273)}, async (browser,url)=>
     await click(plugins,"撤回更改");
     await turd.waitFor({state:"hidden"});
     await click(plugins,"打开太空探索物流");
-    await click(panel,"试用示例星图");
+    if (process.env.METATORIO_SE_MAP) {
+      await panel.getByLabel("选择星图文件").setInputFiles(process.env.METATORIO_SE_MAP);
+    } else {
+      await click(panel,"试用示例星图");
+    }
     await panel.getByLabel("班次名称").fill("轨道补给");
     await panel.getByLabel("装货数量 1").fill("1000");
     const apply=panel.getByRole("button",{name:"应用并加入生产表"});
@@ -84,10 +88,30 @@ withBrowser({port:Number(process.env.UI_TEST_PORT||5273)}, async (browser,url)=>
     await click(panel,"太空电梯");
     await panel.getByText("下行回充",{exact:true}).waitFor();
     await image("elevator");
+    await click(panel,"能量束");
+    await panel.getByText("总电热效率",{exact:true}).waitFor();
+    await image("beam");
+    if (process.env.METATORIO_SE_MAP) {
+      await click(panel,"联动箱");
+      await panel.getByText("频道",{exact:true}).waitFor();
+      await image("linked");
+    }
     await click(panel,"关闭物流编辑器");
     await click(panel,"放弃修改");
     await idle();
     await image("table");
+
+    // Show the actual dependency before committing a restart. An in-flight
+    // project keeps its installation while preferences for the next run change.
+    await click(page,"管理计算器插件");
+    const native=plugins.getByRole("article",{name:"太空探索物流"});
+    await native.getByText(/轨道物流.*正在使用/).waitFor();
+    await click(native,"停用");
+    await native.getByText(/停用时无法计算/).waitFor();
+    await image("required");
+    await click(native,"撤回");
+    await click(plugins,"完成");
+    assert.deepEqual(await state(),{rows:1,attached:true});
     assert.deepEqual(errors,[]);
     console.log("SE logistics: mixed project edit, history and delivery passed");
   }catch(error){

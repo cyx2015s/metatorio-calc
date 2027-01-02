@@ -32,7 +32,7 @@ async function editSession(page, projects, {
     ]) commands.add(name);
     if (solve) commands.add('solve_scope');
     if (catalog) for (const command of [
-      'document_asset','list_contexts','plugin_inventory','add_plugin','change_plugin','catalog_index','query_process_editor','process_page','process_coverage',
+      'document_asset','list_contexts','plugin_inventory','add_plugin','change_plugin','catalog_index','query_process_editor','process_inventory','process_page','process_coverage',
       'process_lookup','process_values','suggest','mechanic_preview_batch',
       'preview_template','preview_local_edit','mechanic_options','editor_facts','prototype_detail',
     ]) commands.add(command);

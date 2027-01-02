@@ -32,6 +32,7 @@ import {
   accessibility,
   cancelAnalysis,
   catalogIndex,
+  processInventory,
   dispatch,
   applyFrontier,
   syncDocument,
@@ -87,7 +88,7 @@ import type {
 
 function projectReadKeys(project: ProjectDocument | null, target: FactoryId | null) {
   const settings = project?.settings;
-  const domain = JSON.stringify([project?.id, target, project?.context_id, project?.process_plans, settings?.all_accessible,
+  const domain = JSON.stringify([project?.id, target, project?.context_id, project?.process_plans?.revision, settings?.all_accessible,
     settings?.milestones, settings?.quality_limit, settings?.connections ?? [], project?.planning?.ignore_surface_conditions ?? false]);
   return {domain, productivity: JSON.stringify([domain, settings?.mining_productivity, settings?.ignore_productivity, settings?.recipe_productivity, settings?.infinite_levels])};
 }
@@ -753,15 +754,25 @@ class RuntimeStore {
   private catalogSource(): CatalogSource {
     const id = this.effectiveContextId;
     const p = this.selectedProject;
-    const project = p?.process_plans == null ? null : {id: p.id, revision: p.process_plans};
+    const project = p?.process_plans == null ? null : {id: p.id, revision: p.process_plans.revision};
     return {session: this.session, id, stamp: this.catalogStamps.get(id), project};
   }
 
   private updateCatalog(previous: CatalogSource): void {
     const next = this.catalogSource();
-    const sameSource = previous.session === next.session && previous.id === next.id
-      && previous.project?.id === next.project?.id && previous.project?.revision === next.project?.revision;
-    if (sameSource && sameStamp(previous.stamp, next.stamp)) return;
+    const sameGame = previous.session === next.session && previous.id === next.id;
+    const sameSource = sameGame && previous.project?.id === next.project?.id
+      && previous.project?.revision === next.project?.revision;
+    if (sameGame && sameStamp(previous.stamp, next.stamp)) {
+      if (sameSource) return;
+      // Routes and project sites can change without changing any prototype,
+      // locale or icon. Retire the old menu immediately and keep the base.
+      const retained = this.catalogIndex;
+      this.retireCatalog();
+      this.clearMechanicFlowCache();
+      if (next.id) void this.loadCatalogIndex(retained);
+      return;
+    }
     this.clearIconCache();
     if (sameSource && !previous.stamp) {
       // A cold load can install the store itself. Keep that read in flight
@@ -897,7 +908,7 @@ class RuntimeStore {
   private catalogLoad?: Promise<PublishedCatalog | null>;
   private catalogGeneration = 0;
 
-  async loadCatalogIndex(): Promise<PublishedCatalog | null> {
+  async loadCatalogIndex(retained?: PublishedCatalog | null): Promise<PublishedCatalog | null> {
     const contextId = this.effectiveContextId;
     if (!contextId) return null;
     if (this.catalogIndex) return this.catalogIndex;
@@ -915,7 +926,12 @@ class RuntimeStore {
         for (let attempt = 0; attempt < 2; attempt++) {
           let index: PublishedCatalog;
           try {
-            index = await catalogIndex(contextId, project);
+            if (!attempt && retained && sameStamp(retained.stamp, this.catalogStamps.get(contextId))) {
+              const pin = {...catalogPin(retained), project};
+              index = {...retained, ...await processInventory(pin), project};
+            } else {
+              index = await catalogIndex(contextId, project);
+            }
           } catch (error) {
             // Rust can reject the old worker before it reaches serialization.
             if (!attempt && cold && isCurrent() && this.catalogStamps.has(contextId)) continue;
@@ -931,7 +947,7 @@ class RuntimeStore {
           if (!isCurrent() || !stamp) return null;
           if (!sameStamp(index.stamp, stamp)) continue;
           this.catalogIndex = index;
-          this.iconRevision++;
+          if (index.entries !== retained?.entries) this.iconRevision++;
           return index;
         }
         return null;
@@ -981,7 +997,7 @@ class RuntimeStore {
     // A legacy save can inherit a higher ceiling from equipment in a sibling.
     const grade = this.implicitQuality?.get(owner);
     const game = project.context_id ?? this.activeContextId;
-    const stamp = JSON.stringify([this.workspace, this.flowRevision, this.contextGenerations.get(pid), project.process_plans, game, grade]);
+    const stamp = JSON.stringify([this.workspace, this.flowRevision, this.contextGenerations.get(pid), project.process_plans?.revision, game, grade]);
     const cached = settings.get(key);
     if (cached?.stamp === stamp) return cached.value;
     // Serialize and retain a large milestone list once per scope and environment.
@@ -1071,10 +1087,14 @@ class RuntimeStore {
 
   /** 换上下文后清空索引/详情缓存。 */
   clearCatalogCache(): void {
+    this.retireCatalog();
+    this.clearCatalogDetails();
+  }
+
+  private retireCatalog(): void {
     this.catalogGeneration++;
     this.catalogLoad = undefined;
     this.catalogIndex = null;
-    this.clearCatalogDetails();
   }
 
   private clearCatalogDetails(): void {

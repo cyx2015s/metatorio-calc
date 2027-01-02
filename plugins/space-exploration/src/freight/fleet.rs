@@ -66,49 +66,86 @@ impl Run<'_> {
         up: &Hold,
         down: &Hold,
         cable_at_orbit: bool,
+        power_mw: f64,
     ) -> Result<Cycle, String> {
         if !self.b.orbit_of(self.a) {
             return Err("电梯只能从星球或卫星地面连接到自身轨道".into());
         }
         let mut cycle = Cycle::new(seconds)?;
-        let fleet = &self.equipment.fleet;
-        if train.engines == 0 || (train.wagons == 0 && train.tanks == 0) {
-            return Err("电梯列车至少需要一台机车和一节车厢".into());
+        if !power_mw.is_finite() {
+            return Err("电网净输送量必须是有限值".into());
         }
-        let engine_slots = *fleet.engines.get(&train.engine).ok_or("机车型号无效")?;
-        let wagon_slots = if train.wagons == 0 {
-            0
+        let freight = [up, down]
+            .iter()
+            .any(|hold| !hold.liquids.is_empty() || !hold.cargo.is_empty());
+        if !freight && power_mw == 0. {
+            return Err("请给列车装货，或填写电网净输送量".into());
+        }
+        let maintenance = self
+            .equipment
+            .maintenance
+            .as_ref()
+            .ok_or("无法从电梯原型取得维护配方和功耗")?;
+        let charge = if freight {
+            let fleet = &self.equipment.fleet;
+            if train.engines == 0 || (train.wagons == 0 && train.tanks == 0) {
+                return Err("电梯列车至少需要一台机车和一节车厢".into());
+            }
+            let engine_slots = *fleet.engines.get(&train.engine).ok_or("机车型号无效")?;
+            let wagon_slots = if train.wagons == 0 {
+                0
+            } else {
+                *fleet.wagons.get(&train.wagon).ok_or("货车型号无效")?
+            };
+            let tank = if train.tanks == 0 {
+                0.
+            } else {
+                *fleet.tanks.get(&train.tank).ok_or("液罐车型号无效")?
+            };
+            let charge = f64::from(train.engines) * (5. + f64::from(engine_slots))
+                + f64::from(train.wagons) * (5. + f64::from(wagon_slots))
+                + f64::from(train.tanks) * (5. + tank / 650.);
+            let slots = u64::from(train.wagons) * u64::from(wagon_slots);
+            let load = Some((slots, train.tanks, tank));
+            self.load(&mut cycle, self.a, Some(self.b), up, load)?;
+            self.load(&mut cycle, self.b, Some(self.a), down, load)?;
+            cycle.fact("单程计费容量", charge, "格");
+            cycle.fact("货车容量", slots as f64, "格");
+            cycle.fact("液罐总容量", tank * f64::from(train.tanks), "");
+            charge
         } else {
-            *fleet.wagons.get(&train.wagon).ok_or("货车型号无效")?
-        };
-        let tank = if train.tanks == 0 {
+            cycle.note("只输电，不计任何列车通过。");
             0.
-        } else {
-            *fleet.tanks.get(&train.tank).ok_or("液罐车型号无效")?
         };
-        let charge = f64::from(train.engines) * (5. + f64::from(engine_slots))
-            + f64::from(train.wagons) * (5. + f64::from(wagon_slots))
-            + f64::from(train.tanks) * (5. + tank / 650.);
-        let slots = u64::from(train.wagons) * u64::from(wagon_slots);
-        let load = Some((slots, train.tanks, tank));
-        self.load(&mut cycle, self.a, Some(self.b), up, load)?;
-        self.load(&mut cycle, self.b, Some(self.a), down, load)?;
-        if cycle.transfers.is_empty() {
-            return Err("请为上行或下行列车装货".into());
-        }
         let radius = self.a.radius.ok_or("电梯基座需要天体半径")?;
         let gravity = 0.25 + 0.75 * radius / 10000.;
         let cables = gravity * (seconds * 0.1 + charge * (0.005 + 0.001));
-        let energy = 10e6 * seconds + gravity * charge * (2e6 - 1e6);
+        if cables * maintenance.seconds > seconds {
+            return Err("选定端的维护机来不及处理所需缆绳，请延长周期或缩短列车".into());
+        }
+        let handling = 10e6 * seconds + gravity * charge * (2e6 - 1e6);
+        let upkeep = 2. * maintenance.idle_watts * seconds + cables * maintenance.joules;
         let at = if cable_at_orbit { self.b } else { self.a };
         cycle.item(at, CABLE, -cables);
-        cycle.port(self.a, DualVar::electricity(), -energy);
+        // The finished elevator joins the two networks through a switch.
+        // Charge one end for the net export and both ends' upkeep. This
+        // also works when there is no train and the player only exports power.
+        let (send, receive) = if power_mw < 0. {
+            (self.b, self.a)
+        } else {
+            (self.a, self.b)
+        };
+        let energy = power_mw.abs() * 1e6 * seconds;
+        cycle.port(send, DualVar::electricity(), -(energy + handling + upkeep));
+        cycle.port(receive, DualVar::electricity(), energy);
         cycle.fact("安装缆绳", (0.2 * radius).ceil(), "根");
-        cycle.fact("单程计费容量", charge, "格");
-        cycle.fact("货车容量", slots as f64, "格");
-        cycle.fact("液罐总容量", tank * f64::from(train.tanks), "");
         cycle.fact("下行回充", gravity * charge, "MJ");
-        cycle.note("一个班次含同一编组上下行各一次，空车也计费。按独占电梯摊入待机消耗，脚本电耗记在地面端。暂未计机车牵引和维护机用电。");
+        cycle.fact("电梯运行", handling / seconds / 1e6, "MW");
+        cycle.fact("双端待机与维护", upkeep / seconds / 1e6, "MW");
+        if freight {
+            cycle.note("同一编组上下行各一次，空车也计费。未计机车牵引消耗。");
+        }
+        cycle.note("按独占一台已联网的电梯计算。维护用电由供电端承担，净输送为零时由地面承担。");
         Ok(cycle)
     }
 

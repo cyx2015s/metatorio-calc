@@ -48,6 +48,9 @@ pub enum Vehicle {
         up: Hold,
         down: Hold,
         cable_at_orbit: bool,
+        /// Net power delivered through the closed switch. Positive to orbit.
+        #[serde(default)]
+        power_mw: f64,
     },
     Ship {
         seconds: f64,

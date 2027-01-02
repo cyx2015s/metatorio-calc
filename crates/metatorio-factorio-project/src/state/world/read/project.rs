@@ -67,8 +67,7 @@ impl<'a> ReadProject<'a> {
         self.document.w.get(self.id)
     }
     pub fn process_revision(self) -> Option<u64> {
-        self.process_plans()
-            .map(|_| guard::deps(&self.document.w, self.id).inputs)
+        guard::inventory(&self.document.w, self.id)
     }
     pub fn context_id(self) -> Option<&'a str> {
         part::<rows::CatalogId>(&self.document.w, self.id)

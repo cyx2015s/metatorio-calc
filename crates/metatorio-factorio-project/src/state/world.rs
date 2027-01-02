@@ -24,6 +24,7 @@ mod rows;
 pub use rows::Enabled;
 pub use rows::ProjectDraft;
 mod guard;
+mod inventory;
 pub use guard::SolveGenerations;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,6 +49,8 @@ pub(super) struct Content(u64);
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 struct Dependencies {
+    /// Changes to a provider's project input, independent of planning settings.
+    inventory: u64,
     inputs: u64,
     solve: u64,
     planning: u64,
@@ -71,16 +74,18 @@ fn invalidate(w: &mut World, id: Entity, rev: u64) {
         invalidate_inputs(w, id, rev);
     }
 }
+fn invalidate_inventory(w: &mut World, id: Entity, rev: u64) {
+    invalidate(w, id, rev);
+    if rev != 0 {
+        invalidation(w, id).inventory = rev;
+    }
+}
 fn invalidate_inputs(w: &mut World, id: Entity, rev: u64) {
     if rev != 0 {
-        w.insert(
-            id,
-            Dependencies {
-                inputs: rev,
-                solve: rev,
-                planning: rev,
-            },
-        );
+        let d = invalidation(w, id);
+        d.inputs = rev;
+        d.solve = rev;
+        d.planning = rev;
     }
 }
 fn set_default_revision(w: &mut World, id: Entity, key: crate::SettingKey, rev: u64) {

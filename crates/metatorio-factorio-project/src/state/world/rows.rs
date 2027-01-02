@@ -148,7 +148,7 @@ fn setup_project(
     planning: &metatorio_factorio_model::PlanningPreferences,
     inspection: &InspectionSettings,
 ) {
-    invalidate(w, id, rev);
+    invalidate_inventory(w, id, rev);
     builtin_settings()
         .install_project(w, id, settings, planning)
         .expect("project role");

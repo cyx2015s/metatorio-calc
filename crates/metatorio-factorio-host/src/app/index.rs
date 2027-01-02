@@ -48,6 +48,14 @@ pub struct CatalogIndex {
     /// 包含分组、燃料/插件/配方/资源类别、表面属性等辅助原型，严格保留所属命名空间。
     pub names: std::collections::BTreeMap<String, String>,
     pub entries: Vec<IndexEntry>,
+}
+
+/// The part of a catalog a project compiler can change. Prototype rows and
+/// their translations belong to the installed game, not to a flight plan.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct ProcessInventory {
+    pub process_menu: ProcessDirectory,
     pub locations: Vec<metatorio_core::Location>,
     pub places: Vec<metatorio_core::process::Place>,
     pub relations: Vec<metatorio_core::process::Relation>,
@@ -68,7 +76,8 @@ pub struct CatalogStamp {
 pub struct PublishedCatalog {
     pub session: String,
     pub stamp: CatalogStamp,
-    pub process_menu: ProcessDirectory,
+    #[serde(flatten)]
+    pub inventory: ProcessInventory,
     pub project: Option<CatalogProject>,
     #[serde(flatten)]
     pub index: CatalogIndex,

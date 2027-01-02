@@ -91,12 +91,18 @@ impl Runtime {
         };
         let (_, installed, _) = self.installed(self.state.project_context(project)?)?;
         let base = installed.store.clone();
-        let next = self
-            .plans(project)
-            .cloned()
-            .unwrap_or_default()
+        let previous = self.plans(project).cloned().unwrap_or_default();
+        let next = previous
             .with(provider.clone(), plan.clone())
             .map_err(RuntimeError::InvalidValue)?;
+        if previous.same_instance(&next) {
+            // Placing a row from an already committed configuration needs no
+            // new inventory. Keep the same compiled store and cache identity.
+            let store = self.project_store(project, base)?;
+            return self
+                .state
+                .dispatch_in(message, Some(&store), self.active_context.as_deref());
+        }
         let store = if next.is_empty() {
             base.clone()
         } else {

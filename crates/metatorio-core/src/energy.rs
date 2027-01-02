@@ -467,11 +467,7 @@ pub(crate) fn add_energy(
 /// The energy source draws this even while the machine is idle. In
 /// Factorio a consumption effect changes only working power. Keep the
 /// fixed term separate so pricing never needs to subtract it back out.
-pub(crate) fn electric_drain_watts(
-    source: &EnergySource,
-    rated: EnergyAmount,
-    crafting: bool,
-) -> f64 {
+pub fn electric_drain_watts(source: &EnergySource, rated: EnergyAmount, crafting: bool) -> f64 {
     let EnergySource::Electric(source) = source else {
         return 0.;
     };

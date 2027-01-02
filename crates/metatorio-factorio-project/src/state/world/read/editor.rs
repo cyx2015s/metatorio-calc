@@ -160,13 +160,16 @@ impl DocumentWorld {
                     .map(table)
                     .map(|t| t.editor())
                     .collect();
-                rows::read_project(
-                    w,
-                    id,
-                    scopes,
+                let plans =
                     w.get::<rows::ProjectPlans>(id)
-                        .map(|_| guard::deps(w, id).inputs),
-                )
+                        .map(|plans| crate::editor::ProcessSummary {
+                            revision: guard::deps(w, id).inventory,
+                            providers: plans
+                                .requirements()
+                                .map(|(k, v)| (k.to_owned(), v))
+                                .collect(),
+                        });
+                rows::read_project(w, id, scopes, plans)
             })
             .collect();
         crate::editor::EditorDocument { projects }

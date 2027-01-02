@@ -33,7 +33,7 @@
   import FirstRunGuide from "$lib/ui/FirstRunGuide.svelte";
   import ProjectBar from "./ProjectBar.svelte";
   import PluginManager from "$lib/extensions/PluginManager.svelte";
-  import { projectEditors, type ProjectEditor } from "$lib/extensions/editors";
+  import { projectEditors, openWorksheet } from "$lib/extensions/editors";
   import ErrorBanner from "$lib/ui/ErrorBanner.svelte";
   import PlanningNotices from "$lib/ui/PlanningNotices.svelte";
   import ExternalInputsPanel from "$lib/ui/ExternalInputsPanel.svelte";
@@ -141,7 +141,7 @@
   let prefsOpen = $state(false);
   let milestonesOpen = $state(false);
   let pluginsOpen = $state(false);
-  let projectEditor = $state.raw<ProjectEditor>();
+  let projectEditor = $state.raw<ReturnType<typeof openWorksheet>>();
   const editors = $derived(projectEditors(runtime.catalogIndex?.process_menu?.editors??[]));
   // 建议系统弹窗
   let suggestions = $state.raw<SuggestionsState | null>(null);
@@ -259,7 +259,7 @@
             notice: showNotice,
             processEditor: key => {
               const panel=editors.find(({source})=>source.provider===key.provider && source.revision===key.revision);
-              return panel && {label:panel.source.label, open:()=>{projectEditor={...panel, focus:key};}};
+              return panel && {label:panel.source.label, open:()=>{projectEditor = openWorksheet(panel, key);}};
             },
           },
         )
@@ -911,7 +911,7 @@
       },
       ...editors.map(tool => ({
         id: "plugin:" + tool.source.provider, group: "扩展", label: tool.source.label,
-        keywords: tool.source.provider, disabled: !factory, action: () => { projectEditor=tool; },
+        keywords: tool.source.provider, disabled: runtime.selectedProjectId == null, action: () => { projectEditor = openWorksheet(tool); },
       })),
       {
         id: "data:manage",
@@ -1286,7 +1286,7 @@
               规划偏好
             </button>
             {#each editors as tool (tool.source.provider)}
-              <button type="button" class="btn" disabled={!factory} aria-haspopup="dialog" onclick={()=>{closeMenus();projectEditor=tool;}}>
+              <button type="button" class="btn" aria-haspopup="dialog" onclick={()=>{closeMenus();projectEditor = openWorksheet(tool);}}>
                 {tool.source.label}
               </button>
             {/each}
@@ -1581,14 +1581,14 @@
 
 {#if pluginsOpen}
   <PluginManager {editors} close={() => pluginsOpen=false}
-    openEditor={tool => {pluginsOpen=false;projectEditor=tool;}}
+    openEditor={tool => {pluginsOpen=false;projectEditor = openWorksheet(tool);}}
     openData={() => {pluginsOpen=false;dataOpen=true;}} />
 {/if}
 
 {#if projectEditor}
   {@const tool=projectEditor}
   {#await tool.load() then module}
-    <module.default source={tool.source} focus={tool.focus} close={()=>projectEditor=undefined}/>
+    <module.default session={tool.session} close={()=>projectEditor=undefined}/>
   {:catch problem}
     <div class="error"><button onclick={()=>projectEditor=undefined}>{diagnosticFrom(problem).message} · 关闭</button></div>
   {/await}

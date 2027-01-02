@@ -11,7 +11,10 @@ export class CatalogNameIndex {
 
   /** 同步目录索引引用；引用变化或置空时重建原始映射并清空纯文本缓存。 */
   sync(catalogIndex: CatalogIndex | null): void {
-    if (catalogIndex === this.index) return;
+    if (catalogIndex?.entries === this.index?.entries && catalogIndex?.names === this.index?.names) {
+      this.index = catalogIndex;
+      return;
+    }
     if (!catalogIndex) {
       this.clear();
       return;

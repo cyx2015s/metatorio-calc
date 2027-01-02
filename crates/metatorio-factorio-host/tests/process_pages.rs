@@ -232,7 +232,7 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
 async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result<(), String> {
     let (host, catalog, pin) = open(65).await;
     let state = &host;
-    let menu = &catalog.process_menu;
+    let menu = &catalog.inventory.process_menu;
     let source = plating_source(menu);
     assert_eq!(menu.sources[source].count, 455);
     let axis = |key: &str| menu.axes.iter().position(|a| a.key == key).unwrap();
@@ -351,7 +351,7 @@ fn plating_ipc_bytes() -> Result<(), String> {
     let (host, catalog, pin) = rt.block_on(open(8192));
     let state = &host;
     let flow = DualVar::item("plated".into());
-    let source = plating_source(&catalog.process_menu);
+    let source = plating_source(&catalog.inventory.process_menu);
     let selection = app::ProcessSelection {
         source: Some(source),
         ..Default::default()
@@ -374,7 +374,10 @@ fn plating_ipc_bytes() -> Result<(), String> {
         0,
     ))?;
     assert_eq!(page.matched, 57_344);
-    assert_eq!(page.matched, catalog.process_menu.sources[source].count);
+    assert_eq!(
+        page.matched,
+        catalog.inventory.process_menu.sources[source].count
+    );
     assert_eq!(offers.total, page.matched);
     assert!(page.entries.len() < page.matched && offers.entries.len() < offers.total);
     eprintln!(

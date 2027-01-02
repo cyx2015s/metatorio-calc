@@ -82,6 +82,7 @@ pub fn ipc() -> Interface {
             editor::natural_sources,
             editor::mechanic_preview_batch,
             catalog::query_process_editor,
+            catalog::process_inventory,
             catalog::process_page,
             catalog::process_lookup,
             catalog::process_values,

@@ -42,6 +42,7 @@ export const pickModDir = commands.pickModDir;
 export const catalogIndex = commands.catalogIndex;
 export const naturalSources = commands.naturalSources;
 export const mechanicPreviewBatch = commands.mechanicPreviewBatch;
+export const processInventory = commands.processInventory;
 export const processPage = commands.processPage;
 export const processValues = commands.processValues;
 export const processLookup = commands.processLookup;

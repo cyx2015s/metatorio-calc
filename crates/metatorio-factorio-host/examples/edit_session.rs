@@ -62,6 +62,9 @@ enum Request {
         provider: String,
         request: serde_json::Value,
     },
+    ProcessInventory {
+        pin: app::CatalogPin,
+    },
     ProcessPage {
         pin: app::CatalogPin,
         query: app::ProcessQuery,
@@ -254,6 +257,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 provider,
                 request,
             } => reply(app::query_process_editor(state, pin, provider, request).await)?,
+            Request::ProcessInventory { pin } => reply(app::process_inventory(state, pin).await)?,
             Request::ProcessPage { pin, query } => {
                 reply(app::process_page(state, pin, query).await)?
             }

@@ -15,8 +15,7 @@ BINARIES = ("metatorio-app", "metatorio-headless")
 FEATURES = (
     "metatorio-app/product", "metatorio-app/all-lp", "tauri/custom-protocol",
     # Include local files and stdio. No default HTTP server or release updater.
-    "metatorio-headless/stdio", "metatorio-headless/factorio-mcp",
-    "metatorio-headless/factorio-lua", "metatorio-headless/all-lp",
+    "metatorio-headless/offline", "metatorio-headless/all-lp",
 )
 
 
@@ -68,10 +67,16 @@ def assemble(target, out):
     for path in ("assets/LICENSE", "vendor/boost/LICENSE_1_0.txt",
                  "vendor/soplex-sys/LICENSE", "vendor/soplex-sys/soplex/LICENSE"):
         copy(ROOT / path, "licenses/" + path)
-    for extension in ("sorter", "intakes"):
+    for extension in ("sorter", "intakes", "py-turd"):
         for path in (ROOT / "example/extensions" / extension).iterdir():
             if path.is_file() and path.suffix in (".json", ".lua", ".metatorio"):
                 copy(path, f"examples/{extension}/{path.name}")
+    for name in ("se-exposure.json", "se-exposure.lua", "se-script-inputs.json"):
+        copy(ROOT / "example/extensions" / name, f"examples/se-exposure/{name}")
+    se = ROOT / "plugins/space-exploration"
+    for name in ("sample.metatorio", "dump.json"):
+        copy(se / "example" / name, f"examples/space-exploration/{name}")
+    copy(se / "known.json", "examples/space-exploration/known.json")
     copy(ROOT / "docs/preview.md", "试用说明.md")
 
 
