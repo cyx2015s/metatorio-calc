@@ -16,6 +16,8 @@
 
 本分支聚焦 Factorio 和模组。桌面使用 Tauri + Svelte，命令行与 MCP 可复用同一套工程操作。此前用于验证架构的其他游戏样例、独立活动试算台和 egui 桌面已退役，可在 Git 的 `e7e3d1b3` 查看。
 
+从顶栏「扩展」管理计算器插件、添加本地 Lua 清单、导出伴随 Mod。[太空探索物流使用手册](plugins/space-exploration/README.md)提供可直接试用的投送炮、电梯工程，并列出完整支持与稳态估算的范围。
+
 工程请先保留副本。新文件使用[能力声明](docs/project-files.md)。接受正式旧版 1、2 及旧 egui 工程，实验编号 3 至 9 已撤下。下文的游戏机制和界面示例主要介绍 Factorio。
 
 ## 功能概览
@@ -187,7 +189,7 @@ pnpm tauri build
 
 - [**扩展示例**](example/extensions/README.md) 用 Lua 定义设备、抽取工作点、跨地点运输或方案检查器。
 - [**Lua 方案检查器**](docs/lua-inspectors.md) 给现有工厂添加只读分析，使用 `metatorio-headless analyze` 在离线环境核对普通工厂和宇宙工厂的采购成本。
-- [**设置作用域**](docs/settings-scopes.md) 可按字段选择项目默认值或普通、宇宙工厂覆盖，也可注册扩展的检查参数。
+- [**设置作用域**](docs/settings-scopes.md) 可按字段选择项目默认值或工厂覆盖，也可注册扩展的检查参数。
 - [**Metatorio 2.0 架构复查**](docs/Metatorio-2.0-Audit.md) 记录旧蓝图退役、原型与实机对照、报价、交付和交互验证。
 - [**Metatorio 2.0 架构与验证**](docs/Metatorio-2.0-Components.md) 记录 World、数学内核、可选功能的分工、反例和实测结果。另见[第一阶段记录](docs/Metatorio-2.0-Implementation.md)和[剩余工作](docs/Metatorio-2.0-TODO.md)。
 - [**技术决策与早期方案**](docs/Metatorio-2.0-Technical-Decisions.md) 比较当前方案与最初设想。实验分支已[移除旧版 Factorio 蓝图生成器](docs/Metatorio-2.0-Blueprint.md)。

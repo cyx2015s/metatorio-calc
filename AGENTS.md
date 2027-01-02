@@ -9,6 +9,7 @@ Metatorio 是 Factorio 和模组的生产规划计算器。DSP、Foundry、独�
 - [metatorio-games](crates/metatorio-games/src/lib.rs) 定义游戏、能力、服务与提供者。[metatorio-bundle](crates/metatorio-bundle/src/lib.rs) 决定产品实际安装的组合。Cargo feature 决定能编译哪些实现，应用仍须显式注册。
 - [metatorio-workspace](crates/metatorio-workspace/src/lib.rs) 管理标签页、会话、脏状态、保存冲突、事件与异步任务。`game-tauri`、`game-mcp` 接入同一工作区协议。不要给某个游戏再建一套顶层文档生命周期。
 - [metatorio-app](metatorio-app) 是 Tauri + Svelte 桌面端。[metatorio-headless](crates/metatorio-headless) 提供无界面命令与 MCP。专属编辑、目录、导入和工具分别进入 `factorio-host`、`factorio-tauri`、`factorio-mcp`。
+- [SE 物流](plugins/space-exploration/README.md)用项目输入编译地点和有限工作点。[工程提供者](crates/metatorio-factorio-catalog/src/processes/project.rs)与[面板](metatorio-app/src/lib/extensions/editors.ts)共享文档会话。涉及生产方式和地点的读取须使用项目有效目录，不能只看原型缓存。
 - 模组扩展可对照 [Lua 生产方式](example/extensions/README.md)。资源名和物理规则留在提供者一侧。浏览、推荐、网络、分析、布局等按需安装。插件接口与其内置实现应能分别使用。
 
 上面和下表中的简写均省略 `metatorio-` 前缀。依赖边由 [scripts/check-architecture.py](scripts/check-architecture.py) 按独立 feature 组合检查。只跑一次整个工作区的构建容易掩盖意外依赖。
@@ -59,7 +60,7 @@ cargo +nightly test -p metatorio-factorio --features highs,network,lua,recommend
 
 回归用例放在拥有对应语义的 crate。尽量用一个真实场景连续验证输入、操作、提交和结果。共享原型夹具见 [tests/support](tests/support)。仅为测试而保留已退役 API 会让旧边界重新进入产品代码。真实游戏转储和显式标记忽略的实验需要各自的数据与运行条件。
 
-前端包管理用 pnpm。**禁止在仓库根目录运行 npm install**。Rust IPC 的注册表和类型是生成源，禁止手改 `bindings.ts`、`game-bindings.ts`、`activity-bindings.ts` 或另写一份平行接口。修改命令、DTO、导出常量后运行以下命令，检查并一并提交生成差异。
+前端包管理用 pnpm。**禁止在仓库根目录运行 npm install**。Rust IPC 的注册表和类型是生成源，禁止手改 `bindings.ts`、`game-bindings.ts`、`plugin-bindings.ts`、`space-exploration-bindings.ts` 或另写一份平行接口。修改命令、DTO、导出常量后运行以下命令，检查并一并提交生成差异。
 
 ```powershell
 pnpm --dir metatorio-app bindings

@@ -41,7 +41,9 @@ Windows 可以把一个或多个文件拖到 EXE、快捷方式或已打开的�
 
 ## 文件能力声明与旧档
 
-此页说明 Factorio 工程。保存时由[文件边界](../crates/metatorio-runtime/src/document/format.rs)扫描本次导出的非空 `projects`，写出所需语义的并集。同一工作区单独保存两个项目时，文件头可能不同。例如下面的文件头表示项目有工厂覆盖和插件记录。
+`factory-location` 用于原有星球字段无法表达的工厂默认地点。`project-processes` 记录工程级生产扩展的提供者、修订与输入，例如[太空探索物流](../plugins/space-exploration/README.md)的势力星图和班次。文件不嵌入插件代码或机器本地路径。缺少对应扩展时应恢复插件和匹配的原型，保留原文件。
+
+此页说明 Factorio 工程。保存时由[文件边界](../crates/metatorio-factorio-project/src/document/format.rs)扫描本次导出的非空 `projects`，写出所需语义的并集。同一工作区单独保存两个项目时，文件头可能不同。例如下面的文件头表示项目有工厂覆盖和插件记录。
 
 ```json
 {"schema_version":{"game":"factorio","requires":["ordered-scopes","unified-factories","scoped-settings","extension-records"]}}

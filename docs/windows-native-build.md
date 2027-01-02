@@ -4,7 +4,7 @@
 
 ## 构建隔离的 Windows 试用包
 
-在 `metatorio-app` 完成 `pnpm install` 后，从仓库根目录运行 `python scripts/build-preview.py`。脚本编译优化版主桌面、原生编辑器和离线命令行，核对每份产物中的应用 ID 和更新渠道，生成带示例的目录及压缩包，打印可直接打开的路径。试用方法见 [预览说明](preview.md)。
+在 `metatorio-app` 完成 `pnpm install` 后，从仓库根目录运行 `python scripts/build-preview.py`。脚本编译优化版主桌面和离线命令行，核对每份产物中的应用 ID 和更新渠道，生成带示例的目录及压缩包，打印可直接打开的路径。试用方法见 [预览说明](preview.md)。
 
 试用包前端使用 `metatorio-app/build-preview`。Cargo 会重建目标目录中的同名 release 产物。分发时只取 `target/previews` 下本次生成的包。正式打包仍使用原发布流程。
 

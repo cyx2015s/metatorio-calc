@@ -77,6 +77,7 @@ def assemble(target, out):
     for name in ("sample.metatorio", "dump.json"):
         copy(se / "example" / name, f"examples/space-exploration/{name}")
     copy(se / "known.json", "examples/space-exploration/known.json")
+    copy(se / "README.md", "examples/space-exploration/README.md")
     copy(ROOT / "docs/preview.md", "试用说明.md")
 
 
