@@ -825,6 +825,10 @@ pub struct ProcessOption {
     /// Fixed device location, regardless of the locations of its ports.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_site: Option<Location>,
+    /// Fixed inventories on other ports. A row also participates at its
+    /// placement and bound peer. One mode can have more than two endpoints.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub port_locations: Box<[Location]>,
     /// Localized search uses actual ports. An item's grade is independent
     /// of the device, and two grades of a single item can both be present.
     /// Rates and temperature intervals stay in the keyed physical preview.
@@ -864,6 +868,13 @@ impl From<(&ProcessKey, &FrozenProcess)> for ProcessOption {
             needs_tile: def.needs_tile(),
             required_technology: def.required_technology().map(str::to_owned),
             required_site: def.required_site().cloned(),
+            port_locations: def
+                .declared_sites()
+                .filter(|site| Some(*site) != def.required_site())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .cloned()
+                .collect(),
             items: items
                 .into_iter()
                 .map(|(id, quality)| IdWithQuality::new(id, quality))

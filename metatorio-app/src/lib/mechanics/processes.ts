@@ -19,6 +19,15 @@ export function processLabel({ provider, revision, id }: Key) {
   return provider + "/" + id + "@" + revision;
 }
 
+/** A catalog reference can illustrate a process without pretending it
+ * installs that prototype as a machine. Never add this to the device list. */
+export function processIcon(option?: Option | null, machine = option?.machine) {
+  if (machine) return {kind: "entity", name: machine.id, quality: machine.quality};
+  const facet = option?.facets?.find(f => f.catalog);
+  if (facet?.catalog) return {kind: facet.catalog, name: facet.value};
+  if (option?.required_technology) return {kind: "technology", name: option.required_technology};
+}
+
 export function matchesProcess(option: ProcessOption, machine?: IdWithQuality | null) {
   return option.machine?.id === machine?.id && option.machine?.quality === machine?.quality;
 }

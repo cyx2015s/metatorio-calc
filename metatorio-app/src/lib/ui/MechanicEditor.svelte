@@ -1,6 +1,8 @@
 <script lang="ts">
   import ProductionMenu from "./ProductionMenu.svelte";
   import ProcessChoices from "./ProcessChoices.svelte";
+  import { processIcon } from "$lib/mechanics/processes";
+  import LocationIcon from "./LocationIcon.svelte";
   import LocationPicker from "./LocationPicker.svelte";
   import { iconTypeForKind } from "./icon-types";
   // 行内配置与编辑动作；流展开由宿主负责。
@@ -110,7 +112,8 @@
   const primary = $derived(mechanicPrimary(entry.mechanic, runtime.processes));
   const primaryName = $derived(primary.name);
   const panel = $derived(entry.mechanic.process && actions.processEditor?.(entry.mechanic.process));
-  const route = $derived(entry.mechanic.process && runtime.processes.lookup(entry.mechanic.process)?.route);
+  const mode = $derived(entry.mechanic.process && runtime.processes.lookup(entry.mechanic.process));
+  const route = $derived(mode?.route);
   const host = $derived(entry.location ?? runtime.defaultLocation);
   let machineName = $derived(entry.mechanic.machine?.id ?? "");
 
@@ -258,6 +261,8 @@
         {/if}
       {:else if entry.mechanic.peer}
         <span class="sub">{mechanicPlace(entry.mechanic, host, (k,n) => runtime.localizedName(k,n), runtime.processes)}</span>
+      {:else if mode?.required_site}
+        <LocationIcon location={mode.required_site} />
       {:else}
         <LocationPicker {project} value={entry.location} label="机制地点" onChange={setLocation} />
       {/if}
@@ -265,9 +270,10 @@
         {#if picker.role === "process"}
           <SecondaryMenu title="选择生产方式" onOpenChange={(open) => menuChanged("process", open)}>
             {#snippet trigger(toggle, open)}
+              {@const icon = processIcon(mode, entry.mechanic.machine)}
               <button class="icon-btn primary" aria-label="更换生产方式" aria-haspopup="dialog" aria-expanded={open} onclick={toggle}>
-                {#if machineName}
-                  <HoverIcon type="entity" name={machineName} size={24} quality={entry.mechanic.machine?.quality} hint="点击更换生产方式" />
+                {#if icon}
+                  <HoverIcon type={iconTypeForKind(icon.kind)} name={icon.name} size={24} quality={icon.quality} hint="点击更换生产方式" />
                 {:else}
                   <span title="更换生产方式">选</span>
                 {/if}

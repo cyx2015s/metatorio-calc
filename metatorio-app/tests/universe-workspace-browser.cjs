@@ -1061,17 +1061,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, 
   await page.getByRole('button',{name:'网络',exact:true}).click();
   await page.getByLabel('按地点聚类').check();
   await waitFor(async()=>canvas.evaluate(el=>el._cyreg.cy.nodes('[kind="location"]').length===3),600);
-  const grouped=await canvas.evaluate(el=>{
-    const cy=el._cyreg.cy,transports=window.__layoutDocument.projects[0].scopes[1].mechanics.filter(e=>e.mechanic.peer);
-    return {edges:cy.edges().map(e=>({from:e.source().parent().id(),to:e.target().parent().id()})),
-      transports:transports.map(t=>({input:window.__testProcess(t.mechanic.process).route.input.end,links:cy.getElementById(`m:${t.id}`).connectedEdges().map(e=>({source:e.source().id(),target:e.target().id()}))}))};
-  });
-  assert.ok(grouped.edges.length>0&&grouped.edges.every(e=>e.from===e.to),'only intra-partition edges are drawn');
-  assert.equal(grouped.transports.length,3);
-  assert.ok(grouped.transports.every(t=>t.links.length>0),'local transport connections are retained');
-  const inbound=grouped.transports.filter(t=>t.input==='peer');
-  assert.equal(inbound.length,1);
-  assert.ok(inbound[0].links.every(e=>e.source.startsWith('m:')));
+  const links=()=>canvas.evaluate(el=>el._cyreg.cy.edges().map(e=>[e.source().id(),e.target().id()]).sort());
+  const grouped=await links();
+  assert.ok(await canvas.evaluate(el=>el._cyreg.cy.edges().some(e=>e.source().parent().id()!==e.target().parent().id())),
+    'the grouped network must still connect shipping stops');
   if(process.env.CLUSTER_TRANSPORT_SCREENSHOT){await canvas.evaluate(el=>{el._cyreg.cy.fit(undefined,40);});await page.screenshot({path:process.env.CLUSTER_TRANSPORT_SCREENSHOT});}
   await exportUniversePng();
   await page.getByLabel('按地点聚类').uncheck();
@@ -1079,7 +1072,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5214) }, async (browser, 
   assert.ok(await canvas.evaluate(el=>el._cyreg.cy.edges().some(e=>{
     const nodes=el._cyreg.cy,from=nodes.getElementById(e.source().id()).data('label'),to=nodes.getElementById(e.target().id()).data('label');
     return (from.includes('火箭发运')&&to.includes('铁板'))||(from.includes('铁板')&&to.includes('轨道投送'));
-  })), 'ordinary mode restores transport connections');
+  })), 'transport is visible in the ordinary network');
+  assert.deepEqual(await links(),grouped,'grouping changes layout only');
   await page.getByRole('button',{name:'列表',exact:true}).click();
   assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].scopes[0])),before);
   const scopeStrip = page.getByRole('group', { name: '地点快速筛选', exact: true });

@@ -1,3 +1,4 @@
+import ELK from 'elkjs/lib/elk.bundled.js';
 import test from 'node:test';
 import {routes} from './route-fixture.cjs';
 import assert from 'node:assert/strict';
@@ -15,35 +16,39 @@ const index=new Map([[1,[flow(nauvis,-1),{location:nauvis,flow:'RocketWeightCapa
   [2,[flow(space,-1),flow(fulgora,1)]],[3,[flow(nauvis,4)]],[4,[flow(fulgora,-4)]]]);
 const loads = new Map([[1,{amount:3}],[2,{amount:2}],[3,{amount:5}],[4,{amount:7}]]);
 function build(extra={}) {
-  return buildNetwork({entries,index,visibleIds:null,isolateLocations:true,
+  return buildNetwork({entries,index,visibleIds:null,
     solutions:loads,solved:true,
     targets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:false,
     collapse:false,showUtilities:true,onlyEnabled:false,...extra});
 }
-const assertLocal=model=>{
-  const nodes=new Map(model.nodes.map(n=>[n.id,n]));
-  for(const e of model.edges)assert.deepEqual(nodes.get(e.source).location,nodes.get(e.target).location);
-};
-for(const collapse of [false,true])test(`clustering hides only cross-partition legs with collapse=${collapse}`,()=>{
-  const shown=build({collapse});assertLocal(shown);
-  assert.equal(shown.nodes.filter(n=>n.kind==='mechanic').length,4);
-  assert.ok(!shown.nodes.some(n=>n.location.kind==='space'));
-  assert.ok(shown.edges.some(e=>e.target==='m:1'&&e.flow==='RocketWeightCapacity'));
-  assert.ok(shown.edges.some(e=>e.target==='m:1'&&typeof e.flow==='object'&&'Item' in e.flow));
-  assert.ok(shown.edges.some(e=>e.source==='m:2'&&typeof e.flow==='object'&&'Item' in e.flow));
-  if(collapse) {
-    assert.match(shown.edges.find(e=>e.source==='m:3'&&e.target==='m:1').label,/产 20\/s → 耗 3\/s/);
-    assert.match(shown.edges.find(e=>e.source==='m:2'&&e.target==='m:4').label,/产 2\/s → 耗 28\/s/);
+for(const collapse of [false,true])test(`location layout preserves the three-stop chain with collapse=${collapse}`,async()=>{
+  const model=build({collapse}), elk=new ELK();
+  const laid=await layoutLocations(model,graph=>elk.layout(graph));
+  assert.equal(laid.positions.size,model.nodes.length);
+  assert.ok(model.nodes.every(n=>Number.isFinite(laid.positions.get(n.id).x)));
+  assert.ok(model.edges.some(e=>e.target==='m:1'&&e.flow==='RocketWeightCapacity'));
+  const leg = networkFlowTarget(model,{flow:item,location:space});
+  const node = model.nodes.find(n=>n.id===leg);
+  if (collapse) {
+    const edge = model.edges.find(e=>e.id===leg);
+    assert.notEqual(laid.owner.get(edge.source),laid.owner.get(edge.target));
+    assert.deepEqual([edge.source,edge.target],['m:1','m:2']);
+    assert.match(model.edges.find(e=>e.source==='m:3'&&e.target==='m:1').label,/产 20\/s → 耗 3\/s/);
+    assert.match(model.edges.find(e=>e.source==='m:2'&&e.target==='m:4').label,/产 2\/s → 耗 28\/s/);
+  } else {
+    assert.deepEqual(node.location,space);
+    assert.notEqual(laid.owner.get(node.id),laid.owner.get('m:1'));
+    assert.notEqual(laid.owner.get(node.id),laid.owner.get('m:2'));
   }
 });
 test('ordinary network still includes the full transport chain and leaves cached inputs intact',()=>{
-  const before=JSON.stringify([...index]),shown=build({isolateLocations:false,collapse:true});
+  const before=JSON.stringify([...index]),shown=build({collapse:true});
   assert.ok(shown.edges.some(e=>e.source==='m:1'&&e.target==='m:2'));
   assert.equal(JSON.stringify([...index]),before);
-  assert.ok(build({isolateLocations:false}).nodes.some(n=>n.location.kind==='space'));
+  assert.ok(build({}).nodes.some(n=>n.location.kind==='space'));
 });
 test('a collapsed three-stop route still addresses the original three material ports',()=>{
-  const model=build({isolateLocations:false,collapse:true});
+  const model=build({collapse:true});
   for(const [location,from,to] of [[nauvis,3,1],[space,1,2],[fulgora,2,4]]){
     const found=networkFlowTarget(model,{flow:item,location:{...location}});
     assert.equal(networkFlowTarget(model,{flow:item,location:location},from),found);
@@ -54,18 +59,20 @@ test('a collapsed three-stop route still addresses the original three material p
   }
   assert.equal(networkFlowTarget(model,{flow:item,location:planet('unknown')}),undefined);
   assert.equal(networkFlowTarget(model,{flow:{Item:{...item.Item,quality:'normal'}},location:space}),undefined);
-  const separated=build({collapse:true});
-  assert.equal(networkFlowTarget(separated,{flow:item,location:space}),undefined,'clustered layout must not select a different port');
-  const split=build({isolateLocations:false,collapse:false});
+  const split=build({collapse:false});
   assert.deepEqual(split.nodes.find(n=>n.id===networkFlowTarget(split,{flow:item,location:space}))?.location,space);
 });
 test('list and graph share row location slices without filtering the far cargo port',()=>{
   const all=entries,ids=[1,2,4];
   assert.equal(visibleRows(all,null),all);
-  assert.deepEqual(visibleRows(all,ids,space),[]);
+  const touching=visibleRows(all,ids,space);
+  assert.deepEqual(touching.map(row=>row.id),[1,2]);
+  const port=build({locationFilter:space,visibleIds:ids});
+  assert.deepEqual(port.nodes.flatMap(n=>n.entries),touching);
+  assert.ok(networkFlowTarget(port,{flow:item,location:space}));
   const filtered=visibleRows(all,ids,nauvis);
   assert.deepEqual(filtered.map(row=>row.id),[1]);
-  const shown=build({isolateLocations:false,locationFilter:nauvis,visibleIds:ids});
+  const shown=build({locationFilter:nauvis,visibleIds:ids});
   assert.deepEqual(shown.nodes.flatMap(n=>n.entries),filtered);
   assert.ok(networkFlowTarget(shown,{flow:item,location:space}));
   assert.equal(networkFlowTarget(shown,{flow:item,location:fulgora}),undefined);
@@ -90,31 +97,22 @@ test('a paid source replaces the implicit source only on its own planet',()=>{
   assert.deepEqual(sources.find(n=>n.external?.id===9)?.location,nauvis);
   assert.deepEqual(sources.find(n=>n.implicit)?.location,fulgora);
   assert.deepEqual(model.edges.filter(e=>e.kind==='external').map(e=>e.label).sort(),['5/s','7/s']);
-  assertLocal(model);
 });
 test('space targets and actual local space production/consumption are preserved',()=>{
   const shown=build({entries:[...entries,local(5,space),local(6,space)],
     solutions:new Map([...loads,[5,{amount:4}],[6,{amount:2}]]),
     index:new Map([...index,[5,[flow(space,1)]],[6,[flow(space,-1)]]]),targets:[{location:space,flow:item}]});
-  assertLocal(shown);
   assert.ok(shown.nodes.some(n=>n.target&&n.location.kind==='space'));
   assert.deepEqual(shown.edges.filter(e=>e.source==='m:5'||e.target==='m:6').map(e=>e.label).sort(),['2/s','4/s']);
   const targetOnly=build({targets:[{location:space,flow:item}]});
   assert.ok(targetOnly.nodes.some(n=>n.target&&n.location.kind==='space'));
-  assertLocal(targetOnly);
 });
-test('filtering and disabled mechanisms never reintroduce cross-location connections',()=>{
-  const shown=build({visibleIds:[1],solved:false});assertLocal(shown);
+test('filtering and disabled mechanisms keep only the requested routes',()=>{
+  const shown=build({visibleIds:[1],solved:false});
   assert.equal(shown.nodes.filter(n=>n.kind==='mechanic').length,1);
   assert.match(shown.edges.find(e=>typeof e.flow==='object').label,/单位 1\/s/);
   const empty=build({visibleIds:[]});assert.deepEqual(empty.nodes,[]);assert.deepEqual(empty.edges,[]);
   const disabled=build({entries:entries.map(e=>({...e,enabled:e.id!==1})),onlyEnabled:true});
-  assert.ok(!disabled.nodes.some(n=>n.id==='m:1'));assertLocal(disabled);
-});
-test('location layout no longer creates empty transport hubs or cross-cluster links',async()=>{
-  const calls=[],laid=await layoutLocations(build({collapse:true}),async graph=>{
-    calls.push(graph);return {...graph,width:200,height:120,children:graph.children.map((n,i)=>({...n,x:i*300,y:0}))};
-  });
-  assert.equal(laid.groups.length,2);assert.ok(laid.groups.every(g=>g.nodes.length));
-  assert.deepEqual(calls.at(-1).edges,[]);
+  assert.ok(!disabled.nodes.some(n=>n.id==='m:1'));
+  assert.ok(networkFlowTarget(disabled,{flow:item,location:space},2));
 });

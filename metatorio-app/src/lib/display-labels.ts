@@ -1,3 +1,4 @@
+import { processIcon, type ProcessIndex } from "./mechanics/processes.ts";
 import { prototypeGroup } from "./catalog.ts";
 import { mechanicPrimary } from "./mechanics/presentation.ts";
 import type { DualVar, IdWithQuality, Mechanic } from "./runtime/types";
@@ -41,7 +42,11 @@ export function flowName(flow: DualVar, localize: Localize): string {
   return flowLabels[key] || key;
 }
 
-export function mechanicPrototype(mechanic: Mechanic): {kind:string;name:string} {
+export function mechanicPrototype(mechanic: Mechanic, processes?: ProcessIndex): {kind:string;name:string} {
   const { prototypeKind: kind, name } = mechanicPrimary(mechanic);
+  if (!name && mechanic.process) {
+    const icon = processIcon(processes?.lookup(mechanic.process));
+    if (icon) return icon;
+  }
   return { kind, name };
 }

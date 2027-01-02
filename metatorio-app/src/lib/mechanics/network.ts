@@ -1,4 +1,4 @@
-import {locationKey, locationLabel, productionGroup, visibleRows} from "./located.ts";
+import {locationKey, locationLabel, productionGroup, rowSites, visibleRows} from "./located.ts";
 import { dimensionLabel } from "../resource-id.ts";
 import type { Location, DimensionValue, FlowChannel, SolveDiagnostics } from '../runtime/types';
 import { balanceKey, purchasePort, sourceKey, type ResourceRow } from '../flow-key.ts';
@@ -99,8 +99,6 @@ export interface NetworkSource {
   collapse: boolean;
   showUtilities: boolean;
   onlyEnabled: boolean;
-  /** Display internal flows without cross-partition connections. */
-  isolateLocations?: boolean;
   /** Optional location filter: keep mechanics belonging to this location and their cross-location connecting flows. */
   locationFilter?: Location | null;
 }
@@ -160,7 +158,7 @@ function startGraph(source: NetworkSource) {
 }
 
 function addActivities({source, nodes, visible, flowNode, edge}: Graph) {
-  for (const entry of visibleRows(source.entries, source.visibleIds, source.locationFilter, source.ambient)) {
+  for (const entry of visibleRows(source.entries, source.visibleIds, source.locationFilter, source.ambient, source.processes)) {
     if (source.onlyEnabled && !entry.enabled) continue;
     const m = entry.mechanic;
     const load = source.solved ? source.solutions.get(entry.id) : undefined;
@@ -185,7 +183,6 @@ function addActivities({source, nodes, visible, flowNode, edge}: Graph) {
     const channels = qualified?.length ? new Map(qualified.map(([key, c]) => [balanceKey(key), c])) : undefined;
     for (const item of ports) {
       const location = item.location ?? node.location;
-      if (source.isolateLocations && locationKey(location) !== locationKey(node.location)) continue;
       if (!Number.isFinite(item.amount) || item.amount === 0) continue;
       const channel = channels?.get(balanceKey(item, location));
       const p = port(item, channel, location);
@@ -209,7 +206,7 @@ function addActivities({source, nodes, visible, flowNode, edge}: Graph) {
     const machine = node.entries[0].mechanic.machine;
     if (machine && mechanicPrimary(node.entries[0].mechanic).role !== "machine") node.label += `\n${source.localize('entity', machine.id)}`;
     node.search = node.entries.map(entry => `${JSON.stringify(entry.mechanic)} ${entry.id}`).join(' ') + ' ' + node.label;
-    for (const location of [node.location, node.entries[0].mechanic.peer]) {
+    for (const location of rowSites(node.entries[0], source.ambient, source.processes)) {
       if (location) node.search += ` ${locationLabel(location, source.localize)}`;
     }
   }

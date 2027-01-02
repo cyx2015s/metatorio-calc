@@ -103,7 +103,7 @@
     externalInputs: table?.external_inputs ?? [],
     implicitInputs: runtime.implicitSources,
     localize: (kind, name) => runtime.localizedName(kind, name), processes: runtime.processes, timeScale,
-    mergeRecipes, collapse, showUtilities, onlyEnabled, isolateLocations: groupLocations, locationFilter}));
+    mergeRecipes, collapse, showUtilities, onlyEnabled, locationFilter}));
   const entryById = $derived(new Map(entries.map(entry => [entry.id, entry])));
   const graphNodeByMechanic = $derived(new Map(
     model.nodes.flatMap(node => node.entries.map(entry => [entry.id, node] as const)),
@@ -634,7 +634,7 @@
     for (let offset = 0; offset < snapshot.nodes.length && revision === generation && mounted; offset += 8) {
       const updates = await Promise.all(snapshot.nodes.slice(offset, offset + 8).map(async node => {
         const info = node.flow ? presentFlow(node.flow, (k, n) => runtime.localizedName(k, n)) : undefined;
-        const ref = node.entries[0] ? mechanicPrototype(node.entries[0].mechanic) : undefined;
+        const ref = node.entries[0] ? mechanicPrototype(node.entries[0].mechanic, runtime.processes) : undefined;
         const name = info?.name ?? ref?.name, type = info?.type ?? (ref ? iconTypeForKind(ref.kind) : undefined);
         if (!name || !type) return null;
         const url = syntheticIcon(type, name) ?? await runtime.getIcon(type, name);
@@ -815,7 +815,7 @@
     {#if !ready}<span>加载绘图库…</span>{:else if busy && !indexing}<span>布局中…</span>{/if}
     {#if indexing}<span>展开 {workspace.completed} / {entries.length}</span>{/if}
     {#if workspace.noColumnCount}<span>{workspace.noColumnCount} 个机制未展开出生产列</span>{/if}
-    {#if missingPort}<span class="warn">无法唯一定位该流。{groupLocations ? '按地点聚类会隐藏跨地点连接。' : '请检查流量、通道和筛选条件。'}</span>{/if}
+    {#if missingPort}<span class="warn">无法唯一定位该流。请检查流量、通道和筛选条件。</span>{/if}
     {#if workspace.failures.length}<span class="warn">{workspace.failures.length} 个机制展开失败</span><button class="btn status-btn" onclick={() => workspace.retry++}>重试展开</button>{/if}
   </div>
   {#if error}<div class="network-error" role="alert">{error}<button class="btn" onclick={relayout}>重试布局</button></div>{/if}

@@ -4,7 +4,6 @@ const {createPngNativeBridge}=require('./png-native-bridge.cjs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const {seed,waitFor}=require('./mechanic-layout.cjs');
 const assert=require('node:assert/strict');
-const {isDeepStrictEqual}=require('node:util');
 const fs=require('node:fs');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
@@ -15,12 +14,12 @@ const selected=fixture.factories.filter(e=>!process.env.METATORIO_FIXTURE_FACTOR
 assert.ok(selected.length, 'The fixture has no matching factory');
 // With recipe merging and intermediate collapsing disabled, each distinct
 // nonzero input/output port of a row should produce one directed flow edge.
-function topology({mechanics:rows,default_location}, preview, clustered) {
+function topology({mechanics:rows}, preview) {
  const ports={input:0,output:0};
- for(const [index,row] of preview.entries()) {
+ for(const row of preview) {
   const seen=new Set();
   for(const [resource,amount] of row.flows??[]) {
-   if(!amount || clustered && !isDeepStrictEqual(resource.location,rows[index].location ?? default_location ?? null))continue;
+   if(!amount)continue;
    const direction=amount<0?'input':'output';
    const key=JSON.stringify([resource,direction]);
    if(!seen.has(key))ports[direction]++;
@@ -121,8 +120,8 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
        output:flows.filter(edge=>edge.source().data('kind')==='mechanic'&&edge.target().data('kind')==='flow').length};
      return {width:b.w,height:b.h,nodes:cy.nodes().length,edges:cy.edges().length,topology};
     });
-    assert.deepEqual(bounds.topology,topology(workspace,entry.preview.mechanics,clustered));
-    if(!clustered)assert.ok(bounds.topology.input+bounds.topology.output>1,'Expected a connected production network');
+    assert.deepEqual(bounds.topology,topology(workspace,entry.preview.mechanics));
+    assert.ok(bounds.topology.input+bounds.topology.output>1,'Expected a connected production network');
     assert.equal(await graph.getByRole('button',{name:'重试展开'}).count(),0,'All saved preview rows were read');
     const noColumn=entry.preview.mechanics.filter(row=>row.flows===null).length;
     if(noColumn)assert.equal(await graph.getByText(noColumn+' 个机制未展开出生产列',{exact:true}).count(),1);

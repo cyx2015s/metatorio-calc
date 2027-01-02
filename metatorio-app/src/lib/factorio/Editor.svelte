@@ -575,7 +575,7 @@
   function selectSite(loc?: Location | null) {
     runtime.selectLocation({ filter: loc });
     if (loc && locationKey(locationFilter ?? undefined) !== locationKey(loc)) {
-      showNotice("当前目录中没有这个星球或轨道，请先更换条目地点。");
+      showNotice("当前目录中没有这个地点，请先更换条目地点。");
     }
   }
 
@@ -1447,7 +1447,7 @@
                 class="scope-pill"
                 class:active={locationFilter !== undefined && locationKey(locationFilter) === loc.key}
                 aria-pressed={locationFilter !== undefined && locationKey(locationFilter) === loc.key}
-                title={"筛选并将新增地点设为「" + loc.label + "」"}
+                title={"显示与此处有关的机制，并将新增地点设为「" + loc.label + "」"}
                 onclick={() => selectSite(loc.location ?? null)}
               >
                 {#if loc.location}<LocationIcon location={loc.location} size={15} caption={false} />{/if}

@@ -128,8 +128,23 @@ withBrowser({port:Number(process.env.UI_TEST_PORT||5273)}, async (browser,url)=>
     await click(native,"撤回");
     await click(plugins,"完成");
     assert.deepEqual(await state(),{rows:1,attached:true});
+    // This provider has no native rocket peer. The declared physical ports
+    // must be enough for both receiving-site filtering and network layout.
+    const places=page.getByRole("group",{name:"地点快速筛选"});
+    const receive=places.getByRole("button",{name:/Nauvis Orbit/});
+    await receive.click();
+    await page.getByRole("button",{name:"编辑太空探索物流"}).waitFor();
+    await click(page,"网络");
+    await page.getByLabel("按地点聚类").check();
+    const graph=page.getByRole("region",{name:"机制网络视图"});
+    await graph.locator(".network-canvas").waitFor();
+    await page.waitForFunction(()=>{
+      const cy=document.querySelector(".network-canvas")?._cyreg?.cy;
+      return cy?.nodes('[kind="location"]').length===2 && cy.edges().some(e=>e.source().parent().id()!==e.target().parent().id());
+    });
+    await image("network");
     assert.deepEqual(errors,[]);
-    console.log("SE logistics: mixed project edit, history and delivery passed");
+    console.log("SE logistics: project, history, delivery and receiving-site network passed");
   }catch(error){
     await image("failed");
     console.error(errors,(await page.locator("body").innerText()).slice(-900));

@@ -3097,6 +3097,11 @@ export type ProcessOption_Deserialize = {
 	/**  Fixed device location, regardless of the locations of its ports. */
 	required_site?: Location_Deserialize | null,
 	/**
+	 *  Fixed inventories on other ports. A row also participates at its
+	 *  placement and bound peer. One mode can have more than two endpoints.
+	 */
+	port_locations: Location_Deserialize[],
+	/**
 	 *  Localized search uses actual ports. An item's grade is independent
 	 *  of the device, and two grades of a single item can both be present.
 	 *  Rates and temperature intervals stay in the keyed physical preview.
@@ -3121,6 +3126,11 @@ export type ProcessOption_Serialize = {
 	required_technology?: string,
 	/**  Fixed device location, regardless of the locations of its ports. */
 	required_site?: Location_Serialize,
+	/**
+	 *  Fixed inventories on other ports. A row also participates at its
+	 *  placement and bound peer. One mode can have more than two endpoints.
+	 */
+	port_locations?: Location_Serialize[],
 	/**
 	 *  Localized search uses actual ports. An item's grade is independent
 	 *  of the device, and two grades of a single item can both be present.

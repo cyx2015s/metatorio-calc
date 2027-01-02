@@ -1,5 +1,6 @@
 import type { Location, PlanningPreferences, ProductionTable, ProjectSettings } from "../runtime/types";
-import { locationKey, validLocation } from "./located.ts";
+import type { ProcessIndex } from "./processes";
+import { locationKey, rowSites, validLocation } from "./located.ts";
 
 export type Destination = "entries" | "inputs";
 // undefined clears a filter. null selects stock local to a table without a mapped default.
@@ -29,22 +30,16 @@ export function cargoPartner(location: Location, other: Location) {
 }
 
 // Recalculate the large production index only when the rows or their default change.
-// Count each operation once at its host and keep its peer selectable.
-export function productionSites(entries: ProductionTable["mechanics"], ambient?: Location) {
+export function productionSites(entries: ProductionTable["mechanics"], ambient?: Location, processes?: ProcessIndex) {
   const sites = new Map<string, {location: Location | undefined; count: number}>();
-  const home = locationKey(ambient);
-  // A process can mention remote inventories independently of its anchor.
-  // Only the installed catalog can resolve these ports for natural supply.
   let hasProcesses = false;
-  for (const {location, mechanic} of entries) {
-    hasProcesses ||= !!mechanic.process;
-    const key = location ? locationKey(location) : home;
-    const existing = sites.get(key);
-    if (existing) existing.count++;
-    else sites.set(key, {location: location ?? ambient, count: 1});
-    if (mechanic.peer) {
-      const key = locationKey(mechanic.peer);
-      if (!sites.has(key)) sites.set(key, {location: mechanic.peer, count: 0});
+  for (const entry of entries) {
+    hasProcesses ||= !!entry.mechanic.process;
+    for (const location of rowSites(entry, ambient, processes)) {
+      const key = locationKey(location);
+      const existing = sites.get(key);
+      if (existing) existing.count++;
+      else sites.set(key, {location, count: 1});
     }
   }
   return {sites, hasProcesses};

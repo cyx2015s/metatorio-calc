@@ -1386,7 +1386,7 @@ class RuntimeStore {
     return location.kind === "custom" ? this.places.get(placeKey(location.id)) : undefined;
   }
   private productionRows = $derived(this.selectedScope?.mechanics);
-  private productionSites = $derived(productionSites(this.productionRows ?? [], this.defaultLocation));
+  private productionSites = $derived(productionSites(this.productionRows ?? [], this.defaultLocation, this.processes));
   readonly sites = $derived(tableSites(this.selectedScope, this.productionSites));
   // A completed ambient-source read can be reused while only one inventory is active.
   readonly localStock = $derived(!this.sites.size || (this.sites.size === 1 && this.sites.has(locationKey(this.defaultLocation))));

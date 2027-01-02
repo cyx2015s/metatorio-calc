@@ -1,4 +1,5 @@
 import type { Location, MechanicEntry, ResourceId } from '../runtime/types';
+import type { ProcessIndex } from './processes';
 import { idLabel, idParts, validResourceId } from '../resource-id.ts';
 
 function nonempty(value: unknown) {
@@ -46,11 +47,25 @@ export function productionGroup({id, location, mechanic: m}: MechanicEntry, merg
     : String(id);
 }
 
-/** 列表与网络共享行筛选。地点切片只看设备所在地点，运输各端的地点另由流筛选匹配。 */
-export function visibleRows(entries: MechanicEntry[], ids: number[] | null, location?: Location | null, ambient?: Location) {
+/** Visit each participating inventory once per row, including empty or
+ * idle processes. Port ownership comes from the installed definition. */
+export function rowSites(row: MechanicEntry, ambient?: Location, processes?: ProcessIndex): (Location | undefined)[] {
+  const {process, peer} = row.mechanic;
+  const host = row.location ?? ambient;
+  const ports = process && processes?.lookup(process)?.port_locations;
+  if (!ports?.length) return peer ? [host, peer] : [host];
+  const sites = new Map([[locationKey(host), host]]);
+  if (peer) sites.set(locationKey(peer), peer);
+  for (const site of ports) sites.set(locationKey(site), site);
+  return [...sites.values()];
+}
+
+/** A receiving stop finds the same row as its dispatch stop. Selecting
+ * either keeps the entire operation and all of its flows in the graph. */
+export function visibleRows(entries: MechanicEntry[], ids: number[] | null, location?: Location | null, ambient?: Location, processes?: ProcessIndex) {
   if (ids === null && location === undefined) return entries;
   const selected = ids === null ? null : new Set(ids);
   const place = location === undefined ? null : locationKey(location);
   return entries.filter(row => (!selected || selected.has(row.id)) &&
-    (place === null || locationKey(row.location ?? ambient) === place));
+    (place === null || rowSites(row, ambient, processes).some(site => locationKey(site) === place)));
 }

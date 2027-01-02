@@ -194,7 +194,7 @@
     if (visibleIds === null) return activeClusterZone.mechanicIds;
     return visibleIds.filter((id) => zoneSet.has(id));
   });
-  const listEntries = $derived(visibleRows(entries, listVisibleIds, locationFilter, runtime.defaultLocation));
+  const listEntries = $derived(visibleRows(entries, listVisibleIds, locationFilter, runtime.defaultLocation, runtime.processes));
   const listFiltered = $derived(listVisibleIds !== null || locationFilter !== undefined);
   const networkFocusRequest = $derived(
     focusRequest &&

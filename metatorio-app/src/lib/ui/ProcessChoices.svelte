@@ -1,7 +1,8 @@
 <script lang="ts">
   import { processSource } from "$lib/runtime/games.svelte";
   import { untrack } from "svelte";
-  import { indexProcesses, matchesProcess, processKey, processLabel, type ProcessOption } from "$lib/mechanics/processes";
+  import { iconTypeForKind } from "./icon-types";
+  import { processIcon, indexProcesses, matchesProcess, processKey, processLabel, type ProcessOption } from "$lib/mechanics/processes";
   import { locationKey, locationLabel } from "$lib/mechanics/located";
   import { processFields, type QuickFilter } from "$lib/mechanics/process-picker";
   import type {
@@ -196,6 +197,7 @@
       <div class="choices">
         {#each rows as option, i (processKey(option.process))}
           {@const key = processKey(option.process)}
+          {@const icon = processIcon(option)}
           {@const selected = session.focus && key === processKey(session.focus.process) && matchesProcess(option, session.focus?.machine)}
           {@const expanded = active && inspected?.key === key ? inspected : undefined}
           {@const site = expanded ? expanded.location : installationSite(option.required_site, session.location, session.ambient)}
@@ -205,7 +207,7 @@
           <div class="mode">
             <button type="button" class="choice" disabled={selected && !configurable && !moves} title={processLabel(option.process)}
               aria-expanded={configurable ? !!expanded : undefined} onclick={() => configurable ? inspect(option, site) : choose(option, {location: site})}>
-              {#if option.machine}<HoverIcon type="entity" name={option.machine.id} size={24} quality={option.machine.quality} />{/if}
+              {#if icon}<HoverIcon type={iconTypeForKind(icon.kind)} name={icon.name} size={24} quality={icon.quality} />{/if}
               <span id={label}>
                 <strong>{option.caption}</strong>{#if selected && !moves}（当前{session.focus?.tile ? " · " + runtime.localizedName("tile", session.focus.tile) : ""}）{/if}
                 <small>{#if option.machine}{runtime.localizedName("entity", option.machine.id)} · {runtime.localizedName("quality", option.machine.quality)} · {/if}{#if option.route}物品运输 · {/if}{#if option.needs_tile}地格 · {/if}{#if option.connection}连接 · {/if}{#if option.inlet}入口温度 · {/if}{processSource(option.process)}</small>

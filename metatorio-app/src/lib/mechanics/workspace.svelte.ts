@@ -4,7 +4,7 @@ import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter } f
 import { displayIndex } from './rates';
 import type { MechanicSolutionMap } from './workspace';
 import { normalizeSearch } from '../rich-text';
-import { locationKey, locationLabel } from './located';
+import { locationKey, locationLabel, rowSites } from './located';
 import { machineKind, mechanicKindLabels, mechanicPrimary } from './presentation';
 import { addProcessTerms, matchesProcess, type ProcessIndex } from './processes';
 
@@ -59,7 +59,7 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
       parts.push(mod.id, localize('module', mod.id));
     }
   }
-  for (const location of [entry.location ?? ambient, m.peer]) {
+  for (const location of rowSites(entry, ambient, processes)) {
     if (location) parts.push(locationKey(location), locationLabel(location, localize));
   }
   return parts;
