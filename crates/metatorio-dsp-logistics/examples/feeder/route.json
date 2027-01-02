@@ -1,7 +1,0 @@
-{
-  "api": 1,
-  "kind": "dsp-feeder",
-  "id": "route",
-  "title": "进料线路",
-  "script": "route.lua"
-}

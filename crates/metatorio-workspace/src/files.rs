@@ -48,7 +48,7 @@ impl FileQueue {
 /// A newly reserved path has a unique lifetime. Association checks and
 /// confirmation stamps never compare display names or disclose paths.
 struct Claim {
-    id: crate::Publication,
+    id: u64,
     path: PathBuf,
 }
 
@@ -90,8 +90,12 @@ impl Directory {
                 ));
             }
         }
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         let claim = Arc::new(Claim {
-            id: crate::Publication::issue()?,
+            id: NEXT
+                .try_update(Relaxed, Relaxed, |id| id.checked_add(1))
+                .map_err(|_| "文件绑定编号已用尽")?,
             path: path.to_owned(),
         });
         self.paths.push(Arc::downgrade(&claim));
@@ -108,7 +112,6 @@ pub struct Binding {
     claim: Arc<Claim>,
     version: DiskVersion,
     protected: bool,
-    selection: Option<String>,
     error: Option<String>,
 }
 
@@ -118,14 +121,13 @@ impl Binding {
             claim,
             version,
             protected: false,
-            selection: None,
             error: None,
         }
     }
 
     pub fn info(&self) -> DocumentFile {
         DocumentFile {
-            binding: self.claim.id.wire(),
+            binding: self.claim.id.to_string(),
             name: self
                 .path()
                 .file_name()
@@ -133,7 +135,6 @@ impl Binding {
                 .to_string_lossy()
                 .into_owned(),
             protected: self.protected,
-            selection: self.selection.clone(),
             error: self.error.clone(),
         }
     }
@@ -144,10 +145,6 @@ impl Binding {
 
     pub(super) fn protect(&mut self, protected: bool) {
         self.protected = protected;
-    }
-
-    pub(super) fn selection(&mut self, selection: String) {
-        self.selection = Some(selection);
     }
 
     pub(super) fn failed(&mut self, error: String) {
@@ -360,11 +357,6 @@ pub struct DiskVersion {
 }
 
 impl DiskVersion {
-    /// A round-trip tag for a picker, distinct from the file handle.
-    pub(crate) fn tag(self) -> String {
-        format!("{:x}-{:032x}", self.len, self.hash)
-    }
-
     pub fn of(raw: &[u8]) -> Self {
         Self {
             len: raw.len() as u64,

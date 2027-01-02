@@ -10,6 +10,7 @@ default = []
 highs = ["metatorio-factorio-host/highs", "metatorio-bundle/highs"]
 
 [dependencies]
+metatorio-forms = { workspace = true, features = ["schema"] }
 metatorio-factorio-engine.workspace = true
 metatorio-factorio-model.workspace = true
 metatorio-factorio-host = { path = "../metatorio-factorio-host", default-features = false }
@@ -23,7 +24,6 @@ metatorio-factorio-project.workspace = true
 metatorio-games.workspace = true
 metatorio-json.workspace = true
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
-metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, features=["host"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 schemars = { version = "1", features = ["chrono04"] }
@@ -32,7 +32,6 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
 metatorio-factorio-host = { path = "../metatorio-factorio-host", default-features = false, features=["test-harness"] }
-metatorio-game-mcp = { path = "../metatorio-game-mcp", features = ["activities"] }
 base64 = "0.22"
 ecs-app.workspace = true
 metatorio-bundle = { workspace = true, features = ["product"] }

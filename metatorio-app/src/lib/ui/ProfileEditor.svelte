@@ -3,7 +3,6 @@
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { previewProfile } from "$lib/runtime/client";
   import type { FormChange, ProfileOption, ProfilePreview } from "$lib/runtime/bindings";
-  import { ParameterDraft } from "./analysis/ActivityParameters.svelte";
 
   let { initial, input, close }: {
     initial: ProfilePreview;
@@ -13,10 +12,10 @@
 
   // Keep one immutable input. Every response replaces the entire preview.
   // No local mutation of rules, effects, or the currently bound project.
-  const makeDraft = (source: ProfilePreview) => new ParameterDraft(source.fields.map(item => item.field));
+  const makeDraft = (source: ProfilePreview) => source.fields.map(item => item.field.value);
   let view = $state.raw(untrack(() => initial));
-  let draft = $state.raw(untrack(() => makeDraft(initial)));
-  const pending = $derived(draft.changes.length);
+  let draft = $state(untrack(() => makeDraft(initial)));
+  const pending = $derived(view.fields.filter(({ field }, i) => field.value !== draft[i]).length);
   let active = $state("");
   let query = $state("");
   let changedOnly = $state(false);
@@ -29,7 +28,7 @@
     const term = query.trim().toLowerCase();
     return view.fields.map((item, index) => ({item, index})).filter(({ item, index }) => {
       const { field, captured, help, details } = item;
-      if (changedOnly && field.value === captured && draft.values[index] === field.value) return false;
+      if (changedOnly && field.value === captured && draft[index] === field.value) return false;
       if (!term) return true;
       const terms = [field.id, field.label, help, field.kind.number?.unit, ...Object.values(details),
         ...(field.kind.choice?.options.flatMap(o => [o.label, o.value]) ?? [])];
@@ -66,7 +65,7 @@
     // default to the original capture or the values of a reopened profile.
     const changes = view.fields.map(({ field, captured }, i) => ({
       id: field.id,
-      value: change === "reset" ? captured : change?.id === field.id ? change.value : draft.values[i],
+      value: change === "reset" ? captured : change?.id === field.id ? change.value : draft[i],
     }));
     try {
       view = await previewProfile(view.base_context, input, changes);
@@ -112,7 +111,7 @@
 <div class="grid" aria-busy={!!operation}>
   <div class="list">
     {#each visible as {item, index} (item.field.id)}
-      {@const value = draft.values[index]}
+      {@const value = draft[index]}
       {@const dirty = value !== item.field.value}
       <button class:active={current?.item === item} aria-pressed={current?.item === item}
         title={item.field.id} onclick={() => active = item.field.id}>
@@ -136,8 +135,8 @@
           {@const unit = item.field.kind.number.unit}
           <div class="numeric">
             <input type="text" inputmode="decimal" aria-label={item.field.label} data-parameter={item.field.id}
-              disabled={!!operation} value={draft.values[index]}
-              oninput={e => { if (!operation) draft.values[index] = e.currentTarget.value; }}
+              disabled={!!operation} value={draft[index]}
+              oninput={e => { if (!operation) draft[index] = e.currentTarget.value; }}
               onkeydown={e => {
                 if (e.key === "Enter" && !e.isComposing) {
                   e.preventDefault();
@@ -147,8 +146,8 @@
             <span>{unit}</span>
           </div>
           <div class="muted">采集值 {item.captured}{unit} · 上次预览 {item.field.value}{unit}</div>
-          <button class="btn ghost" disabled={!!operation || draft.values[index] === item.captured}
-            onclick={() => draft.values[index] = item.captured}>恢复此项</button>
+          <button class="btn ghost" disabled={!!operation || draft[index] === item.captured}
+            onclick={() => draft[index] = item.captured}>恢复此项</button>
         {/if}
         {#each item.field.kind.choice?.options ?? [] as choice (choice.value)}
           {@const selected = item.field.value === choice.value}

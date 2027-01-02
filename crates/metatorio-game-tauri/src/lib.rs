@@ -1,35 +1,11 @@
-//! One command list serves standalone windows and larger Tauri apps.
-//! The latter supply their existing shared document host, including the
-//! cancellation registry used by their other long-running tasks.
-
-use metatorio_games::Games;
+//! Project tabs, native file selection and task cancellation. The desktop
+//! supplies its editor's commands and a shared workspace.
 use metatorio_workspace::DocumentHost;
 use std::{path::PathBuf, sync::Arc};
-#[cfg(feature = "activities")]
-pub mod activities;
 pub mod commands;
-#[cfg(feature = "activities")]
-pub use activities::activity_ipc;
 mod startup;
-pub use startup::{ChosenDocument, DocumentPicker, FileDialog, OpenRequest, request};
-
-type Choose = dyn Fn(&str, &str, bool) -> Result<Option<PathBuf>, String> + Send + Sync;
-
-/// Optional per-app override for the native companion dialog. An embedding
-/// desktop can supply its own trusted catalog or prompt via Builder::manage.
-/// The web client still receives no path and cannot choose an arbitrary file.
-pub struct CompanionPicker(Box<Choose>);
-
-impl CompanionPicker {
-    /// The callback receives the game ID, display label and whether a
-    /// directory was requested. Return Ok(None) on cancellation. It runs on
-    /// the open worker, outside the document lock.
-    pub fn new(
-        choose: impl Fn(&str, &str, bool) -> Result<Option<PathBuf>, String> + Send + Sync + 'static,
-    ) -> Self {
-        Self(Box::new(choose))
-    }
-}
+use startup::FileDialog;
+pub use startup::{ChosenDocument, request};
 
 mod registry;
 pub use registry::Interface;
@@ -37,21 +13,14 @@ pub use registry::Interface;
 pub fn ipc() -> Interface {
     Interface::new(
         "game-bindings.ts",
-        tauri_specta::Builder::new()
-            .typ::<metatorio_games::worksheet::RowEdit>()
-            .events(tauri_specta::collect_events![
-                WorkspaceChangedEvent,
-                startup::DocumentsRequestedEvent
-            ]),
+        tauri_specta::Builder::new().events(tauri_specta::collect_events![
+            WorkspaceChangedEvent,
+            startup::DocumentsRequestedEvent
+        ]),
         tauri_specta::collect_commands![
             commands::game_capabilities,
             commands::take_open_requests,
             commands::pick_game_document,
-            commands::game_document_menu,
-            commands::open_game_document,
-            commands::query_game_document,
-            commands::edit_game_document,
-            commands::save_game_document,
             commands::persist_tab,
             commands::close_tab,
             commands::cancel_analysis,
@@ -72,7 +41,7 @@ struct WorkspaceChangedEvent(metatorio_workspace::WorkspaceChange);
 pub fn workspace(
     builder: tauri::Builder<tauri::Wry>,
     documents: Arc<DocumentHost>,
-    requests: Vec<OpenRequest<PathBuf>>,
+    requests: Vec<PathBuf>,
     interfaces: Vec<Interface>,
 ) -> Result<tauri::Builder<tauri::Wry>, String> {
     use tauri::{Emitter, Manager};
@@ -104,30 +73,9 @@ pub fn workspace(
                         ..
                     } = event
                     {
-                        request(
-                            app,
-                            Ok(paths
-                                .iter()
-                                .map(|path| OpenRequest {
-                                    game: None,
-                                    source: Some(path.clone()),
-                                })
-                                .collect()),
-                        );
+                        request(app, Ok(paths.clone()));
                     }
                 })
                 .build(),
         ))
-}
-
-pub fn desktop(
-    games: Games,
-    requests: Vec<OpenRequest<PathBuf>>,
-) -> Result<tauri::Builder<tauri::Wry>, String> {
-    workspace(
-        tauri::Builder::default(),
-        Arc::new(DocumentHost::new(games)),
-        requests,
-        vec![ipc()],
-    )
 }

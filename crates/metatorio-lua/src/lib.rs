@@ -1,6 +1,4 @@
-//! Local game scripts. `default-features = false` exposes [inspection],
-//! [form] and [catalog] without a game or optimizer backend. The `activities` feature
-//! adds a finite-production adapter; microlp and highs enable it as well.
+//! Local scripts for inspection, form editing and catalog generation.
 //!
 //! The installation list belongs to the process owner. Never use a path
 //! supplied by an opened document, RPC, or downloaded mod. Snapshot the
@@ -9,18 +7,10 @@
 
 mod bridge;
 pub mod catalog;
-#[cfg(feature = "activities")]
-mod compiler;
-#[cfg(feature = "activities")]
-mod document;
 pub mod form;
 pub mod inspection;
-#[cfg(feature = "activities")]
-mod parameters;
 mod vm;
 
-#[cfg(feature = "activities")]
-pub use document::load;
 use std::{fs::File, io::Read, path::Path};
 
 /// A scoped read from the host's immutable input. Only detached JSON

@@ -25,7 +25,6 @@ pub fn session(
     let mut runtime = workspace(projects)?;
     let mut app = ecs_app::App::new()
         .add(metatorio_runtime::factorio::install)
-        .add(metatorio_foundry::install)
         .add(metatorio_factorio::install_recommend)
         .add(metatorio_factorio_browser::install);
     if let Some(racks) = plating_racks {

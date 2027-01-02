@@ -39,20 +39,6 @@ pub(super) struct FrontierInspection {
     page: PageParams,
 }
 
-#[derive(serde::Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Exchange {
-    run_id: String,
-    project: metatorio_factorio_model::ProjectId,
-    factory: metatorio_factorio_model::FactoryId,
-    /// 原生模型与单向交换端口。推荐把预览的 revision 放到 expected_revision。
-    input: metatorio_factorio_host::app::exchange::Input,
-    /// 在其他工具中读取的工程编辑版本，传入后会在试算前核对。
-    expected: Option<metatorio_runtime::EditGuard>,
-    #[serde(flatten)]
-    page: PageParams,
-}
-
 #[tool_router(router = analysis_tools, vis="pub(super)")]
 impl FactoryTools {
     #[tool(
@@ -173,16 +159,6 @@ impl FactoryTools {
             "revision":result.revision,"changed":result.changed,"focus":result.focus
         })))
     }
-
-    #[tool(
-        description = "联合试算严格供给的工厂与外部模型。仅使用已启用机制和外部完整有限目录，不写回。先用 evaluate_activity_catalog 预览假设，关联 item/s 或 W 的单向零平衡行。总成本含工厂外供和预算罚值。"
-    )]
-    pub(super) async fn analyze_exchange(
-        &self,
-        Parameters(params): Parameters<Exchange>,
-    ) -> Result<CallToolResult, McpError> {
-        exchange(&self.host, params).await
-    }
 }
 
 fn trim_point(
@@ -195,32 +171,6 @@ fn trim_point(
     report.trim(&mut point.binding, "binding", page);
     report.trim(&mut point.limits, "limits", page);
     report.trim(&mut point.inspections, "inspections", page);
-}
-
-async fn exchange(state: &FactorioEditor, params: Exchange) -> Result<CallToolResult, McpError> {
-    let mut output = metatorio_factorio_host::app::exchange::analyze(
-        state,
-        analysis_job(&params.run_id)?,
-        params.project,
-        params.factory,
-        params.input,
-        params.expected,
-    )
-    .await
-    .map_err(|e| McpError::invalid_params(e, None))?;
-    let mut pages = metatorio_game_mcp::paging::Pages::new(params.page);
-    let report = &mut output.report;
-    pages.trim("mechanics", &mut report.mechanics);
-    pages.trim("supplies", &mut report.supplies);
-    pages.trim("limits", &mut report.limits);
-    pages.trim("ports", &mut report.ports);
-    pages.trim("activities", &mut report.activities);
-    pages.trim("activity_units", &mut output.activity_units);
-    pages.trim("rows", &mut report.rows);
-    pages.trim("row_units", &mut output.row_units);
-    Ok(CallToolResult::structured(serde_json::json!({
-        "run_id":params.run_id,"exchange":output,"page":pages.finish(),
-    })))
 }
 
 #[cfg(test)]

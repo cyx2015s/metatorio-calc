@@ -2,8 +2,6 @@
 //! share discovery, selection, invocation and the document host's task IDs.
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "activities")]
-mod activities;
 mod documents;
 pub mod paging;
 mod tabs;

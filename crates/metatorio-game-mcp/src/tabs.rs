@@ -1,7 +1,7 @@
 //! Only live-workspace servers install these tools. A client must echo
 //! the same publication as the one shown in its open/save/close review.
 use super::{GameServer, McpError};
-use metatorio_workspace::{GameDocumentTicket, TabStamp};
+use metatorio_workspace::{DocumentTab, TabStamp};
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -24,7 +24,7 @@ struct Close {
     expected: TabStamp,
 }
 
-fn tab(ticket: &GameDocumentTicket) -> Value {
+fn tab(ticket: &DocumentTab) -> Value {
     json!({"title":ticket.title,"expected":ticket.stamp(),"file":ticket.file,
             "undo":ticket.undo,"redo":ticket.redo})
 }

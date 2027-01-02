@@ -11,10 +11,9 @@ from datetime import datetime
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "metatorio-app"
-BINARIES = ("metatorio-app", "metatorio-native", "metatorio-headless")
+BINARIES = ("metatorio-app", "metatorio-headless")
 FEATURES = (
     "metatorio-app/product", "metatorio-app/all-lp", "tauri/custom-protocol",
-    "metatorio-native/product", "metatorio-native/desktop", "metatorio-native/highs",
     # Include local files and stdio. No default HTTP server or release updater.
     "metatorio-headless/stdio", "metatorio-headless/factorio-mcp",
     "metatorio-headless/factorio-lua", "metatorio-headless/all-lp",
@@ -69,18 +68,11 @@ def assemble(target, out):
     for path in ("assets/LICENSE", "vendor/boost/LICENSE_1_0.txt",
                  "vendor/soplex-sys/LICENSE", "vendor/soplex-sys/soplex/LICENSE"):
         copy(ROOT / path, "licenses/" + path)
-    for module, path in (("dsp/examples", "dsp"), ("dsp-logistics/examples", "dsp"),
-                         ("foundry/fixtures", "foundry")):
-        for sample in (ROOT / "crates" / ("metatorio-" + module)).glob("*.json"):
-            folder = "catalog" if sample.name.endswith(".activities.json") else path
-            copy(sample, f"examples/{folder}/{sample.name}")
-    for extension in ("sorter", "twin-mill"):
+    for extension in ("sorter", "intakes"):
         for path in (ROOT / "example/extensions" / extension).iterdir():
             if path.is_file() and path.suffix in (".json", ".lua", ".metatorio"):
                 copy(path, f"examples/{extension}/{path.name}")
     copy(ROOT / "docs/preview.md", "试用说明.md")
-    (out / "打开戴森球计划.cmd").write_bytes(
-        b'@echo off\r\nstart "" "%~dp0metatorio-app.exe" --no-mcp --game dsp\r\n')
 
 
 if __name__ == "__main__":

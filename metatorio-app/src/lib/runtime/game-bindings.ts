@@ -10,17 +10,9 @@ export const commands = {
 	 *  Drain startup, forwarding and drop requests. The webview may only
 	 *  open or release the returned handles.
 	 */
-	takeOpenRequests: () => __TAURI_INVOKE<({
-	game: string | null,
-	source: ChosenDocument | null,
-})[]>("take_open_requests"),
+	takeOpenRequests: () => __TAURI_INVOKE<ChosenDocument[]>("take_open_requests"),
 	pickGameDocument: () => __TAURI_INVOKE<ChosenDocument | null>("pick_game_document"),
-	gameDocumentMenu: (runId: string, game: string, document: DocumentSource<number>) => __TAURI_INVOKE<GameDocumentMenu>("game_document_menu", { runId, game, document }),
-	openGameDocument: (runId: string, game: string, document: DocumentSource<number>, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
-	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<GameQuery_Serialize>("query_game_document", { runId, session, capability, provider, input }),
-	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
-	saveGameDocument: (runId: string, session: string) => __TAURI_INVOKE<SavedDocument>("save_game_document", { runId, session }),
-	persistTab: (expected: TabStamp_Deserialize, saveAs: boolean, close: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("persist_tab", { expected, saveAs, close }),
+	persistTab: (expected: TabStamp_Deserialize, saveAs: boolean, close: boolean) => __TAURI_INVOKE<DocumentTab_Serialize | null>("persist_tab", { expected, saveAs, close }),
 	closeTab: (expected: TabStamp_Deserialize) => __TAURI_INVOKE<null>("close_tab", { expected }),
 	cancelAnalysis: (runId: string) => __TAURI_INVOKE<null>("cancel_analysis", { runId }),
 	/**  Snapshot all open documents, including any live editor registrations. */
@@ -91,8 +83,6 @@ export type CapabilityDescriptor_Serialize = {
 	providers: ProviderDescriptor[],
 };
 
-export type CellInput = { kind: "number"; unit: string } | { kind: "choice"; list: string };
-
 export type ChosenDocument = {
 	name: string,
 	file: number,
@@ -132,8 +122,6 @@ export type DocumentFile_Deserialize = {
 	/**  Display only. A basename is never used to authorize the next write. */
 	name: string,
 	protected: boolean,
-	/**  Some readers need a scope or provider selection to reopen the copy. */
-	selection?: string | null,
 	/**  The in-memory edit succeeded but the file could not be updated. */
 	error?: string | null,
 };
@@ -144,30 +132,47 @@ export type DocumentFile_Serialize = {
 	/**  Display only. A basename is never used to authorize the next write. */
 	name: string,
 	protected: boolean,
-	/**  Some readers need a scope or provider selection to reopen the copy. */
-	selection: string | null,
 	/**  The in-memory edit succeeded but the file could not be updated. */
 	error: string | null,
 };
 
-/**
- *  Wire adapters substitute their own opaque, host-issued file reference.
- *  Empty text is a real input, distinct from a request for a starter.
- */
-export type DocumentSource<F> = string | { file: F; version: FileRead } | null;
+export type DocumentTab = DocumentTab_Serialize | DocumentTab_Deserialize;
+
+export type DocumentTab_Deserialize = {
+	/**  Stable for this open tab. A session is specific to a revision. */
+	id: string,
+	game: string,
+	title: string,
+	session: string,
+	/**  Only host-chosen documents have an original. Paths stay in the host. */
+	file?: DocumentFile_Deserialize | null,
+	/**  The action to show in each direction. None means unavailable. */
+	undo?: string | null,
+	redo?: string | null,
+	/**  Relative to the last successful write or open. A detached copy does not confirm a save. */
+	modified: boolean,
+};
+
+export type DocumentTab_Serialize = {
+	/**  Stable for this open tab. A session is specific to a revision. */
+	id: string,
+	game: string,
+	title: string,
+	session: string,
+	/**  Only host-chosen documents have an original. Paths stay in the host. */
+	file: DocumentFile_Serialize | null,
+	/**  The action to show in each direction. None means unavailable. */
+	undo: string | null,
+	redo: string | null,
+	/**  Relative to the last successful write or open. A detached copy does not confirm a save. */
+	modified: boolean,
+};
 
 export type DocumentsRequestedEvent = DocumentsRequestedEvent_Serialize | DocumentsRequestedEvent_Deserialize;
 
 export type DocumentsRequestedEvent_Deserialize = string | null;
 
 export type DocumentsRequestedEvent_Serialize = string | null;
-
-/**
- *  A picker can read the current file. Opening a menu choice must read
- *  exactly the bytes from which the choices were produced. The opaque tag
- *  stays on the host side of the game reader and is never parsed by UI code.
- */
-export type FileRead = string | null;
 
 export type GameDescriptor = GameDescriptor_Serialize | GameDescriptor_Deserialize;
 
@@ -187,335 +192,10 @@ export type GameDescriptor_Serialize = {
 	capabilities: CapabilityDescriptor_Serialize[],
 };
 
-export type GameDocumentEdit = GameDocumentEdit_Serialize | GameDocumentEdit_Deserialize;
-
-export type GameDocumentEdit_Deserialize = { kind: "apply"; capability: string; provider?: string | null; input: string } |
-/**  Choose one of the actions retained for the latest review. */
-{ kind: "adopt"; id: string } | { kind: "undo" } | { kind: "redo" };
-
-export type GameDocumentEdit_Serialize = { kind: "apply"; capability: string; provider: string | null; input: string } |
-/**  Choose one of the actions retained for the latest review. */
-{ kind: "adopt"; id: string } | { kind: "undo" } | { kind: "redo" };
-
-export type GameDocumentMenu = {
-	choices: SelectionChoice[],
-	/**  Opaque file revision to echo when opening the selected entry. */
-	version: FileRead,
-};
-
-export type GameDocumentTicket = GameDocumentTicket_Serialize | GameDocumentTicket_Deserialize;
-
-export type GameDocumentTicket_Deserialize = {
-	/**  Stable for this open tab. A session is specific to a revision. */
-	id: string,
-	game: string,
-	title: string,
-	session: string,
-	/**  Only host-chosen documents have an original. Paths stay in the host. */
-	file?: DocumentFile_Deserialize | null,
-	warnings: string[],
-	unavailable: UnavailableCommand[],
-	data_name?: string | null,
-	/**  The action to show in each direction. None means unavailable. */
-	undo?: string | null,
-	redo?: string | null,
-	/**  Relative to the last successful write or open. A download does not confirm a save. */
-	modified: boolean,
-};
-
-export type GameDocumentTicket_Serialize = {
-	/**  Stable for this open tab. A session is specific to a revision. */
-	id: string,
-	game: string,
-	title: string,
-	session: string,
-	/**  Only host-chosen documents have an original. Paths stay in the host. */
-	file: DocumentFile_Serialize | null,
-	warnings: string[],
-	unavailable?: UnavailableCommand[],
-	data_name: string | null,
-	/**  The action to show in each direction. None means unavailable. */
-	undo: string | null,
-	redo: string | null,
-	/**  Relative to the last successful write or open. A download does not confirm a save. */
-	modified: boolean,
-};
-
-/**
- *  A UI gets the original lossless JSON text and a bounded preview
- *  in the same response. No extra command or second solve is needed.
- */
-export type GameQuery = GameQuery_Serialize | GameQuery_Deserialize;
-
-/**
- *  A UI gets the original lossless JSON text and a bounded preview
- *  in the same response. No extra command or second solve is needed.
- */
-export type GameQuery_Deserialize = {
-	raw: string,
-	worksheet?: Worksheet_Deserialize | null,
-	/**  A failed interactive solve may point at controls in that worksheet. */
-	problem?: SheetProblem_Deserialize | null,
-	view?: ReportView_Deserialize | null,
-	/**
-	 *  Interactive alternatives. The actual versions and editor inputs stay
-	 *  on the host that authorized them, outside the presentation budget.
-	 */
-	actions?: PreparedEdit[],
-};
-
-/**
- *  A UI gets the original lossless JSON text and a bounded preview
- *  in the same response. No extra command or second solve is needed.
- */
-export type GameQuery_Serialize = {
-	raw: string,
-	worksheet?: Worksheet_Serialize,
-	/**  A failed interactive solve may point at controls in that worksheet. */
-	problem?: SheetProblem_Serialize,
-	view: ReportView_Serialize | null,
-	/**
-	 *  Interactive alternatives. The actual versions and editor inputs stay
-	 *  on the host that authorized them, outside the presentation budget.
-	 */
-	actions?: PreparedEdit[],
-};
-
-export type PreparedEdit = {
-	id: string,
-	capability: string,
-	provider: string,
-	label: string,
-};
-
-/**
- *  Offer created by [ReportView::propose]. Its serialized fields are portable
- *  editor input. The in-process binding is checked before publication and is
- *  never part of a CLI request or an interactive action ID.
- */
-export type ProposedEdit = {
-	game: string,
-	capability: string,
-	provider: string,
-	label: string,
-	input: string,
-};
-
 export type ProviderDescriptor = {
 	id: string,
 	label: string,
 	description: string,
-};
-
-export type ReportFact = {
-	label: string,
-	value: string,
-};
-
-export type ReportRow = ReportRow_Serialize | ReportRow_Deserialize;
-
-export type ReportRow_Deserialize = {
-	cells: string[],
-	icon?: AssetKey | null,
-};
-
-export type ReportRow_Serialize = {
-	cells: string[],
-	icon?: AssetKey,
-};
-
-export type ReportTable = ReportTable_Serialize | ReportTable_Deserialize;
-
-export type ReportTable_Deserialize = {
-	title: string,
-	columns: string[],
-	rows: ReportRow_Deserialize[],
-	total: number,
-};
-
-export type ReportTable_Serialize = {
-	title: string,
-	columns: string[],
-	rows: ReportRow_Serialize[],
-	total: number,
-};
-
-export type ReportView = ReportView_Serialize | ReportView_Deserialize;
-
-export type ReportView_Deserialize = {
-	facts: ReportFact[],
-	notes: string[],
-	tables: ReportTable_Deserialize[],
-	/**
-	 *  Independent alternatives for the same document ticket. Applying one
-	 *  never implies applying the rest or choosing a default for a service.
-	 */
-	edits?: ProposedEdit[],
-};
-
-export type ReportView_Serialize = {
-	facts: ReportFact[],
-	notes: string[],
-	tables: ReportTable_Serialize[],
-	/**
-	 *  Independent alternatives for the same document ticket. Applying one
-	 *  never implies applying the rest or choosing a default for a service.
-	 */
-	edits?: ProposedEdit[],
-};
-
-export type RowEdit = RowEdit_Serialize | RowEdit_Deserialize;
-
-export type RowEdit_Deserialize =
-/**
- *  None inserts a new row. Send every field of just this record,
- *  including empty optional fields. The editor validates all values.
- */
-{ kind: "set"; group: string; row?: string | null; values: { [key in string]: string } } | { kind: "remove"; group: string; row: string };
-
-export type RowEdit_Serialize =
-/**
- *  None inserts a new row. Send every field of just this record,
- *  including empty optional fields. The editor validates all values.
- */
-{ kind: "set"; group: string; row: string | null; values: { [key in string]: string } } | { kind: "remove"; group: string; row: string };
-
-export type SavedDocument = {
-	document: string,
-	/**  JSON text like [Request::selection]. Large IDs never pass via f64. */
-	selection: string,
-	warnings: string[],
-};
-
-/**
- *  A human label and an opaque argument for this game's reader. In particular,
- *  JavaScript never has to round-trip a native 64-bit document ID as a number.
- */
-export type SelectionChoice = {
-	label: string,
-	selection: string,
-};
-
-export type SheetChoice = SheetChoice_Serialize | SheetChoice_Deserialize;
-
-export type SheetChoice_Deserialize = {
-	icon?: AssetKey | null,
-	value: string,
-	title: string,
-};
-
-export type SheetChoice_Serialize = {
-	icon?: AssetKey,
-	value: string,
-	title: string,
-};
-
-export type SheetField = {
-	id: string,
-	title: string,
-	initial: string,
-	/**  Empty text is allowed for an optional input, e.g. an uncapped limit. */
-	optional: boolean,
-	input: CellInput,
-};
-
-export type SheetGroup = SheetGroup_Serialize | SheetGroup_Deserialize;
-
-export type SheetGroup_Deserialize = {
-	id: string,
-	title: string,
-	description: string,
-	fields: SheetField[],
-	rows: SheetRow[],
-	/**  Label for inserting a record. None for a fixed set of rows. */
-	add?: string | null,
-	expanded: boolean,
-};
-
-export type SheetGroup_Serialize = {
-	id: string,
-	title: string,
-	description: string,
-	fields: SheetField[],
-	rows: SheetRow[],
-	/**  Label for inserting a record. None for a fixed set of rows. */
-	add: string | null,
-	expanded: boolean,
-};
-
-/**
- *  An explanation does not grant edit authority. An existing row may only
- *  be revealed. A suggested insertion always needs explicit confirmation.
- */
-export type SheetHint = SheetHint_Serialize | SheetHint_Deserialize;
-
-/**
- *  An explanation does not grant edit authority. An existing row may only
- *  be revealed. A suggested insertion always needs explicit confirmation.
- */
-export type SheetHint_Deserialize = {
-	label: string,
-	group: string,
-	row?: string | null,
-	initial: { [key in string]: string },
-};
-
-/**
- *  An explanation does not grant edit authority. An existing row may only
- *  be revealed. A suggested insertion always needs explicit confirmation.
- */
-export type SheetHint_Serialize = {
-	label: string,
-	group: string,
-	row: string | null,
-	initial: { [key in string]: string },
-};
-
-export type SheetProblem = SheetProblem_Serialize | SheetProblem_Deserialize;
-
-export type SheetProblem_Deserialize = {
-	message: string,
-	hints: SheetHint_Deserialize[],
-};
-
-export type SheetProblem_Serialize = {
-	message: string,
-	hints: SheetHint_Serialize[],
-};
-
-export type SheetRow = {
-	id: string,
-	title: string,
-	values: { [key in string]: string },
-	removable: boolean,
-};
-
-export type SolvePreset = SolvePreset_Serialize | SolvePreset_Deserialize;
-
-export type SolvePreset_Deserialize = {
-	id: string,
-	title: string,
-	description: string,
-	/**  Opaque arguments for this game's native solve. No client-side merging. */
-	input: string,
-	/**
-	 *  Request explicit approval before the first solve of this preset
-	 *  for the current open project (for example a known approximation).
-	 */
-	consent?: string | null,
-};
-
-export type SolvePreset_Serialize = {
-	id: string,
-	title: string,
-	description: string,
-	/**  Opaque arguments for this game's native solve. No client-side merging. */
-	input: string,
-	/**
-	 *  Request explicit approval before the first solve of this preset
-	 *  for the current open project (for example a known approximation).
-	 */
-	consent: string | null,
 };
 
 /**
@@ -548,44 +228,7 @@ export type TabStamp_Serialize = {
 	binding: string | null,
 };
 
-/**
- *  Only exceptions to host discovery travel with a document. A provider
- *  which cannot serve this version stays installed for other documents.
- *  An unavailable default never silently falls back to a different provider.
- */
-export type UnavailableCommand = {
-	capability: string,
-	provider: string,
-	reason: string,
-};
-
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
-
-/**
- *  All rows in a group use the same fields. Lists are shared, for example
- *  by purchases and deliveries. The first solve preset is the default.
- */
-export type Worksheet = Worksheet_Serialize | Worksheet_Deserialize;
-
-/**
- *  All rows in a group use the same fields. Lists are shared, for example
- *  by purchases and deliveries. The first solve preset is the default.
- */
-export type Worksheet_Deserialize = {
-	presets: SolvePreset_Deserialize[],
-	lists: { [key in string]: SheetChoice_Deserialize[] },
-	groups: SheetGroup_Deserialize[],
-};
-
-/**
- *  All rows in a group use the same fields. Lists are shared, for example
- *  by purchases and deliveries. The first solve preset is the default.
- */
-export type Worksheet_Serialize = {
-	presets: SolvePreset_Serialize[],
-	lists: { [key in string]: SheetChoice_Serialize[] },
-	groups: SheetGroup_Serialize[],
-};
 
 export type WorkspaceChange = WorkspaceChange_Serialize | WorkspaceChange_Deserialize;
 
@@ -609,12 +252,12 @@ export type WorkspaceTabs = WorkspaceTabs_Serialize | WorkspaceTabs_Deserialize;
 
 export type WorkspaceTabs_Deserialize = {
 	editors: string[],
-	tabs: GameDocumentTicket_Deserialize[],
+	tabs: DocumentTab_Deserialize[],
 };
 
 export type WorkspaceTabs_Serialize = {
 	editors: string[],
-	tabs: GameDocumentTicket_Serialize[],
+	tabs: DocumentTab_Serialize[],
 };
 
 /**

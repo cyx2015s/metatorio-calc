@@ -4,7 +4,7 @@ const {lineSession} = require('./line-session.cjs');
 const {seed} = require('./mechanic-layout.cjs');
 
 async function editSession(page, projects, {
-  platingRacks, prototypes, contexts, extension, env, companion, projectFiles = [], solve = false,
+  platingRacks, prototypes, contexts, extension, env, projectFiles = [], solve = false,
   catalog = platingRacks !== undefined || prototypes !== undefined,
 } = {}) {
   const plating = platingRacks !== undefined;
@@ -16,7 +16,6 @@ async function editSession(page, projects, {
   if ((contexts || extension) && !custom) throw Error('Additional contexts or an extension require an initial prototypes selection');
   const binary = require('./rust-hosts.cjs').editSession();
   const args = extension ? ['--extension', extension] : custom ? ['--prototypes'] : plating ? [String(platingRacks)] : [];
-  if (companion) args.push('--companion', companion);
   if (projectFiles.length) args.push('--files', ...projectFiles);
   const {write, invoke} = lineSession(page, binary, args, {env, timeout:60_000});
   write(JSON.stringify(custom ? {projects, prototypes, contexts} : projects));
@@ -131,10 +130,7 @@ function fileDialogs({files, pending = []}) {
   window.__opened = [];
   api.invoke = async (command, args = {}) => {
     if (command === 'plugin:event|listen' && args.event === 'documents-requested') listener = args.handler;
-    if (command === 'take_open_requests') return pending.splice(0).map(path => ({
-      game: typeof path === 'string' ? 'factorio' : path.game,
-      source: choose(typeof path === 'string' ? path : path.source),
-    }));
+    if (command === 'take_open_requests') return pending.splice(0).map(choose);
     if (command === 'plugin:resources|close' && handles.delete(args.rid)) return;
     if (command === 'pick_game_document') return choose(window.__pickedFile);
     if (command === 'persist_tab' && args.saveAs) {
@@ -142,8 +138,6 @@ function fileDialogs({files, pending = []}) {
       args = {...args, file:files.indexOf(window.__pickedFile)};
     }
     if (command === 'open_project_file') args = {file: handles.get(args.file)};
-    if ((command === 'game_document_menu' || command === 'open_game_document') && args.document?.file != null)
-      args = {...args, document:{...args.document, file:handles.get(args.document.file)}};
     const result = await invoke(command, args);
     if (command === 'open_project_file') window.__opened.push(result);
     return result;

@@ -4,7 +4,7 @@ use super::{Files, ProjectId, Runtime, files_for, save};
 use crate::app::{ContextRegistry, icons};
 use metatorio_factorio_catalog::ID;
 use metatorio_factorio_project::state::HistoryActions;
-use metatorio_workspace::{Editor, GameDocumentTicket, TabStamp, TabStore, files::Directory};
+use metatorio_workspace::{DocumentTab, Editor, TabStamp, TabStore, files::Directory};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -29,12 +29,12 @@ fn ticket(
     files: &Files,
     project: ProjectId,
     history: HistoryActions,
-) -> Result<GameDocumentTicket, String> {
+) -> Result<DocumentTab, String> {
     let state = runtime.state();
     let guard = runtime.edit_guard(project).map_err(|e| e.to_string())?;
     let revision = state.project_revision(project).map_err(|e| e.to_string())?;
     let row = state.read_project(project).ok_or("项目已关闭")?;
-    Ok(GameDocumentTicket {
+    Ok(DocumentTab {
         id: project.0.to_string(),
         game: ID.into(),
         title: row.name().to_owned(),
@@ -46,9 +46,6 @@ fn ticket(
         undo: history.undo,
         redo: history.redo,
         file: files.info(project),
-        warnings: vec![],
-        unavailable: vec![],
-        data_name: None,
     })
 }
 
@@ -61,7 +58,7 @@ pub(super) fn verify(
     expected.verify(&ticket(runtime, files, id, HistoryActions::default())?)
 }
 
-fn receipt(runtime: &Runtime, files: &Files, id: ProjectId) -> Result<GameDocumentTicket, String> {
+fn receipt(runtime: &Runtime, files: &Files, id: ProjectId) -> Result<DocumentTab, String> {
     let history = runtime
         .state()
         .project_actions()
@@ -72,7 +69,7 @@ fn receipt(runtime: &Runtime, files: &Files, id: ProjectId) -> Result<GameDocume
 }
 
 impl TabStore for Projects {
-    fn tabs(&self, wait: bool, out: &mut Vec<GameDocumentTicket>) -> Result<(), String> {
+    fn tabs(&self, wait: bool, out: &mut Vec<DocumentTab>) -> Result<(), String> {
         self.runtime.read(wait, |runtime| {
             let files = files_for(&self.files, runtime)?;
             for (id, actions) in runtime.state().project_actions() {
@@ -104,7 +101,7 @@ impl TabStore for Projects {
         directory: &mut Directory,
         expected: &TabStamp,
         destination: Option<PathBuf>,
-    ) -> Result<GameDocumentTicket, String> {
+    ) -> Result<DocumentTab, String> {
         let id = project(expected)?;
         let owner = self
             .runtime

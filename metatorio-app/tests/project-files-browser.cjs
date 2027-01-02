@@ -33,7 +33,7 @@ async function protectedImports(browser, url) {
     await fs.writeFile(clean, file(31, '正常'));
     await fs.writeFile(damaged, original);
     await fs.writeFile(broken, '{');
-    await hiddenProjectRequests(browser, url, clean);
+    await projectTabHistory(browser, url, clean);
     await editSession(page, [{id: 1, name: '起始', factories: [{id: 2}]}], {projectFiles});
     await page.addInitScript(fileDialogs, {files:projectFiles, pending:[broken, prices, clean]});
     await page.goto(url);
@@ -127,8 +127,8 @@ async function protectedImports(browser, url) {
   }
 }
 
-// The project and its redo branch still exist when a native game is on top.
-async function hiddenProjectRequests(browser, url, clean) {
+// Opening another project must preserve the first tab and its local undo.
+async function projectTabHistory(browser, url, clean) {
   const page = await browser.newPage({viewport:{width:1340, height:920}});
   page.setDefaultTimeout(10000);
   try {
@@ -142,7 +142,6 @@ async function hiddenProjectRequests(browser, url, clean) {
     await page.addInitScript(fileDialogs, {files:[clean]});
     await page.goto(url);
     const button = name => page.getByRole('button',{name,exact:true});
-    const open = button('打开游戏文档');
     await page.locator(".factory-tabs").getByText("起点", {exact:true}).first().waitFor();
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
@@ -155,25 +154,11 @@ async function hiddenProjectRequests(browser, url, clean) {
       return [document.projects.length, selectedProject.name, selectedScope.name, activeHistory?.redo != null];
     });
     assert.deepEqual(await workspace(), [1,'原项目','起点',true]);
-    await open.click();
     const tabs = page.getByRole('navigation',{name:'已打开的文档'});
-    const game = tabs.getByTitle('粘贴的文档',{exact:true});
     const original = tabs.getByTitle('原项目',{exact:true});
-    const draft = page.getByLabel('或粘贴游戏文档');
-    if (!await draft.isVisible()) await page.getByText('粘贴游戏文档',{exact:true}).click();
-    await draft.fill('另一份待处理的文档');
-    await page.evaluate(file => window.__queueFiles([file]), clean);
-    await button('忽略打开请求').waitFor();
-    assert.deepEqual(await workspace(), [1,'原项目','起点',true]);
-    await button('忽略打开请求').click();
-    await original.click();
     await button('重做').click();
     await page.waitForFunction(() => window.editor.selectedScope.name === '恢复后的名称');
-    await game.click();
-    assert.equal(await draft.inputValue(),'另一份待处理的文档');
-    await page.evaluate(file => window.__queueFiles([{game:null,source:file}]), clean);
-    await page.getByLabel("选择文档加载器").selectOption("factorio");
-    await page.locator(".inbox").getByRole("button", {name:"打开文档"}).click();
+    await page.evaluate(file => window.__queueFiles([file]), clean);
     await page.waitForFunction(() => !window.editor.busy && window.editor.selectedProject.name === '正常');
     assert.equal((await workspace())[0],2);
 
@@ -197,8 +182,6 @@ async function hiddenProjectRequests(browser, url, clean) {
     await button('撤销').click();
     await page.waitForFunction(() => !window.editor.busy && window.editor.selectedScope.name === '起点');
     assert.deepEqual(await workspace(), [2,'原项目','起点',true]);
-    await game.click();
-    assert.equal(await draft.inputValue(),'另一份待处理的文档');
   } finally {
     await page.close();
   }

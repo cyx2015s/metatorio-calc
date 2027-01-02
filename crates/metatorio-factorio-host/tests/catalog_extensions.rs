@@ -2,7 +2,6 @@
 //! branch for the extra dump field, the derived component or its reader.
 
 use ecs_app::{App, order::Node};
-use metatorio_activity_io::loaders;
 use metatorio_data::{
     profile,
     store::{Annotation, CatalogBuilder, PrototypeStore},
@@ -70,7 +69,6 @@ impl Inspector for Derived {
 // runtime when varying only the annotation passes and their settings.
 fn catalog_app() -> App {
     App::new()
-        .add(loaders::install)
         .add(factorio::install_game)
         .add(metatorio_factorio_catalog::processes::install_service)
         .add(metatorio_factorio_catalog::processes::install_providers)
@@ -149,8 +147,7 @@ fn a_catalog_with_processes_disabled_cannot_supply_a_standard_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("game.json");
     fs::write(&file, dump(7)).unwrap();
-    let disabled =
-        Extensions::assemble(App::new().add(loaders::install).add(factorio::install_game)).unwrap();
+    let disabled = Extensions::assemble(App::new().add(factorio::install_game)).unwrap();
     let loader = disabled.inspections.project_loader();
     let (id, store) = app::load_context_dump_with(&file, None, loader.catalog_passes()).unwrap();
     let mut original = Runtime::with_loader(loader);
@@ -353,7 +350,7 @@ fn detached_profiles_require_a_real_trace_only_when_requested() {
 
 #[test]
 fn missing_catalog_dependency_is_rejected_before_any_import() {
-    let mut a = App::new().add(loaders::install);
+    let mut a = App::new();
     a.provide::<dyn CatalogPass>(
         Node::new("consume", Box::new(Derived) as Box<dyn CatalogPass>).requires("missing"),
     );

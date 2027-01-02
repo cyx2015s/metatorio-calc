@@ -1,7 +1,6 @@
 //! Treat Factorio as one SDK client. No callback receives a runtime writer.
 
 use ecs_app::App;
-use metatorio_activity_io::loaders;
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
 use metatorio_extensions::{Extensions, select_providers};
@@ -11,10 +10,7 @@ use metatorio_factorio_model::{FactoryId, ProjectId};
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::{Runtime, factorio, suggestion::Recommendations};
 use serde_json::json;
-use std::{
-    path::PathBuf,
-    sync::{Arc, OnceLock, Weak},
-};
+use std::sync::{Arc, OnceLock, Weak};
 
 fn local(extensions: Extensions) -> Arc<FactorioEditor> {
     let mut runtime = Runtime::from_document(metatorio_factorio_project::AppDocument::from_projects(
@@ -89,8 +85,7 @@ async fn check_editor(host: &Arc<FactorioEditor>) {
 
 #[tokio::test]
 async fn no_extra_service_is_required_for_manual_edits_or_solving() {
-    let minimal =
-        Extensions::assemble(App::new().add(loaders::install).add(factorio::install_game)).unwrap();
+    let minimal = Extensions::assemble(App::new().add(factorio::install_game)).unwrap();
     let host = local(minimal);
     let games = host.games().unwrap();
     assert!(games.contains_document::<factorio::Project>());
@@ -123,7 +118,7 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
 
 #[tokio::test]
 async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
-    let base = || App::new().add(loaders::install).add(factorio::install);
+    let base = || App::new().add(factorio::install);
     let bare = local(Extensions::assemble(base()).unwrap());
     for context in ["press", ""] {
         let error = app::prototype_detail(
@@ -212,7 +207,7 @@ fn the_reader_type_determines_which_editor_can_mount() {
         }
     }
 
-    let mut app = App::new().add(loaders::install);
+    let mut app = App::new();
     app.provide::<Game>(Game::document::<Viewer>("Viewer", "Read-only byte count"));
     let extensions = Extensions::assemble(app).unwrap();
     let source = Source {
@@ -286,11 +281,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
         "factorio/browse=alternate, factorio/recommend=consumers",
     )
     .unwrap();
-    let host = local(
-        metatorio_bundle::BUNDLED
-            .with_games(games, Vec::<PathBuf>::new())
-            .unwrap(),
-    );
+    let host = local(metatorio_bundle::BUNDLED.with_games(games).unwrap());
     local_host.set(Arc::downgrade(&host)).unwrap();
     let detail = app::prototype_detail(
         host.as_ref(),
@@ -369,87 +360,4 @@ fn installation_config_is_local_atomic_and_strict() {
     }
     assert_eq!(name(&base), "optimize");
     assert!(base.resolve("factorio", "network", None).is_ok());
-}
-
-#[test]
-fn embedded_hosts_bind_only_adapters_of_installed_games() {
-    use metatorio_activity_io::{
-        Failure, Mode,
-        loaders::{Adapter, Loader},
-    };
-    use metatorio_games::Game;
-    let readers = |extensions: &Extensions| {
-        extensions
-            .loaders()
-            .descriptors()
-            .into_iter()
-            .map(|d| d.id)
-            .collect::<Vec<_>>()
-    };
-    let first = App::new()
-        .add(factorio::install_game)
-        .try_finish(Games::assemble)
-        .unwrap();
-    let just_factorio = metatorio_bundle::BUNDLED
-        .with_games(first, Vec::<PathBuf>::new())
-        .unwrap();
-    assert_eq!(readers(&just_factorio), ["catalog"]);
-    let mut app = App::new().add(loaders::install);
-    app.provide::<Game>(
-        Game::new("loom", "Loom", "Weaving").with_adapters(|games, _, slots| {
-            assert_eq!(games.descriptors()[0].id, "loom");
-            slots.provide::<Adapter>(Adapter::new(
-                "loom",
-                Loader::new("Loom", "Text parser", |_text| {
-                    Err(Failure::new("loom-parse", "expected a weaving order"))
-                })
-                .with_example("Sample", "weave"),
-            ))
-        }),
-    );
-    let loom = Extensions::assemble(app).unwrap();
-    assert_eq!(readers(&loom), ["catalog", "loom"]);
-    assert!(loom.loaders().startup_example().is_none());
-    assert_eq!(
-        loom.loaders()
-            .evaluate("loom", String::new(), Mode::Preview, false)
-            .unwrap_err()
-            .code,
-        "loom-parse"
-    );
-    let other = Extensions::assemble(
-        App::new()
-            .add(loaders::install)
-            .add(metatorio_foundry::install),
-    )
-    .unwrap();
-    assert_eq!(readers(&other), ["catalog", "foundry"]);
-    assert_eq!(other.games().descriptors().len(), 1);
-    assert!(other.loaders().startup_example().is_none());
-    assert_eq!(readers(&just_factorio), ["catalog"]);
-}
-
-#[cfg(feature = "highs")]
-#[test]
-fn pricing_policy_applies_to_the_real_host_loader() {
-    use metatorio_activity_io::Mode;
-    let installation = App::new()
-        .add(metatorio_bundle::bundled_games)
-        .try_finish(Games::assemble)
-        .unwrap();
-    let disabled = select_providers(installation.clone(), "foundry/pricing=-").unwrap();
-    let host = |games| {
-        metatorio_bundle::BUNDLED
-            .with_games(games, Vec::<PathBuf>::new())
-            .unwrap()
-    };
-    let source = include_str!("../../metatorio-foundry/fixtures/brass.json");
-    let attempt =
-        |ext: &Extensions, mode| ext.loaders().evaluate("foundry", source.into(), mode, true);
-    let disabled = host(disabled);
-    let ordinary = attempt(&disabled, Mode::Full(None)).unwrap();
-    let denied = attempt(&disabled, Mode::ColumnGeneration).unwrap_err();
-    assert_eq!(denied.code, "service-unavailable");
-    let result = attempt(&host(installation), Mode::ColumnGeneration).unwrap();
-    assert_eq!(result.revision(), ordinary.revision());
 }

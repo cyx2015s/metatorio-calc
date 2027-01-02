@@ -398,61 +398,6 @@ await call("dispatch", {
 
 长任务的锁与发布条件见 [Runtime 并发与锁纪律](runtime-concurrency.md)。
 
-## 独立活动模型
-
-这些工具与[活动模型命令行](extension-development.md)使用同一批已安装的加载器。它们不需要 Factorio 游戏上下文，不创建或修改工程。服务启动时由宿主选择受信任的适配器，MCP 不接受脚本、安装清单或文件路径。若使用工具白名单，可开放 `activity_loaders,configure_activity,evaluate_activity_catalog,cancel_analysis`。
-
-1. 调用 `activity_loaders`，传 `{}` 查看 ID、说明、可编辑性和可用的样例标题。再传 `{"loader":"catalog"}` 从 `loaders[0].example.document` 读取样例原文。若所选加载器没有样例，需自行提供文档。请求必须使用确切的加载器 ID，缺失时返回 `unknown-loader`。
-2. 将 **UTF-8 原文** 作为字符串传给 `evaluate_activity_catalog` 的 `json` 字段。内置与 Lua 加载器使用 JSON 文本，自建宿主也能接收已安装的 Rust 加载器定义的其他文本格式。避免先将文档反序列化再编码，以免提前覆盖重复键或损失数字字面量。每次请求提供 `loader` 和唯一的 `run_id`，先传 `"request":"preview"` 查看 `report.model` 的假设、`report.available_solvers`、约束和活动。各行有自己的单位，例如电网容量可以按每刻计。
-3. 全量求解传 `"request":{"full":{"allow_approximate":false}}`。可在 `full` 内指定 `solver`。HiGHS 列生成传 `"request":{"column-generation":{"allow_approximate":false}}`。只在接受当前模型假设后传 `true`，标为不支持的模型仍会被拒绝。读取 `report.cost` 时一并查看 `report.model.cost_unit` 和 `report.max_violation`。若有原生导出，检查 `report.export.status`，成功时 `report.export.json` 是完整字符串。
-4. 对可编辑加载器，调用 `configure_activity` 并传相同的 `loader`、原文 `json` 和新 `run_id`，省略 `changes` 可读 `configuration.fields`。批量修改成功后使用 `configuration.document` 和 `configuration.preview`，再提交新文档求解。修改不会自动替换上一次输入。
-
-例如，宿主可通过 `METATORIO_LUA_ADAPTERS` 配置[双磨坊适配器](../example/extensions/twin-mill/adapter.json)的绝对路径。以下 `configure_activity` 请求内嵌了[示例订单](../example/extensions/twin-mill/order.json)。原订单的成本为 30 点，湿磨机改接蓝网后为 26 点。
-
-```json
-{
-  "loader": "twin-mill",
-  "run_id": "order-edit-3",
-  "json": "{\"schema\":1,\"ticks_per_second\":20,\"ore\":\"ore@iron\",\"target\":{\"item\":\"dust@iron\",\"per_second\":12},\"water_mB_s\":50,\"treatment\":\"once\",\"grids\":{\"red\":18,\"blue\":40},\"mills\":{\"dry\":{\"grid\":\"red\",\"ticks\":20,\"FE_t\":1,\"mB\":0,\"cost\":2},\"wet\":{\"grid\":\"red\",\"ticks\":10,\"FE_t\":4,\"mB\":5,\"cost\":2}},\"notes\":{\"region\":\"north\",\"batches\":[],\"owner\":null}}",
-  "changes": [{ "id": "/mills/wet/grid", "value": "blue" }]
-}
-```
-
-三个工具都接受从零起的 `offset` 和 `limit`（默认 50，最多 1000）。`page.totals` 与 `page.omitted` 分别列出各集合的总数和本页未展示条数。`rows` 与 `activities` 独立分页，单条活动的系数始终完整，引用的行可能在别页。假设、汇总、修改后的文档和原生导出不会随页截断。翻页会重新执行请求，求解可能选出另一组等价解，不能直接拼接多次求解得到的活动清单。编辑和求解与工厂分析共享任务标识，通过 `cancel_analysis` 传原 `run_id` 即可请求取消。
-
-### 预览与工程包
-
-`evaluate_activity_catalog` 的 `report.revision` 是分页前完整模型的标识。将它放进后续请求的 `expected_revision`，活动、成本、单位、假设或约束变化时将收到 `stale-preview`。它不标识原生文件和导出器。需要同时保存三者时使用[生产模型工程包](activity-projects.md)。
-
-1. `pack_activity_project` 需要 `run_id`、`loader`、原生全文 `document` 和 `expected_revision`。用 `project` 字符串保存或传递整个包。即使先前预览只取了一页，包中仍保留全部候选。
-2. `inspect_activity_project` 需要 `run_id` 和工程包全文 `json`。只执行内置的格式检查，返回 `recovery`。其中 `source` 是原文，`catalog` 是离线目录文本，`revision` 是完整模型指纹，`state` 说明当前加载器是否匹配。返回文档不分页。
-3. 仅当 `state` 为 `matching` 且调用者选择恢复原生规则时，才用 `recovery.loader`、`recovery.source` 和 `expected_revision=recovery.revision` 再次预览。也可改用 `catalog` 加载器和 `recovery.catalog` 单独复算。近似需要重新确认。两个工具都不读写路径，也不能安装脚本。
-
-## 普通工厂和外部产线
-
-`analyze_exchange` 需要额外开放。它读取已打开的普通工厂和该项目实际绑定的上下文，沿用求解器、目标、严格消耗开关、预算和外供。需要启用严格供给。按[外接轧机的步骤](factory-exchange.md)打开工程与游戏数据，先通过 `evaluate_activity_catalog` 预览 `line-exchange`，再提交类似下列参数。示例使用随仓库提供的输入和版本，请按当前工程实际 ID 和预览结果替换。
-
-```json
-{
-  "run_id": "line-1",
-  "project": 1,
-  "factory": 2,
-  "input": {
-    "loader": "line-exchange",
-    "json": "{\"version\":1,\"mode\":\"exact\",\"capacity\":12,\"unit_cost\":1}",
-    "expected_revision": "0ce77a5baacb97a22f97ea0c8f608796",
-    "allow_approximate": false,
-    "ports": [
-      {"row":"ore","flow":{"Item":{"id":"iron-ore","quality":"normal"}},"direction":"from-factory"},
-      {"row":"power","flow":"Electricity","direction":"from-factory"},
-      {"row":"plate","flow":{"Item":{"id":"iron-plate","quality":"normal"}},"direction":"to-factory"}
-    ]
-  }
-}
-```
-
-若有先前读取的工厂编辑版本，另在顶层传 `expected`。`input.expected_revision` 只约束外部模型。工厂输入、项目生效设置或原型已过期时需要重新试算。可用 `cancel_analysis` 和同一个 `run_id` 请求取消。`exchange.report.cost` 是联合成本，`exchange.report.revision` 是工厂文档版本。`exchange.revision` 对应外部矩阵。`offset` 和 `limit` 分别作用于设备、外供、预算、端口、活动和外部约束，单位向量与对应列表同步切页。这里不会生成可应用的预览或改写工程。
-
 ## 维护者验证
 
 在仓库根目录用 HiGHS 运行以下回归。这些测试覆盖工具说明里的 `dispatch` 示例、旧格式拒绝、编辑守卫、两种候选报价的续读与过期、前沿确认和跨端撤销。最后一条检查直接目标、表达式、外供去重和机制重排。

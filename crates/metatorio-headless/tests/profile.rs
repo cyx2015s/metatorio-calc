@@ -7,7 +7,6 @@ fn profile(dir: &Path, args: &[&str]) -> Result<Value, String> {
         .arg("profile")
         .args(args)
         .env("METATORIO_MCP_PORT", "invalid-in-offline-mode")
-        .env("METATORIO_LUA_ADAPTERS", "unrelated-to-factorio-profiles")
         .env_remove("METATORIO_LUA_PROFILES")
         .output()
         .unwrap();

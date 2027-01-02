@@ -1,15 +1,15 @@
 # Metatorio 2.0 仓库指引
 
-Metatorio 是多游戏生产规划工作区。《异星工厂》、戴森球计划、Foundry 示例和 Lua 游戏各自提供数据、生产机制和可选能力。先从要修改的游戏或公共服务入手。项目仍在重构，以当前源码、Cargo 依赖和实际装配为准。
+Metatorio 是 Factorio 和模组的生产规划计算器。DSP、Foundry、独立活动试算台和 egui 实验已退役，旧实现可查 Git 的 e7e3d1b3。项目仍在重构，以当前源码、Cargo 依赖和实际装配为准。
 
 ## 从哪里开始
 
 - [工作区成员](Cargo.toml)列出实际 crate。[技术决策](docs/Metatorio-2.0-Technical-Decisions.md)解释设计沿革，[TODO](docs/Metatorio-2.0-TODO.md)记录尚未完成的工作。旧报告中的路径、类型、测试命令可能已退役。
 - [vendor/ecs](vendor/ecs) 管理实体、组件、资源和写时复制快照。[vendor/ecs-app](vendor/ecs-app) 负责插件注册与装配。两者均为仓库内的 MIT 源码。
 - [metatorio-games](crates/metatorio-games/src/lib.rs) 定义游戏、能力、服务与提供者。[metatorio-bundle](crates/metatorio-bundle/src/lib.rs) 决定产品实际安装的组合。Cargo feature 决定能编译哪些实现，应用仍须显式注册。
-- [metatorio-workspace](crates/metatorio-workspace/src/lib.rs) 管理标签页、会话、脏状态、保存冲突、事件与异步任务。`game-tauri`、`game-native`、`game-mcp` 接入同一工作区协议。不要给某个游戏再建一套顶层文档生命周期。
-- [metatorio-app](metatorio-app) 是 Tauri + Svelte 桌面端。[metatorio-native](crates/metatorio-native) 负责 Rust 桌面装配，[metatorio-headless](crates/metatorio-headless) 提供无界面命令与 MCP。专属编辑、目录、导入和工具分别进入 `factorio-host`、`factorio-native`、`factorio-tauri`、`factorio-mcp`。
-- 新增游戏可对照 [DSP](crates/metatorio-dsp)、[DSP 物流](crates/metatorio-dsp-logistics) 和 [Foundry](crates/metatorio-foundry)。资源名和物理规则留在提供者一侧。浏览、推荐、网络、分析、布局等按需安装。插件接口与其内置实现应能分别使用。
+- [metatorio-workspace](crates/metatorio-workspace/src/lib.rs) 管理标签页、会话、脏状态、保存冲突、事件与异步任务。`game-tauri`、`game-mcp` 接入同一工作区协议。不要给某个游戏再建一套顶层文档生命周期。
+- [metatorio-app](metatorio-app) 是 Tauri + Svelte 桌面端。[metatorio-headless](crates/metatorio-headless) 提供无界面命令与 MCP。专属编辑、目录、导入和工具分别进入 `factorio-host`、`factorio-tauri`、`factorio-mcp`。
+- 模组扩展可对照 [Lua 生产方式](example/extensions/README.md)。资源名和物理规则留在提供者一侧。浏览、推荐、网络、分析、布局等按需安装。插件接口与其内置实现应能分别使用。
 
 上面和下表中的简写均省略 `metatorio-` 前缀。依赖边由 [scripts/check-architecture.py](scripts/check-architecture.py) 按独立 feature 组合检查。只跑一次整个工作区的构建容易掩盖意外依赖。
 
@@ -40,7 +40,7 @@ Metatorio 是多游戏生产规划工作区。《异星工厂》、戴森球计�
 
 新增生产方式先看 [Process](crates/metatorio-core/src/process.rs)、[注册入口](crates/metatorio-factorio-catalog/src/processes.rs) 和 [Lua 示例](example/extensions/intakes)。模板键、设备、地格、伙伴地点、物品和入口温度是不同信息。`required_tile` 固定安装条件，`tile_output` 允许从绑定地格导出流体。设备的原生用电、排放和供暖仍由物理层计算。同一设备、地格、品质允许多个工作点。
 
-[表单](crates/metatorio-factorio-project/src/editor.rs) 描述可能的选择器，[候选查询](crates/metatorio-factorio-project/src/validate/picker.rs) 计算有效选项。卡片依据当前行的组件显示对应槽位。联动编辑应一次提交，单槽编辑保留其余绑定。可对照 [MechanicEditor.svelte](metatorio-app/src/lib/ui/MechanicEditor.svelte) 和 [Rust 编辑器](crates/metatorio-factorio-native/src/editor)。
+[表单](crates/metatorio-factorio-project/src/editor.rs) 描述可能的选择器，[候选查询](crates/metatorio-factorio-project/src/validate/picker.rs) 计算有效选项。卡片依据当前行的组件显示对应槽位。联动编辑应一次提交，单槽编辑保留其余绑定。可对照 [MechanicEditor.svelte](metatorio-app/src/lib/ui/MechanicEditor.svelte)。
 
 ## 开发与验证
 

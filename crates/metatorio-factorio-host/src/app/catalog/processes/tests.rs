@@ -136,9 +136,7 @@ async fn coast(
         }),
     ));
     let games = app.try_finish(Games::assemble)?;
-    let state = FactorioEditor::with_extensions(
-        metatorio_bundle::BUNDLED.with_games(games, Vec::<PathBuf>::new())?,
-    )?;
+    let state = FactorioEditor::with_extensions(metatorio_bundle::BUNDLED.with_games(games)?)?;
     state.contexts.lock().unwrap().dir = root.join("contexts");
     let raw = json!({
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},

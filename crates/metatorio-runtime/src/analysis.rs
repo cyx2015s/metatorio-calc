@@ -10,7 +10,6 @@ use crate::Runtime;
 use crate::solve::FactorySnapshot;
 use metatorio_factorio_engine::analysis::{
     self, AnalysisQuery, AnalysisReport, AnalysisResult, PlanInspection, PlanPoint, SupplyUsage,
-    exchange,
 };
 use metatorio_factorio_model::budget::{Budget, Indicator};
 
@@ -75,12 +74,5 @@ impl FactorySnapshot {
             query,
             progress,
         )
-    }
-    pub fn exchange(
-        &self,
-        program: &metatorio_production::Program<String, String>,
-        ports: &[exchange::Port],
-    ) -> Result<exchange::Report, RuntimeError> {
-        exchange::solve(&self.factory_inputs(), self.revision, program, ports)
     }
 }

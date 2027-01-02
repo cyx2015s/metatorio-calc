@@ -13,27 +13,6 @@ pub(crate) fn parse_linear_indicator(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn parse_exchange_ports(
-    text: String,
-) -> Result<Vec<metatorio_factorio_engine::analysis::exchange::Port>, String> {
-    app::exchange::parse_ports(&text)
-}
-
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn analyze_exchange(
-    host: HostState<'_>,
-    run_id: String,
-    project: metatorio_factorio_model::ProjectId,
-    factory: metatorio_factorio_model::FactoryId,
-    input: app::exchange::Input,
-    expected: metatorio_runtime::EditGuard,
-) -> Result<app::exchange::Output, String> {
-    app::exchange::analyze(&host, run_id, project, factory, input, Some(expected)).await
-}
-
-#[tauri::command]
-#[specta::specta]
 pub(crate) async fn analyze_factory(
     host: HostState<'_>,
     run_id: String,

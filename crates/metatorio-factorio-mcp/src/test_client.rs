@@ -11,39 +11,17 @@ impl FactoryTools {
         let state = &host;
         let base = GameServer::with_host(state.documents().clone())
             .with_tabs()
-            .unwrap()
-            .with_activities(state.activities().clone())
             .unwrap();
         Self::install(base, host).unwrap()
     }
 }
 
-/// Even an unreadable optional group must leave the configured inspectors
-/// and the frozen catalog loader usable.
-pub(super) fn configured_host(
-    installed: Result<metatorio_extensions::Extensions, String>,
-    inspectors: &[std::path::PathBuf],
-) -> FactorioEditor {
-    let (games, loaders) = match installed {
-        Ok(ext) => (ext.games().clone(), Ok(ext.into_loaders())),
-        Err(e) => (
-            metatorio_bundle::BUNDLED.install().unwrap().games().clone(),
-            Err(e),
-        ),
-    };
-    let inspections = metatorio_bundle::BUNDLED
-        .inspection_group_for(&games, inspectors)
+pub(super) fn configured_host(inspectors: &[std::path::PathBuf]) -> FactorioEditor {
+    let mut installed = metatorio_bundle::BUNDLED.install().unwrap();
+    installed.inspections = metatorio_bundle::BUNDLED
+        .inspection_group_for(installed.games(), inspectors)
         .unwrap();
-    let documents = Arc::new(metatorio_workspace::DocumentHost::new(games));
-    let activities =
-        metatorio_activity_io::host::ActivityHost::new(documents.tasks().clone(), loaders);
-    FactorioEditor::mount(
-        documents,
-        Arc::new(activities),
-        inspections,
-        Ok(Default::default()),
-    )
-    .unwrap()
+    FactorioEditor::with_extensions(installed).unwrap()
 }
 
 pub(super) async fn call(

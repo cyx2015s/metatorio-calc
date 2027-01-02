@@ -1,14 +1,8 @@
 # Rust / TypeScript IPC 合约
 
-## 游戏文档的编辑与结果期限
-
-两份绑定都由 [Tauri 命令注册](../metatorio-app/src-tauri/src/bindings.rs)生成。独立游戏入口和完整桌面共用 `ipc_builder`，为行编辑导出 `RowEdit`。`GameDocumentTicket.unavailable` 记录当前文档的能力限制。`GameQuery.worksheet` 携带编辑投影，不把全量文档装入表单，原生求解参数仍按原文传回。宿主通过编辑票据识别文档，通过动作 ID 识别预览。过时结果既不能替换新结果，也不能采纳。在脚本或复杂原生参数超出表格能力时保留原文通道。
-
-[桌面工作表](../metatorio-app/src/lib/documents/GameSheet.svelte)选择已有选项后提交，改数字后延迟提交，增加记录需确认整行。未完成草稿阻止下载和无提示退出。求解错误与编辑错误分别处理。另见[游戏 SDK](Metatorio-2.0-Games.md)。工作区中的前沿预览另有 `frontier_ticket`，调用名被复用时仍须匹配发布的那次结果，详见[分析说明](factory-analysis.md)。
-
 ## 工作区绑定
 
-这条协议连接 Tauri 与 Svelte。Rust 定义命令、事件和数据结构，[tauri-specta](https://github.com/specta-rs/tauri-specta) 生成 TypeScript。生成器检查接口形状，文档版本、任务取消和迟到回执仍需调用方处理。[原生编辑器](native-editor.md) 直接调用 Rust，[MCP](mcp-design.md) 有自己的工具参数和返回格式。三个入口的共享边界见[外壳架构](shell-architecture.md)。
+[Tauri 命令注册](../metatorio-app/src-tauri/src/bindings.rs)生成工作区和 Factorio 两份 TypeScript 绑定。工作区管理路径、标签与保存，编辑器消费工程投影和计算结果。生成器检查接口形状，文档版本、任务取消和迟到回执仍需调用方处理。[MCP](mcp-design.md) 有自己的工具参数和返回格式。共享边界见[外壳架构](shell-architecture.md)。
 
 ## 修改接口
 
@@ -49,7 +43,7 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 
 桌面端的历史操作保护整个工作区。`dispatch({scope: "history", action: "undo"}, cursor)` 和 `redo` 必须携带 `DocumentCursor`，只含 `session` 与当前显示的 `revision`，无需选中项目。`expected` 的两种对象都拒绝未知字段。历史操作传项目凭据、漏传游标或使用过期的栈顶会被拒绝。
 
-命令执行期间另一个窗口也可能完成写入。界面先同步，再检查回执确实发生变更、仍属同一会话、修订号恰好前进一步且仍为最新显示版本。只有全部符合时才按 `history.focus` 切换选中项。原生与 MCP 的调用差异见[并发规则](runtime-concurrency.md)。
+命令执行期间另一个窗口也可能完成写入。界面先同步，再检查回执确实发生变更、仍属同一会话、修订号恰好前进一步且仍为最新显示版本。只有全部符合时才按 `focus` 切换选中项。桌面与 MCP 的调用差异见[并发规则](runtime-concurrency.md)。
 
 ### 应用同步结果
 
@@ -137,8 +131,6 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 | 分析并应用 | `analyzeFactory` 的进度按 `run_id` 区分。`applyFrontier(runId, index, expected)` 和 `set-budgets` 动作中的 `expected` 指原预算列表，与 `dispatch` 的凭据分开。候选机制由服务端根据有效的预览写入。见[工厂分析](factory-analysis.md) |
 | 大批量配方价格 | 只有返回 `quote_window` 才能用同一 `runId` 调 `recipeQuoteWindow(runId, offset, limit, recipe)`。`recipe` 对原型 ID 作区分大小写的子串筛选。`total` 统计匹配的物理配置，窗口内排序不能代表全局最佳。取全传 `offset=0` 和 `limit=null`，关闭时用 `cancelAnalysis` 释放 |
 | 创建规则副本 | `previewProfile(base, input, changes)` 生成预览，仅在 `rules` 有值且用户确认后把该文本传给 `installProfile(base, rules)`。创建和切换工程绑定分开进行。`profileRules(context)` 读取已发布的规则文本。见[规则扩展](factorio-profile-extensions.md) |
-| 独立生产模型 | `activityLoaders` 返回加载器与编辑能力。`configureActivity` 和 `evaluateActivityCatalog` 接收加载器定义的 UTF-8 原文，避免先经 JavaScript 数值转换或合并重复键。使用独立任务 ID，关闭时可调用 `cancelAnalysis`。结果不进入 Factorio 工程。见[扩展指南](extension-development.md) |
-| 下载独立模型 | `prepareActivityFile(runId, loader, document, expectedRevision, output)` 的输出选择 `catalog` 或 `project`。直接下载返回的文本。重新解析再序列化可能改变负零。已经验证过的冻结包则用原始字节和 `inspectActivityProject` 返回的 `catalog`。见[工程包](activity-projects.md) |
 
 ## 类型和验证边界
 

@@ -14,7 +14,7 @@
 
 ## 2.0 实验分支
 
-本分支同时提供 Factorio 工程工作区、[原版戴森球计划](docs/Metatorio-2.0-DSP.md)和两种独立接入样例。DSP 读取本机安装目录，支持连续稳态规划、分馏、喷涂、设备与物流约束。Foundry 是独立工坊样例，`catalog` 用于原生适配器和冻结目录。游戏与可选算法可以分别构建，详见[最小程序](docs/Metatorio-2.0-Games.md)。
+本分支聚焦 Factorio 和模组。桌面使用 Tauri + Svelte，命令行与 MCP 可复用同一套工程操作。此前用于验证架构的其他游戏样例、独立活动试算台和 egui 桌面已退役，可在 Git 的 `e7e3d1b3` 查看。
 
 工程请先保留副本。新文件使用[能力声明](docs/project-files.md)。接受正式旧版 1、2 及旧 egui 工程，实验编号 3 至 9 已撤下。下文的游戏机制和界面示例主要介绍 Factorio。
 
@@ -185,20 +185,15 @@ pnpm tauri build
 
 ## 文档导航
 
-- [**扩展示例**](example/extensions/README.md) 用 Lua 生成洗矿模型或熔炉占地指标，也可直接加载黄铜和洗矿示例 JSON。
+- [**扩展示例**](example/extensions/README.md) 用 Lua 定义设备、抽取工作点、跨地点运输或方案检查器。
 - [**Lua 方案检查器**](docs/lua-inspectors.md) 给现有工厂添加只读分析，使用 `metatorio-headless analyze` 在离线环境核对普通工厂和宇宙工厂的采购成本。
-- [**Lua 游戏加载器**](docs/lua-adapters.md) 演示如何安装本地脚本、声明编辑字段和生产逻辑、复算冻结的活动目录。编译包含 Lua 的宿主需本机 C 编译器。
 - [**设置作用域**](docs/settings-scopes.md) 可按字段选择项目默认值或普通、宇宙工厂覆盖，也可注册扩展的检查参数。
 - [**Metatorio 2.0 架构复查**](docs/Metatorio-2.0-Audit.md) 记录旧蓝图退役、原型与实机对照、报价、交付和交互验证。
 - [**Metatorio 2.0 架构与验证**](docs/Metatorio-2.0-Components.md) 记录 World、数学内核、可选功能的分工、反例和实测结果。另见[第一阶段记录](docs/Metatorio-2.0-Implementation.md)和[剩余工作](docs/Metatorio-2.0-TODO.md)。
-- [**注册独立游戏**](docs/Metatorio-2.0-Games.md) 演示原生文档、编辑、命令行和 MCP 的组合方式。`python scripts/check-architecture.py --standalone` 可在仅有通用库的临时工作区中运行测试。
 - [**技术决策与早期方案**](docs/Metatorio-2.0-Technical-Decisions.md) 比较当前方案与最初设想。实验分支已[移除旧版 Factorio 蓝图生成器](docs/Metatorio-2.0-Blueprint.md)。
 - [**候选生成与定价**](docs/Metatorio-2.0-Pricing.md) 说明游戏如何选择求解接口、控制增列和验证定价覆盖。
-- [**Rust 原生编辑器**](docs/native-editor.md) 可单独运行黄铜试算台，或导入 Factorio 工程副本，比较两种桌面界面的编辑与求解表现。
 - [**Factorio 规则副本**](docs/factorio-profiles.md) 从存档中的已解析选择生成独立上下文，原数据保持不变。
-- [**生产模型工程包**](docs/activity-projects.md) 保留加载器版本、原生输入和冻结矩阵，支持在缺少插件时独立复算。
-- [**外部产线联合试算**](docs/factory-exchange.md) 把脚本产线和现有工厂的物料、电力及预算放进同一个优化问题。
-- [**扩展开发指南**](docs/extension-development.md) 说明如何选择脚本、原生加载器、参数编辑器和只读分析接口。
+- [**扩展开发指南**](docs/extension-development.md) 说明规则、生产方式、指标和只读分析各自的适用范围。
 - [**求解与自动规划路线图**](docs/solver-roadmap.md) 记录已实现的预算与双指标前沿、后续可配置约束及目标设计方向。
 - [**AGENTS.md**](AGENTS.md)：仓库拓扑、核心领域抽象与关键不变量速查。
 - [**分层与核心/外壳不变量**](docs/shell-architecture.md)：`metatorio-workspace`、`metatorio-game-mcp` / `metatorio-game-tauri` 与 `metatorio-factorio-host` / `metatorio-factorio-tauri` 的边界约束。

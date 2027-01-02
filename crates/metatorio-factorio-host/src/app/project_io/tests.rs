@@ -665,10 +665,7 @@ async fn desktop_requires_a_guard_before_an_edit_can_reach_the_world_or_disk() {
     assert_eq!(disk_name(&path), "edited");
 }
 
-fn status(
-    host: &Arc<FactorioEditor>,
-    project: ProjectId,
-) -> metatorio_workspace::GameDocumentTicket {
+fn status(host: &Arc<FactorioEditor>, project: ProjectId) -> metatorio_workspace::DocumentTab {
     host.documents()
         .tabs()
         .unwrap()
@@ -1136,80 +1133,6 @@ async fn bound_file_tracks_the_opened_bytes_and_can_be_recreated_after_deletion(
     save(&host, p, None, false).await.unwrap();
     assert_eq!(disk_name(&path), "recreated");
     assert!(!dirty(&file.state, p));
-}
-
-#[tokio::test]
-async fn save_as_checks_the_installed_formats_even_when_another_game_is_writing() {
-    use metatorio_workspace::{DocumentHost, DocumentSource, open_local_game_document};
-    let foundry = ecs_app::App::new()
-        .add(metatorio_foundry::install)
-        .try_finish(metatorio_games::Games::assemble)
-        .unwrap();
-    let both = ecs_app::App::new()
-        .add(metatorio_runtime::factorio::install_game)
-        .try_finish(|slots| foundry.extend(slots))
-        .unwrap();
-    let bom = "\u{feff}{\"projects\":[{},{}]}";
-    let positional = "[2,[{},{}]]";
-    for raw in [bom, positional] {
-        let archive = metatorio_factorio_project::ProjectImport::parse(raw)
-            .unwrap()
-            .into_document()
-            .unwrap();
-        assert_eq!(archive.projects.len(), 2);
-    }
-    let nested = r#"{"projects":[{"extra":{"projects":[{},{}]}}]}"#;
-    assert!(metatorio_factorio_project::ProjectImport::parse(nested).is_err());
-    let dir = tempfile::tempdir().unwrap();
-    for (host, installed) in [
-        (Arc::new(DocumentHost::new(foundry)), false),
-        (Arc::new(DocumentHost::new(both)), true),
-    ] {
-        let mut order = open_local_game_document(
-            &host,
-            "open".into(),
-            metatorio_foundry::LOADER_ID.into(),
-            DocumentSource::Starter,
-            "{}".into(),
-            false,
-            |_| panic!("self-contained order"),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let expected =
-            metatorio_workspace::save_game_document(&host, "copy".into(), order.session.clone())
-                .await
-                .unwrap()
-                .document;
-        let future =
-            r#"{"schema_version":{"game":"factorio","requires":["future"]},"projects":[{},{}]}"#;
-        let other = r#"{"schema_version":{"game":"loom","requires":[]},"projects":[{},{}]}"#;
-        for (index, (raw, protected)) in [
-            (bom, installed),
-            (positional, installed),
-            (future, installed),
-            (other, false),
-            (nested, false),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let path = dir.path().join(index.to_string());
-            fs::write(&path, raw).unwrap();
-            let saved = host
-                .persist_tab(order.stamp(), Some(path.clone()), false)
-                .await;
-            assert_eq!(saved.is_err(), protected, "{raw} {saved:?}");
-            if let Ok(ticket) = saved {
-                order = ticket;
-            }
-            assert_eq!(
-                fs::read_to_string(path).unwrap(),
-                if protected { raw } else { &expected }
-            );
-        }
-    }
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@
 
 从[最小的齿轮生产许可](../example/extensions/recipe-permit)开始。它只读取当前势力一条配方的许可。玩家可以保留采集值，也可以改选并另存计算副本。[炼油调参](../example/extensions/refinery-lab)演示带单位的数值字段和单选混排。[Py 的 60 组升级](../example/extensions/py-turd)走同一个入口。示例均不要求重新编译 Rust 或在前端登记选项。
 
-如果已经知道最终规则并且无需编辑，也可沿用[旧版静态接口](factorio-profiles.md)。若目标是另一个游戏的原生生产模型，参见[架构实施报告](Metatorio-2.0-Implementation.md)的加载器和生产活动部分。本页专门处理有现成 Factorio 原型的势力差异。
+如果已经知道最终规则并且无需编辑，也可沿用[旧版静态接口](factorio-profiles.md)。
 
 ## 1. 在游戏里保留事实
 

@@ -13,7 +13,6 @@ use std::sync::{
     atomic::{AtomicU64, Ordering::Relaxed},
 };
 
-pub mod exchange;
 pub mod offline;
 mod quotes;
 pub use quotes::recipe_quote_window;
@@ -254,118 +253,6 @@ pub async fn apply_frontier(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use metatorio_activity_io::host::*;
-
-    #[test]
-    fn activity_requests_use_named_consent_and_current_solver_ids() {
-        use metatorio_solver::LpSolver;
-        let parse = serde_json::from_str::<ActivityRequest>;
-        assert!(matches!(
-            parse(r#""preview""#),
-            Ok(ActivityRequest::Preview)
-        ));
-        for input in [
-            r#"{"full":{"allow_approximate":false}}"#,
-            r#"{"full":{"solver":null,"allow_approximate":false}}"#,
-        ] {
-            assert!(matches!(
-                parse(input),
-                Ok(ActivityRequest::Full {
-                    solver: None,
-                    allow_approximate: false
-                })
-            ));
-        }
-        assert!(matches!(
-            parse(r#"{"full":{"solver":"highs","allow_approximate":true}}"#),
-            Ok(ActivityRequest::Full {
-                solver: Some(LpSolver::Highs),
-                allow_approximate: true
-            })
-        ));
-        assert!(matches!(
-            parse(r#"{"column-generation":{"allow_approximate":false}}"#),
-            Ok(ActivityRequest::ColumnGeneration {
-                allow_approximate: false
-            })
-        ));
-        for bad in [
-            r#"{"preview":null}"#,
-            r#"{"full":[null,true]}"#,
-            r#"{"column-generation":[true]}"#,
-            r#"{"full":{"solver":"rust-certified","allow_approximate":true}}"#,
-            r#"{"full":{"allow_approximate":false,"allow_approximate":true}}"#,
-            r#"{"full":{"allow_approximate":false},"full":{"allow_approximate":true}}"#,
-            r#"{"column-generation":{"allow_approximate":true,"solver":"highs"}}"#,
-        ] {
-            assert!(parse(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[tokio::test]
-    async fn external_models_replay_the_cli_report_without_a_project_or_shared_history() {
-        use metatorio_activity_io::{Mode, evaluate};
-        let host = FactorioEditor::default();
-        let before = host.runtime.lock().unwrap().state().read_snapshot();
-        let raw = include_str!("../../../../example/extensions/ore-washing/washing.json");
-        let run = |action| {
-            evaluate_activity_catalog(
-                host.activities(),
-                "standalone".into(),
-                raw.into(),
-                action,
-                "catalog".into(),
-            )
-        };
-        let busy = host.tasks().begin("standalone").unwrap();
-        assert!(
-            run(ActivityRequest::Preview)
-                .await
-                .unwrap_err()
-                .contains("重复")
-        );
-        drop(busy);
-        let preview = run(ActivityRequest::Preview).await.unwrap();
-        let reference = evaluate(raw, Mode::Preview, false).unwrap();
-        assert_eq!(
-            serde_json::to_value(preview).unwrap(),
-            serde_json::to_value(reference).unwrap()
-        );
-        for solver in metatorio_solver::LpSolver::ALL
-            .into_iter()
-            .filter(|s| s.is_available())
-        {
-            let report = run(ActivityRequest::Full {
-                solver: Some(solver),
-                allow_approximate: false,
-            })
-            .await
-            .unwrap();
-            let answer = serde_json::to_value(report).unwrap();
-            assert_eq!(answer["solver"], solver.as_str());
-            assert!((answer["cost"].as_f64().unwrap() - 35.).abs() < 1e-6);
-        }
-        let approximate = raw.replace("\"exact\"", "\"approximate\"");
-        let error = evaluate_activity_catalog(
-            host.activities(),
-            "standalone".into(),
-            approximate,
-            ActivityRequest::ColumnGeneration {
-                allow_approximate: false,
-            },
-            "catalog".into(),
-        )
-        .await
-        .unwrap_err();
-        assert!(error.contains("approximation-not-authorized"), "{error}");
-        assert!(host.tasks().is_idle().unwrap());
-        let runtime = host.runtime.lock().unwrap();
-        assert_eq!(
-            runtime.state().read_snapshot().export_document(),
-            before.export_document()
-        );
-        assert_eq!(runtime.state().revision(), before.revision());
-    }
 
     #[test]
     fn cancellation_reaches_the_running_token_and_releases_the_id_after_drop() {
@@ -380,65 +267,5 @@ mod tests {
         drop(running);
         let restarted = host.tasks().begin("preview").unwrap();
         assert!(!restarted.token().is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn standalone_parameter_changes_are_a_preview_only_and_require_fresh_consent() {
-        use metatorio_activity_io::editor::Change;
-        let host = FactorioEditor::default();
-        let before = host.runtime.lock().unwrap().state().read_snapshot();
-        let source = include_str!("../../../metatorio-foundry/fixtures/brass.json");
-        let change = |amount: &str| Change {
-            id: "capacity/mill".into(),
-            value: amount.into(),
-        };
-        let edit = |changes| {
-            configure_activity(
-                host.activities(),
-                "demo".into(),
-                "foundry".into(),
-                source.into(),
-                changes,
-            )
-        };
-        let describe = edit(vec![]).await.unwrap();
-        assert!(describe.document.is_none() && describe.preview.is_none());
-        let busy = host.tasks().begin("demo").unwrap();
-        assert!(edit(vec![change("750")]).await.is_err());
-        drop(busy);
-        assert!(edit(vec![change("750"), change("1500")]).await.is_err());
-        let result = edit(vec![change("750")]).await.unwrap();
-        let json = result.document.unwrap();
-        let run = |request| {
-            evaluate_activity_catalog(
-                host.activities(),
-                "demo".into(),
-                json.clone(),
-                request,
-                "foundry".into(),
-            )
-        };
-        assert_eq!(
-            serde_json::to_value(result.preview.unwrap()).unwrap(),
-            serde_json::to_value(run(ActivityRequest::Preview).await.unwrap()).unwrap()
-        );
-        let full = |allow_approximate| ActivityRequest::Full {
-            solver: None,
-            allow_approximate,
-        };
-        let err = run(full(false)).await.unwrap_err();
-        assert!(err.contains("approximation-not-authorized"), "{err}");
-        let solved = serde_json::to_value(run(full(true)).await.unwrap()).unwrap();
-        assert!((solved["cost"].as_f64().unwrap() - 750.).abs() < 1e-5);
-        let exported: serde_json::Value =
-            serde_json::from_str(solved["export"]["json"].as_str().unwrap()).unwrap();
-        assert_eq!(exported["cost"], solved["cost"]);
-        assert_eq!(exported["stress"][0]["network"]["capacity"], 750.);
-        let runtime = host.runtime.lock().unwrap();
-        assert_eq!(
-            before.export_document(),
-            runtime.state().read_snapshot().export_document()
-        );
-        assert!(runtime.state().history_status().workspace.undo.is_none());
     }
 }

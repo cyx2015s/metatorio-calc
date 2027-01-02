@@ -16,7 +16,7 @@ COMPANIONS = (
     (HERE.parent / "factorio-bridge/metatorio-export_0.1.0", ("control.lua", "translations.lua")),
     (HERE / "metatorio-py-turd_0.1.0", ("control.lua", "channels.lua")),
 )
-BINARIES = ("metatorio-app.exe", "metatorio-headless.exe", "metatorio-native.exe")
+BINARIES = ("metatorio-app.exe", "metatorio-headless.exe")
 START = """@echo off
 setlocal
 set "METATORIO_LUA_PROFILES=%~dp0profile.json"

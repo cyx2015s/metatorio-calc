@@ -27,6 +27,4 @@ dunce = "1"
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-ecs-app.workspace = true
-serde_json.workspace = true
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

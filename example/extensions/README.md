@@ -6,64 +6,15 @@
 | 给原生泵增加多种筛分工艺并在选择时绑定地格 | [Lua 水泵筛分](intakes/README.md) | 同一设备与品质复用不同地格、供电、报价、双向推荐和自动规划 |
 | 用 Lua 声明仓库、同品搬运和分区收货 | [地面发货与轨道分发](se-logistics/README.md) | 比较完整枚举和列生成，核对跨站报价、设备上限和分区订单 |
 | 替换内置轨道运输并核对整件载重和费用 | [按件运输](parcel/README.md) | 让 Lua 声明两条路线，用同一订单比较内置和脚本实现 |
-| 给戴森球计划增加可保存的进料容量规则 | [独立进料约束](../../crates/metatorio-dsp-logistics/examples/feeder) | 分别由 Lua 与 Rust 编写，共用原生执行器 |
-| 没装原作者的插件也能取回工程并复算 | [织带订单](weaving.mactivity) | 按[恢复说明](../../docs/activity-projects.md)取回 `ribbon 8`，冻结复算应为每小时 13 |
 | 从已解方案核对本地和跨星球的外供集中度 | [Lua 检查器](se-exposure.lua)和[样例工程](purchases/) | 按[检查器指南](../../docs/lua-inspectors.md)用桌面、MCP 或离线命令运行 |
-| 让脚本产线和原厂按成本与应力上限共同分担产量 | [轧机与铁板工厂](line-exchange/) | 按[联合试算指南](../../docs/factory-exchange.md)连接三个单向端口 |
 | 从游戏中采集某势力的最终选择 | [Factorio 2.1 伴随 Mod](factorio-bridge/) | 由明确列出的提供者在同一游戏刻导出，交给规则副本入口 |
-| 组合单选、数值、单位和上下限 | [炼油调参实验](refinery-lab/) | 用原型样例比较方案，Web、原生界面、命令行和 MCP 共享校验与重放 |
+| 组合单选、数值、单位和上下限 | [炼油调参实验](refinery-lab/) | 用原型样例比较方案，桌面、命令行和 MCP 共享校验与重放 |
 | 让一个存档改变指定配方和设备基础效果 | [炼油规则](oil-profile.json) | 按[规则副本指南](../../docs/factorio-profiles.md)导入对应的原始数据 |
-| 安装带参数表和原生导出的游戏加载器 | [双电网矿磨清单](twin-mill/adapter.json)和[原生订单](twin-mill/order.json) | 按[Lua 适配器指南](../../docs/lua-adapters.md)显式配置，重启后选择「双电网矿磨」 |
-| 描述另一种游戏的生产过程、设备和约束 | [洗矿目录](ore-washing/washing.json)、[原生黄铜模型](../../crates/metatorio-foundry/fixtures/brass.json) 或[已编译的黄铜目录](../../crates/metatorio-foundry/fixtures/brass.activities.json) | 桌面「项目 → 外部生产模型…」，也可用 `metatorio-headless activities` |
 | 给已有 Factorio 工厂添加指标、预算或前沿坐标轴 | [熔炉占地](furnace-area.json) 或 [SE 脚本产物外供](se-script-inputs.json) | 工厂「帕累托前沿 → 预算与精度 → 导入线性指标」 |
 
-洗矿目录和工厂指标只需读取 JSON，生成它们的 Lua 可在外部离线运行。双电网矿磨使用已明确安装的本地 Lua 脚本。只应安装已审查的可信脚本。示例命令从仓库根目录运行。扩展作者可继续读[开发指南](../../docs/extension-development.md)。
+只应安装已审查的可信脚本。示例命令从仓库根目录运行。扩展作者可继续读[开发指南](../../docs/extension-development.md)。
 
-## 1. 直接试算独立生产模型
-
-无需 Factorio、游戏数据或已打开的工程。加载洗矿目录后，先检查每个活动的单位、成本以及对各行的净贡献，再选择求解。默认要求每小时生产 6 吨精矿，共用 9 kW 的驱动设备。最优生产分配为湿法 2 t/h、干法 4 t/h，总成本 35 credits/h。
-
-可在桌面选择加载器并直接载入其示例。也可用以下命令启动独立的 [Rust 原生试算台](../../docs/native-editor.md)。首屏提供可编辑的黄铜工程，点击「载入模型」可切换到洗矿示例。这条启动路径不读取 Factorio 数据。
-
-```sh
-cargo run --locked --release -p metatorio-native --features desktop -- --processes
-```
-
-```sh
-cargo build --locked -p metatorio-headless --no-default-features --features catalog,foundry,microlp
-./target/debug/metatorio-headless activities example/extensions/ore-washing/washing.json --preview
-./target/debug/metatorio-headless activities example/extensions/ore-washing/washing.json --solver microlp
-./target/debug/metatorio-headless activities crates/metatorio-foundry/fixtures/brass.activities.json --allow-approximate
-```
-
-黄铜目录把燃料按批次平均，假定初装工具足够，设备按连续负荷计。先读界面里的假设，明确同意近似后再求解，最小成本应为 625。只有文件名含 `.activities` 的那份黄铜示例是通用目录。文件名不参与格式识别。
-
-### 修改原生模型的参数
-
-桌面端先选择黄铜加载器 `foundry`，再打开 [brass.json](../../crates/metatorio-foundry/fixtures/brass.json)。把 `mill` 网络的容量从 1000 改成 750，点击「应用并预览」。检查更新后的约束，重新接受假设并求解。最小成本变为 750。若改为 749，在相同需求下无可行解。
-
-参数修改在内存副本上进行，最近 20 次修改可撤销、重做。换文件或关闭窗口前，请保留需要的副本。网页界面可下载或复制工程与原生结果，Rust 原生试算台可复制和另存[产线工程包](../../docs/activity-projects.md)。此处的历史与 Factorio 工程独立。通用目录只保留编译后的活动和约束，无法从中还原原生字段。
-
-命令行使用同样的加载器和字段。用 `--fields` 取得字段 ID、值、单位和选项。多个 `--set` 一起校验，成功时把新文件写到标准输出。最后一条命令演示把修改后的文件直接交给另一个进程。原文件保持不变。
-
-```sh
-./target/debug/metatorio-headless activities --list-loaders
-./target/debug/metatorio-headless activities --loader foundry crates/metatorio-foundry/fixtures/brass.json --fields
-./target/debug/metatorio-headless activities --loader foundry crates/metatorio-foundry/fixtures/brass.json --set capacity/mill=750 --set machine=mixer@1 | ./target/debug/metatorio-headless activities --loader foundry - --allow-approximate
-```
-
-指定 `--export` 只输出原生设备清单，指定 `--export=attached` 则把清单随通用报告一起返回。两者均使用同一次求解。位置是单台设备的局部端口，未做整厂布局。
-
-```sh
-./target/debug/metatorio-headless activities --loader foundry crates/metatorio-foundry/fixtures/brass.json --allow-approximate --export
-```
-
-- [洗矿模型和格式](ore-washing/README.md) 给出所有字段、推导、改变功率和回收率的方法。启用 HiGHS 的构建还支持 `--column-generation`。
-- [蚀刻液闭环](etching-lab/README.md) 以独立 Lua 插件演示动态供应商、共享排放限额、失效选项修复、授权和卸载后的复算。附手算过程和一键验证脚本。
-- [原生黄铜适配器](../../crates/metatorio-foundry/README.md) 展示如何从游戏自己的类型和规则生成目录、保留设备身份、核对多网络的共享容量。它只实现了一条混料配方，不能打开 Minecraft 存档。
-- 目录是一次编译后的有限线性模型。更改机器能力、脚本选项或拓扑后请重新生成。桌面预览不会创建工程、改写当前工厂或导出蓝图。
-
-## 2. 给 Factorio 工厂添加一个预算
+## 给 Factorio 工厂添加一个预算
 
 使用原版数据，在工厂默认地点添加普通铁板目标 10 件/秒，允许外供铁矿石和电力，只用普通电炉生产，不装插件。以配方耗时 3.2 秒、设备速度 2 计算，连续负荷为 16 台。
 

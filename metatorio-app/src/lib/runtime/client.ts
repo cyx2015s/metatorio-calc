@@ -1,5 +1,4 @@
 // Rust 侧拥有线协议契约；这里只保留浏览器环境守卫和界面参数顺序适配。
-import { commands as activityCommands } from "./activity-bindings.ts";
 import { commands as generatedCommands, events } from "./bindings.ts";
 import { desktopCommands, documents } from "./desktop-commands.ts";
 import type {
@@ -9,7 +8,6 @@ import type {
 export type { ProjectFileOpen, ExportInfo as NetworkPngExport } from "./bindings.ts";
 
 const commands = desktopCommands(generatedCommands);
-const activities = desktopCommands(activityCommands);
 
 export const dispatch = commands.dispatch;
 export const syncDocument = commands.syncDocument;
@@ -18,13 +16,6 @@ export const effectiveQualityLimit = commands.effectiveQualityLimit;
 export const analyzeFactory = commands.analyzeFactory;
 export const recipeQuoteWindow = commands.recipeQuoteWindow;
 export const editorFacts = commands.editorFacts;
-export const activityLoaders = activities.activityLoaders;
-export const configureActivity = activities.configureActivity;
-export const evaluateActivityCatalog = activities.evaluateActivityCatalog;
-export const inspectActivityProject = activities.inspectActivityProject;
-export const prepareActivityFile = activities.prepareActivityFile;
-export const parseExchangePorts = commands.parseExchangePorts;
-export const analyzeExchange = commands.analyzeExchange;
 export const parseLinearIndicator = commands.parseLinearIndicator;
 export const cancelAnalysis = documents.cancelAnalysis;
 export const applyFrontier = commands.applyFrontier;

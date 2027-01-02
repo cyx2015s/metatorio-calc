@@ -34,8 +34,6 @@ export const commands = {
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null, runId: string | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected, runId }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
-	parseExchangePorts: (text: string) => __TAURI_INVOKE<ExchangePort_Serialize[]>("parse_exchange_ports", { text }),
-	analyzeExchange: (runId: string, project: ProjectId, factory: FactoryId, input: FactoryExchangeInput_Deserialize, expected: EditGuard) => __TAURI_INVOKE<FactoryExchangeOutput_Serialize>("analyze_exchange", { runId, project, factory, input, expected }),
 	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisPublication_Serialize>("analyze_factory", { runId, request }),
 	recipeQuoteWindow: (runId: string, offset: number, limit: number | null, recipe: string | null) => __TAURI_INVOKE<AnalysisReport_Serialize>("recipe_quote_window", { runId, offset, limit, recipe }),
 	applyFrontier: (runId: string, frontierTicket: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, frontierTicket, index, expected }),
@@ -77,15 +75,6 @@ export type Accessible = ({ Prototype: {
 	group: string,
 	name: string,
 } }) & { Resource?: never } | ({ Resource: ResourceId }) & { Prototype?: never } | "Electricity" | "Heat";
-
-export type ActivityFidelity = "exact" | "approximate" | "unsupported";
-
-export type ActivityModel = {
-	id: string,
-	cost_unit: string,
-	fidelity: ActivityFidelity,
-	assumptions: string[],
-};
 
 export type AnalysisProgress = {
 	run_id: string,
@@ -1156,74 +1145,6 @@ export type EditorTarget_Serialize = { device: {
 	fluid: string | null,
 } } | "beacon" | "fluid";
 
-export type ExchangeActivity = {
-	id: string,
-	amount: number | null,
-	unit_cost: number | null,
-};
-
-/**
- *  FromFactory draws an input from the factory. ToFactory delivers a
- *  product or power to it. Transfer quantities are nonnegative either way.
- */
-export type ExchangeDirection = "from-factory" | "to-factory";
-
-export type ExchangeMechanic = {
-	id: MechanicId,
-	amount: number | null,
-	unit_cost: number | null,
-};
-
-/**
- *  One dedicated Equal(0) row per distinct native flow. All its original
- *  coefficients must indicate consumption (FromFactory) or output (ToFactory).
- */
-export type ExchangePort = ExchangePort_Serialize | ExchangePort_Deserialize;
-
-/**
- *  One dedicated Equal(0) row per distinct native flow. All its original
- *  coefficients must indicate consumption (FromFactory) or output (ToFactory).
- */
-export type ExchangePort_Deserialize = {
-	row: string,
-	flow: DualVar,
-	location?: Location_Deserialize | null,
-	dimensions?: Dimensions,
-	direction: ExchangeDirection,
-};
-
-/**
- *  One dedicated Equal(0) row per distinct native flow. All its original
- *  coefficients must indicate consumption (FromFactory) or output (ToFactory).
- */
-export type ExchangePort_Serialize = {
-	row: string,
-	flow: DualVar,
-	location?: Location_Serialize,
-	dimensions?: Dimensions,
-	direction: ExchangeDirection,
-};
-
-export type ExchangeRow = {
-	id: string,
-	/**  Includes the transfer for a boundary row. */
-	total: number | null,
-	residual: number | null,
-	violation: number | null,
-};
-
-export type ExchangeTransfer = ExchangeTransfer_Serialize | ExchangeTransfer_Deserialize;
-
-export type ExchangeTransfer_Deserialize = {
-	port: ExchangePort_Deserialize,
-	amount: number | null,
-};
-
-export type ExchangeTransfer_Serialize = {
-	port: ExchangePort_Serialize,
-	amount: number | null,
-};
-
 export type ExistingExternalInput = {
 	id: ExternalInputId,
 	penalty: number | null,
@@ -1513,116 +1434,6 @@ export type FactoryEnvironment_Deserialize = {
 export type FactoryEnvironment_Serialize = {
 	planet: string | null,
 	surface: string | null,
-};
-
-export type FactoryExchangeInput = FactoryExchangeInput_Serialize | FactoryExchangeInput_Deserialize;
-
-export type FactoryExchangeInput_Deserialize = {
-	loader: string,
-	/**  The original document. The caller cannot supply a solution. */
-	json: string,
-	ports: ExchangePort_Deserialize[],
-	expected_revision?: string | null,
-	allow_approximate: boolean,
-};
-
-export type FactoryExchangeInput_Serialize = {
-	loader: string,
-	/**  The original document. The caller cannot supply a solution. */
-	json: string,
-	ports: ExchangePort_Serialize[],
-	expected_revision: string | null,
-	allow_approximate: boolean,
-};
-
-export type FactoryExchangeOutput = FactoryExchangeOutput_Serialize | FactoryExchangeOutput_Deserialize;
-
-export type FactoryExchangeOutput_Deserialize = {
-	loader: string,
-	context_id: string,
-	/**  The complete compiled activity version, before any paging. */
-	revision: string,
-	model: ActivityModel,
-	/**  Row units in report.rows order. No guesswork based on ID text. */
-	row_units: string[],
-	/**  Usage units in report.activities order, including fractional loads. */
-	activity_units: string[],
-	report: FactoryExchangeReport_Deserialize,
-};
-
-export type FactoryExchangeOutput_Serialize = {
-	loader: string,
-	context_id: string,
-	/**  The complete compiled activity version, before any paging. */
-	revision: string,
-	model: ActivityModel,
-	/**  Row units in report.rows order. No guesswork based on ID text. */
-	row_units: string[],
-	/**  Usage units in report.activities order, including fractional loads. */
-	activity_units: string[],
-	report: FactoryExchangeReport_Serialize,
-};
-
-export type FactoryExchangeReport = FactoryExchangeReport_Serialize | FactoryExchangeReport_Deserialize;
-
-export type FactoryExchangeReport_Deserialize = {
-	revision: number,
-	project: ProjectId,
-	factory: FactoryId,
-	solver: LpSolver,
-	strict_sink: boolean,
-	variables: number,
-	constraints: number,
-	/**  Includes actual purchases and any soft-budget charges. */
-	cost: number | null,
-	/**
-	 *  Only native equipment with positive load. Private activity counts
-	 *  have their own units and are reported separately.
-	 */
-	mechanics: ExchangeMechanic[],
-	/**  Positive purchases in native units. Electricity is in watts. */
-	supplies: SupplyUsage_Deserialize[],
-	/**
-	 *  In factory budget order. Power and net-flow metrics count transfers
-	 *  at the boundary. Script-internal consumption is private to its model.
-	 */
-	limits: BudgetUsage[],
-	activities: ExchangeActivity[],
-	/**  In request order, including unused ports. */
-	ports: ExchangeTransfer_Deserialize[],
-	rows: ExchangeRow[],
-	/**  Maximum absolute violation of a private row, in that row's units. */
-	max_violation: number | null,
-};
-
-export type FactoryExchangeReport_Serialize = {
-	revision: number,
-	project: ProjectId,
-	factory: FactoryId,
-	solver: LpSolver,
-	strict_sink: boolean,
-	variables: number,
-	constraints: number,
-	/**  Includes actual purchases and any soft-budget charges. */
-	cost: number | null,
-	/**
-	 *  Only native equipment with positive load. Private activity counts
-	 *  have their own units and are reported separately.
-	 */
-	mechanics: ExchangeMechanic[],
-	/**  Positive purchases in native units. Electricity is in watts. */
-	supplies: SupplyUsage_Serialize[],
-	/**
-	 *  In factory budget order. Power and net-flow metrics count transfers
-	 *  at the boundary. Script-internal consumption is private to its model.
-	 */
-	limits: BudgetUsage[],
-	activities: ExchangeActivity[],
-	/**  In request order, including unused ports. */
-	ports: ExchangeTransfer_Serialize[],
-	rows: ExchangeRow[],
-	/**  Maximum absolute violation of a private row, in that row's units. */
-	max_violation: number | null,
 };
 
 export type FactoryId = number;

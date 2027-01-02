@@ -1,11 +1,7 @@
 //! Detached games and optional MCP transports share the same installer.
 
-#[cfg(feature = "catalog")]
-mod activities;
 #[cfg(feature = "factorio-editor")]
 mod analysis;
-#[cfg(feature = "factorio-editor")]
-mod exchange;
 #[cfg(any(feature = "stdio", feature = "http"))]
 mod mcp;
 #[cfg(feature = "factorio-editor")]
@@ -15,7 +11,7 @@ mod update;
 
 use clap::{CommandFactory, FromArgMatches, Parser};
 use metatorio_games::cli;
-#[cfg(feature = "catalog")]
+#[cfg(feature = "factorio-editor")]
 use metatorio_games::cli::files;
 
 #[derive(Debug, clap::Subcommand)]
@@ -25,15 +21,9 @@ enum Command {
     /// 通过标准输入输出提供本次安装启用的 MCP 工具。
     #[cfg(feature = "stdio")]
     GameStdio,
-    /// 离线使用已安装的加载器调整、预览或求解独立生产模型。
-    #[cfg(feature = "catalog")]
-    Activities(activities::Args),
     /// 离线复算工厂分析请求，并在前沿点上执行已安装的只读检查。
     #[cfg(feature = "factorio-editor")]
     Analyze(analysis::Args),
-    /// 离线联合求解一个普通工厂和一份外部生产模型，只输出报告。
-    #[cfg(feature = "factorio-editor")]
-    Exchange(exchange::Args),
     /// 检查 Factorio 数据 ID，或将伴随 Mod 提供的选择应用到独立的数据副本。
     #[cfg(feature = "factorio-editor")]
     Profile(profile::Args),
@@ -82,12 +72,8 @@ fn main() {
             #[cfg(feature = "stdio")]
             Command::GameStdio => mcp::run(metatorio_game_mcp::stdio)
                 .map_err(|e| serde_json::json!({"code":"stdio","message":e})),
-            #[cfg(feature = "catalog")]
-            Command::Activities(args) => activities::run(args),
             #[cfg(feature = "factorio-editor")]
             Command::Analyze(args) => analysis::run(args),
-            #[cfg(feature = "factorio-editor")]
-            Command::Exchange(args) => exchange::run(args),
             #[cfg(feature = "factorio-editor")]
             Command::Profile(args) => profile::run(args),
         };
@@ -123,7 +109,7 @@ mod tests {
 
     #[test]
     fn native_copy_does_not_accept_an_operation_or_an_edit() {
-        let copy = ["headless", "game-copy", "foundry", "-"];
+        let copy = ["headless", "game-copy", "factorio", "-"];
         assert!(Cli::try_parse_from(copy).is_ok());
         for extra in [
             ["--input", "{}"],
@@ -136,7 +122,7 @@ mod tests {
 
     #[test]
     fn offline_edits_require_an_explicit_editor_and_one_change() {
-        let base = ["headless", "game-edit", "foundry", "-"];
+        let base = ["headless", "game-edit", "factorio", "-"];
         let editor = ["--capability", "parameters"];
         let change = ["--input", "{}"];
         for incomplete in [editor, change] {
@@ -166,7 +152,7 @@ mod tests {
             Cli::try_parse_from([
                 "headless",
                 "game",
-                "foundry",
+                "factorio",
                 "-",
                 "--provider",
                 "equipment"

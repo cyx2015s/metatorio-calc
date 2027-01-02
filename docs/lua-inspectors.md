@@ -1,6 +1,6 @@
 # 用 Lua 检查 Factorio 方案
 
-如果想知道哪些商品占大头、哪个地点依赖集中、某类装置在一个方案中开了多少，先从只读检查器入手。它在计算结束后运行，不改变约束、报价或候选。要参与选优，请用[线性指标](extension-development.md)、[生产加载器](lua-adapters.md)或[联合试算](factory-exchange.md)。
+如果想知道哪些商品占大头、哪个地点依赖集中、某类装置在一个方案中开了多少，先从只读检查器入手。它在计算结束后运行，不改变约束、报价或候选。要参与选优，请用[线性指标](extension-development.md)或[生产扩展](../example/extensions/README.md)。
 
 ## 用两份请求验算
 
@@ -51,7 +51,7 @@ if point.supply_count > 0 then
 end
 ```
 
-每个前沿点在新 VM 中调用一次 `local point, api, data = ...`。第三项为明确指定的 JSON 数据，无文件则为 `nil`。`api.kind`、`api.keys`、`api.null` 等 JSON 约定沿用[生产脚本](lua-adapters.md)。
+每个前沿点在新 VM 中调用一次 `local point, api, data = ...`。第三项为明确指定的 JSON 数据，无文件则为 `nil`。`api.kind`、`api.keys`、`api.null` 等 JSON 约定沿用[Lua 桥接层](../crates/metatorio-lua/src/bridge.rs)。
 
 | 字段 | 含义 |
 | --- | --- |

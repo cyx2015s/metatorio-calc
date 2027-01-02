@@ -1,8 +1,0 @@
-{
-  "targets": [{ "item": 1121, "per_second": 1 }],
-  "supplies": [{ "item": 1120, "cost": 1, "max_per_second": 1 }],
-  "rules": { "parameters": { "fractionate": { "belt": 2003 } } },
-  "lines": [
-    { "kind": "fractionate", "choice": { "method": 115, "machine": 2314, "belt": 2003 } }
-  ]
-}

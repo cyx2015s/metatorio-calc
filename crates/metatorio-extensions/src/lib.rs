@@ -1,6 +1,5 @@
-//! One assembly entry point for desktop, command line and MCP. Each
-//! extension group can also be installed in isolation. No host locks or
-//! runtime handles are installed in the providers.
+//! Factorio workspace rules and inspection providers. The application
+//! selects the games before assembling these groups.
 
 #[cfg(feature = "lua")]
 mod inspection;
@@ -8,20 +7,17 @@ pub mod profiles;
 use crate::profiles::Compilers;
 
 use ecs_app::{App, order::Node};
-use metatorio_activity_io::loaders::{self, Loaders};
 pub use metatorio_games::select_providers;
 use metatorio_games::{Games, finish};
 use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
 use std::path::{Path, PathBuf};
 
 /// Explicit host-owned lists using the platform's path separator.
-pub use metatorio_activity_io::installation::LUA_ADAPTERS;
 pub const LUA_INSPECTORS: &str = "METATORIO_LUA_INSPECTORS";
 pub const LUA_PROFILES: &str = "METATORIO_LUA_PROFILES";
 
 pub struct Extensions {
     games: Games,
-    loaders: Loaders,
     pub inspections: Inspectors,
     pub compilers: Compilers,
 }
@@ -38,19 +34,8 @@ impl Extensions {
         &self.games
     }
 
-    /// Adapters are bound to this game installation. Replacing the entire
-    /// group would allow activity commands to bypass its editor selection.
-    pub fn loaders(&self) -> &Loaders {
-        &self.loaders
-    }
-    pub fn into_loaders(self) -> Loaders {
-        self.loaders
-    }
-
-    /// Take all groups together. A host must verify the catalog and game
-    /// installation match before it mounts a workspace.
-    pub fn into_parts(self) -> (Games, Loaders, Inspectors, Compilers) {
-        (self.games, self.loaders, self.inspections, self.compilers)
+    pub fn into_parts(self) -> (Games, Inspectors, Compilers) {
+        (self.games, self.inspections, self.compilers)
     }
 
     /// Explicit SDK installation. Product commands use their distribution's
@@ -64,11 +49,9 @@ impl Extensions {
     pub fn assemble(app: App) -> Result<Extensions, String> {
         finish(app, |slots| {
             let games = Games::assemble(slots)?;
-            games.bind_adapters(slots)?;
             let inspections = Inspectors::for_games(&games, slots)?;
             Ok(Extensions {
                 games,
-                loaders: Loaders::assemble(slots)?,
                 inspections,
                 compilers: Compilers::assemble(slots)?,
             })
@@ -115,7 +98,7 @@ impl WorkspaceScripts {
 pub struct Distribution {
     /// Embedded hosts explicitly install code, ignoring machine preferences.
     pub games: fn(&mut App),
-    pub catalog: metatorio_activity_io::installation::CatalogHost,
+    pub configured_games: fn() -> Result<Games, String>,
     pub inspectors: fn() -> Result<App, String>,
     pub scripts: WorkspaceScripts,
 }
@@ -123,7 +106,7 @@ pub struct Distribution {
 impl Distribution {
     /// Install only the declared groups, without reading the environment.
     pub fn install(&self) -> Result<Extensions, String> {
-        self.with_lua(std::iter::empty::<PathBuf>())
+        self.with_games(finish(App::new().add(self.games), Games::assemble)?)
     }
 
     pub fn configured_profiles(&self) -> Result<Compilers, String> {
@@ -182,49 +165,13 @@ impl Distribution {
         self.finish_inspections(app, games)
     }
 
-    pub fn with_lua(
-        &self,
-        paths: impl IntoIterator<Item = impl AsRef<Path>>,
-    ) -> Result<Extensions, String> {
-        let games = finish(App::new().add(self.games), Games::assemble)?;
-        let games = self.catalog.extend(&games, paths)?;
-        let loaders = self.catalog.bundled(&games)?;
-        self.assemble_groups(games, loaders)
-    }
-
-    /// Bind the bundled editors and native loaders to this exact set of
-    /// game providers. For a minimal host, assemble the app directly.
-    pub fn with_games(
-        &self,
-        games: Games,
-        paths: impl IntoIterator<Item = impl AsRef<Path>>,
-    ) -> Result<Extensions, String> {
-        let games = self.catalog.extend(&games, paths)?;
-        let loaders = self.catalog.bind(&games)?;
-        self.assemble_groups(games, loaders)
-    }
-
-    fn assemble_groups(&self, games: Games, loaders: Loaders) -> Result<Extensions, String> {
+    pub fn with_games(&self, games: Games) -> Result<Extensions, String> {
         Ok(Extensions {
-            loaders,
             inspections: self.inspectors_for(&games, std::iter::empty::<PathBuf>())?,
             games,
             compilers: Compilers::default(),
         })
     }
-
-    pub fn loaders(
-        &self,
-        paths: impl IntoIterator<Item = impl AsRef<Path>>,
-    ) -> Result<Loaders, String> {
-        let games = finish(App::new().add(self.games), Games::assemble)?;
-        self.catalog.bundled(&self.catalog.extend(&games, paths)?)
-    }
-}
-
-/// Bind activity adapters to an existing installation, without product examples.
-pub fn portable_loaders(games: &Games) -> Result<Loaders, String> {
-    metatorio_activity_io::installation::bind(loaders::install, games)
 }
 
 /// Report a rejected group on the same surface as a runtime script error.

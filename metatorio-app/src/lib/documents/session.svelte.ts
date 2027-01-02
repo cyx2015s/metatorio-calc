@@ -2,7 +2,7 @@ import { events, type WorkspaceTabs_Serialize, type WorkspaceChangedEvent_Serial
 import { documents } from "$lib/runtime/desktop-commands";
 
 import { Resource } from "@tauri-apps/api/core";
-import type { ChosenDocument, GameDocumentTicket_Serialize as Ticket, TabStamp_Deserialize } from "$lib/runtime/game-bindings";
+import type { ChosenDocument, DocumentTab_Serialize as Ticket, TabStamp_Deserialize } from "$lib/runtime/game-bindings";
 
 export { documents };
 export type OpenRequest = Awaited<ReturnType<typeof documents.takeOpenRequests>>[number];
@@ -46,10 +46,6 @@ export async function listenWorkspace(
   }
 }
 
-export function documentReaders() {
-  return installed.filter(game => !!game.document || hasEditor(game.id));
-}
-
 export function installedGame(id: string) {
   return installed.find(game => game.id === id);
 }
@@ -78,12 +74,4 @@ export function saveTab(tab: Ticket, saveAs = false, close = false) {
 
 export function closeTab(tab: Ticket) {
   return documents.closeTab(stamp(tab));
-}
-
-export function sheetTabs() {
-  return snapshot.tabs.filter(tab => !hasEditor(tab.game));
-}
-
-export function nativeGames() {
-  return installed.filter(game => !!game.document && !hasEditor(game.id));
 }

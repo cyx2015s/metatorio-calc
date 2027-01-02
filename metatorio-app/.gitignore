@@ -3,6 +3,7 @@ node_modules
 /build
 /build-preview
 /game-build
+/game-host/gen/
 /.svelte-kit
 /package
 .env
@@ -10,4 +11,3 @@ node_modules
 !.env.example
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
-vite.games.config.js.timestamp-*

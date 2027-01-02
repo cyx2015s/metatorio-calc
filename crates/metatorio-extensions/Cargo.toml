@@ -2,12 +2,12 @@
 name = "metatorio-extensions"
 version = "0.1.0"
 edition = "2024"
-description = "Workspace plugin assembly, profile compilers and Lua adapters"
+description = "Factorio rule profiles, inspectors and their assembly"
 license = "MIT"
 
 [features]
 lua = ["dep:metatorio-lua"]
-specta = ["dep:specta", "metatorio-forms/specta", "metatorio-runtime/specta", "metatorio-activity-io/specta"]
+specta = ["dep:specta", "metatorio-forms/specta", "metatorio-runtime/specta"]
 
 [dependencies]
 metatorio-factorio-engine.workspace = true
@@ -19,7 +19,6 @@ metatorio-json.workspace = true
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-data = { path = "../metatorio-data" }
 metatorio-lua = { optional = true, path = "../metatorio-lua", default-features = false, features = ["linked"] }
-metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, features = ["game"] }
 specta = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true

@@ -1,10 +1,10 @@
 //! Outside the compiler module. Only the public extension API is used.
 use ecs_app::App;
-use metatorio_activity_io::{editor::Change, loaders};
 use metatorio_extensions::{
     Extensions,
     profiles::{Compilers, ProfileSource},
 };
+use metatorio_forms::Change;
 use serde_json::{Value, json};
 
 const CAPTURE: &str = include_str!("../../../example/extensions/permit-power/capture.json");
@@ -27,7 +27,7 @@ fn input(base: &ProfileSource, power: bool) -> String {
 }
 
 fn app() -> App {
-    App::new().add(loaders::install)
+    App::new()
 }
 
 fn permit(app: &mut App, version: &str) {

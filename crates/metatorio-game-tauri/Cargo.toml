@@ -5,12 +5,8 @@ edition = "2024"
 description = "Tauri adapter for standalone and embedded Metatorio game documents"
 license = "MIT"
 
-[features]
-activities = ["dep:metatorio-activity-io"]
-
 [dependencies]
 base64 = "0.22"
-metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, features = ["host", "specta"], optional = true }
 metatorio-games = { workspace = true, features = ["specta"] }
 metatorio-workspace = { workspace = true, features = ["specta"] }
 serde = { version = "1", features = ["derive"] }

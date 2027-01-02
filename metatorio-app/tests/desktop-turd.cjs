@@ -30,7 +30,6 @@ module.exports = async function testTurd({contexts, project, fixtures, withDeskt
   fs.writeFileSync(path.join(source, 'context.json'), JSON.stringify({
     id:base, name:'Py Test', created_at:0,
   }), {flag:'wx'});
-  const adapters = path.join(fixtures, 'twin-mill/adapter.json');
   const dialog = page => page.getByRole('dialog', {name:'游戏数据与上下文'});
   async function open(page, resume) {
     page.setDefaultTimeout(90000);
@@ -75,8 +74,8 @@ module.exports = async function testTurd({contexts, project, fixtures, withDeskt
     assert.ok(fs.readFileSync(project).equals(original), 'project changed');
   }
   try {
-    await withDesktop(adapters, page => open(page, false), manifest);
-    await withDesktop(adapters, page => open(page, true), manifest);
+    await withDesktop(page => open(page, false), manifest);
+    await withDesktop(page => open(page, true), manifest);
     console.log('PASS: Py capture, real WebView2 edits, identical CLI output and restart replay', derived);
   } finally {
     // Both IDs were absent in a new per-test UUID directory. Remove only

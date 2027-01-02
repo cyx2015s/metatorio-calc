@@ -1,7 +1,0 @@
-{
-  "api": 1,
-  "kind": "foundry/loads/v1",
-  "id": "headroom",
-  "title": "检修应力余量",
-  "script": "headroom.lua"
-}

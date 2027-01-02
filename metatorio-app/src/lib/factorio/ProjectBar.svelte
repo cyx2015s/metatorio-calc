@@ -20,7 +20,6 @@
     leftCollapsed = false,
     rightCollapsed = false,
     onOpenData,
-    onOpenActivityCatalog,
     onMilestones,
     onNewProject,
     onNewFactory,
@@ -37,7 +36,6 @@
     leftCollapsed?: boolean;
     rightCollapsed?: boolean;
     onOpenData: () => void;
-    onOpenActivityCatalog: () => void;
     onMilestones: () => void;
     onNewProject: () => void;
     onNewFactory: () => void;
@@ -155,10 +153,6 @@
           disabled={runtime.busy}
           onclick={() => { projectMenuOpen = false; documents.pick(); }}
         >导入项目…</button>
-        <button
-          title="从 JSON 预览和求解独立模型，不修改项目"
-          onclick={() => { projectMenuOpen = false; onOpenActivityCatalog(); }}
-        >外部生产模型…</button>
         {#if project}
           <div class="menu-sep"></div>
           <button onclick={() => { projectMenuOpen = false; onRenameProject(); }}>重命名项目…</button>

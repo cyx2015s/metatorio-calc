@@ -11,25 +11,17 @@ description = "切向量化：纯 MCP 服务（无 GUI，不链接 tauri/webview
 default = ["product", "all-lp", "updater"]
 product = ["factorio-mcp", "metatorio-bundle/product", "factorio-lua", "stdio", "http"]
 factorio-mcp = ["factorio-editor", "dep:metatorio-factorio-mcp", "dep:metatorio-game-mcp"]
-factorio-editor = ["catalog", "dep:metatorio-extensions", "dep:metatorio-factorio-host", "metatorio-bundle/factorio-editor"]
+factorio-editor = ["dep:metatorio-forms", "dep:metatorio-extensions", "dep:metatorio-factorio-host", "metatorio-bundle/factorio-editor"]
 updater = ["dep:base64", "dep:minisign-verify", "dep:semver", "dep:reqwest"]
 stdio = ["dep:tokio", "dep:metatorio-game-mcp", "metatorio-game-mcp/stdio", "metatorio-bundle/sessions"]
 http = ["dep:tokio", "dep:metatorio-game-mcp", "metatorio-game-mcp/http-cli", "metatorio-bundle/sessions"]
 factorio = ["metatorio-bundle/factorio"]
 factorio-lua = ["factorio", "metatorio-bundle/factorio-lua"]
-foundry = ["metatorio-bundle/foundry"]
-foundry-layout = ["foundry", "metatorio-bundle/foundry-layout"]
-catalog = ["metatorio-bundle/catalog", "dep:metatorio-activity-io", "metatorio-game-mcp?/activities"]
-lua-adapters = ["catalog", "metatorio-bundle/lua-adapters"]
-dsp = ["metatorio-bundle/dsp"]
 browser = ["metatorio-bundle/browser"]
 network = ["metatorio-bundle/network"]
 marginals = ["metatorio-bundle/marginals"]
 recommend = ["metatorio-bundle/recommend"]
 insights = ["metatorio-bundle/insights"]
-dsp-editors = ["dsp", "metatorio-bundle/dsp-editors"]
-dsp-tools = ["dsp-editors", "metatorio-bundle/dsp-tools"]
-dsp-logistics = ["dsp", "metatorio-bundle/dsp-logistics"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
 clarabel = ["metatorio-bundle/clarabel"]
 highs = ["metatorio-bundle/highs"]
@@ -37,10 +29,10 @@ microlp = ["metatorio-bundle/microlp"]
 soplex = ["metatorio-bundle/soplex"]
 
 [dependencies]
+metatorio-forms = { workspace = true, optional = true }
 metatorio-factorio-mcp = { workspace = true, optional = true }
 metatorio-extensions = { workspace = true, optional = true }
 metatorio-bundle.workspace = true
-metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
 metatorio-factorio-host = { path = "../metatorio-factorio-host", default-features = false, optional = true }
 metatorio-games = { workspace = true, features = ["cli"] }
 metatorio-game-mcp = { path = "../metatorio-game-mcp", optional = true }
@@ -58,24 +50,8 @@ base64 = "0.22"
 rmcp = { version="3.2", default-features=false, features=["server"] }
 metatorio-workspace.workspace = true
 
-[[example]]
-name = "game_session"
-required-features = ["stdio"]
-
-[[test]]
-name = "activities"
-required-features = ["product"]
-
 [[test]]
 name = "analysis"
-required-features = ["product"]
-
-[[test]]
-name = "exchange"
-required-features = ["product"]
-
-[[test]]
-name = "foundry_catalog"
 required-features = ["product"]
 
 [[test]]

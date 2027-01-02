@@ -1,9 +1,7 @@
-//! Browser integration transport for both the app and independent game samples.
-//! The test runner selects companion files; the webview cannot supply a path.
+//! Desktop browser bridge. Only the test driver supplies fixture paths.
 use metatorio_workspace::{self as host, DocumentHost};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::path::Path;
 
 // Decode each named argument into the host function's own parameter type.
 fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, String> {
@@ -30,20 +28,10 @@ impl Desktop {
     pub async fn invoke(
         &mut self,
         host: &DocumentHost,
-        companion: Option<&Path>,
         command: &str,
         args: &Value,
     ) -> Result<Value, String> {
         let run = || arg::<String>(args, "runId");
-        let session = || arg::<String>(args, "session");
-        let source = || {
-            arg::<host::DocumentSource<u32>>(args, "document")?.resolve(|file| {
-                self.paths
-                    .get(file as usize)
-                    .map(std::path::PathBuf::from)
-                    .ok_or_else(|| "unsupported fixture file".into())
-            })
-        };
         Ok(match command {
             "workspace_tabs" => json!(host.read_tabs()?),
             "prepare_workspace_exit" => {
@@ -74,41 +62,6 @@ impl Desktop {
             }
             "cancel_analysis" => json!(host.tasks().cancel(&run()?)?),
             "game_capabilities" => json!(host.games()?.descriptors()),
-            "game_document_menu" => {
-                json!(host::game_document_menu(host, run()?, arg(args, "game")?, source()?).await?)
-            }
-            "open_game_document" => {
-                let path = companion.map(Path::to_owned);
-                json!(
-                    host::open_local_game_document(
-                        host,
-                        run()?,
-                        arg(args, "game")?,
-                        source()?,
-                        arg(args, "selection")?,
-                        arg(args, "directory")?,
-                        move |_| Ok(path),
-                    )
-                    .await?
-                )
-            }
-            "query_game_document" => json!(
-                host::query_game_document(
-                    host,
-                    run()?,
-                    session()?,
-                    arg(args, "capability")?,
-                    arg(args, "provider")?,
-                    arg(args, "input")?,
-                )
-                .await?
-            ),
-            "edit_game_document" => {
-                json!(host::edit_game_document(host, run()?, session()?, arg(args, "edit")?).await?)
-            }
-            "save_game_document" => {
-                json!(host::save_game_document(host, run()?, session()?).await?)
-            }
             "persist_tab" => {
                 let path = if arg::<bool>(args, "saveAs")? {
                     let i: usize = arg(args, "file")?;

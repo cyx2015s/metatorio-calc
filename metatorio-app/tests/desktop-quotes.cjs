@@ -27,7 +27,7 @@ const file = JSON.stringify({schema_version:2, projects:[{
     targets:[{id:3, flow, amount:2}], external_inputs:[{id:4, flow, penalty:7}]}],
 }]});
 
-module.exports = async function testQuotes({contexts, project, withDesktop, click, attached, button, manifest}) {
+module.exports = async function testQuotes({contexts, project, withDesktop, click, attached, button}) {
   async function quotes(page) {
     // Observe the real run ID without intercepting the application's IPC.
     // This listener lives only for the dedicated hidden WebView's lifetime.
@@ -140,7 +140,7 @@ module.exports = async function testQuotes({contexts, project, withDesktop, clic
   try {
     fs.writeFileSync(raw, JSON.stringify(dump), {flag:'wx'});
     fs.writeFileSync(meta, JSON.stringify({id:'quoted', name:'Press', created_at:0}), {flag:'wx'});
-    await withDesktop(manifest, quotes, undefined, source);
+    await withDesktop(quotes, undefined, source);
     assert.equal(fs.readFileSync(source, 'utf8'), file);
   } finally {
     for (const fixture of [meta, raw]) if (fs.existsSync(fixture)) fs.unlinkSync(fixture);

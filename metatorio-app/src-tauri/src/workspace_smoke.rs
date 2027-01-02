@@ -26,7 +26,7 @@ fn sorter_workspace() -> Result<()> {
         .collect::<std::io::Result<Vec<_>>>()?;
     assert_eq!(manifests, [dir.join("manifest.json").canonicalize()?]);
     let games = metatorio_bundle::configured_games()?;
-    let extensions = metatorio_bundle::BUNDLED.with_games(games, std::iter::empty::<PathBuf>())?;
+    let extensions = metatorio_bundle::BUNDLED.with_games(games)?;
     let editor = FactorioEditor::with_extensions(extensions)?;
     let nonce = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
@@ -68,7 +68,6 @@ fn run(state: Arc<FactorioEditor>, profile: PathBuf, nonce: u128) -> Result<()> 
         vec![],
         super::interfaces(),
     )?
-    .manage(state.activities().clone())
     .setup(move |app| {
         metatorio_factorio_tauri::mount(app, workspace);
         WebviewWindowBuilder::from_config(app, &config)?

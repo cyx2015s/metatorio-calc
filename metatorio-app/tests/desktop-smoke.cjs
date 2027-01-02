@@ -47,11 +47,10 @@ async function click(control) {
   await control.evaluate(node => node.click());
 }
 
-async function withDesktop(manifest, test, compiler, source = project) {
+async function withDesktop(test, compiler, source = project) {
   const profile = fs.mkdtempSync(path.join(path.dirname(project), 'profile-'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(?:METATORIO_|WEBVIEW2_)/i.test(key)));
-  env.METATORIO_LUA_ADAPTERS = manifest;
   if (compiler) env.METATORIO_LUA_PROFILES = compiler;
   env.METATORIO_LUA_INSPECTORS = path.join(fixtures, 'se-exposure.json');
   env.WEBVIEW2_USER_DATA_FOLDER = profile;
@@ -164,20 +163,6 @@ async function editScopes(page) {
   console.log('PASS: local settings, inherited units, undo/redo and save');
 }
 
-async function models(page) {
-  await click(page.locator('.project-trigger'));
-  await click(button(page, '外部生产模型…'));
-  return page.getByRole('dialog', { name: '外部生产模型' });
-}
-
-async function solve(dialog, expected) {
-  await click(button(dialog, '求解'));
-  const result = dialog.getByRole('region', { name: '求解结果' });
-  await attached(result);
-  const cost = Number((await result.locator('strong').innerText()).split(' ')[1]);
-  assert.equal(cost, expected);
-}
-
 async function checkPurchases(page) {
   await click(button(page, '帕累托前沿'));
   const dialog = page.getByRole('dialog', { name: '工厂优化分析' });
@@ -200,106 +185,18 @@ async function checkPurchases(page) {
 
 // Intercept only the download click. Native handlers still own the checked
 // output and WebView2 creates the actual Blob that would go to disk.
-async function capture(page, dialog, action, name) {
-  await page.evaluate(expected => {
-    window.captured = undefined;
-    HTMLAnchorElement.prototype.click = function () {
-      if (this.download !== expected) throw new Error(this.download);
-      window.captured = fetch(this.href).then(r => r.arrayBuffer()).then(b => [...new Uint8Array(b)]);
-    };
-  }, name);
-  await click(button(dialog, action));
-  await page.waitForFunction(() => !!window.captured, undefined, { polling: 50 });
-  return Buffer.from(await page.evaluate(() => window.captured));
-}
-
-async function checkDynamicFields(page) {
-  const dialog = await models(page);
-  const list = dialog.getByLabel('模型加载器');
-  const picker = dialog.getByLabel('生产模型文件');
-  await attached(list);
-  await list.selectOption('catalog', { force: true });
-  const signed = '{"version":1,"model":{"id":"signed-zero","fidelity":"exact","cost_unit":"pt","assumptions":[]},'
-    + '"rows":[{"id":"r","unit":"t","bound":{"equal":-0.0}}],'
-    + '"activities":[{"id":"a","unit":"t","cost":-0.0,"terms":[{"row":"r","rate":1}]}]}';
-  await picker.setInputFiles({ name:'signed.json', mimeType:'application/json', buffer:Buffer.from(signed) });
-  await attached(dialog.getByRole('heading', {name:'signed-zero'}));
-  const catalog = await capture(page, dialog, '下载活动目录', 'metatorio-catalog.json');
-  const parsed = JSON.parse(catalog.toString('utf8'));
-  assert.ok(Object.is(parsed.rows[0].bound.equal, -0));
-  assert.ok(Object.is(parsed.activities[0].cost, -0));
-  await list.selectOption('etching-lab', { force: true });
-  await picker.setInputFiles(path.join(fixtures, 'etching-lab/order-quotes.json'));
-  await attached(dialog.getByRole('heading', { name: 'etching-lab' }));
-  await solve(dialog, 51);
-  await click(button(dialog, '调整参数…'));
-  const offer = dialog.locator('[data-parameter="/Fe~1Cl/offers/a~1b~0c"]');
-  assert.equal(await offer.inputValue(), '0.5');
-  await offer.fill('1', { force: true });
-  await click(button(dialog, '应用并预览'));
-  await offer.waitFor({ state: 'detached' });
-  await solve(dialog, 53);
-  const copy = await capture(page, dialog, '下载副本', 'metatorio-model.json');
-  assert.deepEqual(JSON.parse(copy.toString('utf8'))['Fe/Cl'].offers, {'a/b~c': 1, 'a~1b~0c': 3});
-  await click(button(dialog, '撤销参数'));
-  await attached(button(dialog, '重做参数'));
-  await solve(dialog, 51);
-  await click(button(dialog, '关闭外部生产模型'));
-  await click(button(page, '舍弃并关闭'));
-  await dialog.waitFor({ state: 'detached' });
-  console.log('PASS: signed zero catalog, dynamic Lua offers 51 -> 53 -> 51');
-}
-
 async function order(page) {
   await checkPurchases(page);
   await editScopes(page);
-  await checkDynamicFields(page);
-  const dialog = await models(page);
-  const list = dialog.getByLabel('模型加载器');
-  await attached(list);
-  const ids = await list.locator('option').evaluateAll(options => options.map(o => o.value));
-  for (const id of ['catalog', 'foundry', 'twin-mill']) assert.ok(ids.includes(id));
-  await list.selectOption('twin-mill', { force: true });
-  await click(button(dialog, '载入每秒 12 份铁粉'));
-  await solve(dialog, 30);
-  await click(button(dialog, '调整参数…'));
-  const grid = dialog.locator('[data-parameter="/mills/wet/grid"]');
-  assert.equal(await grid.inputValue(), 'red');
-  await grid.selectOption('blue', { force: true });
-  await click(button(dialog, '应用并预览'));
-  await grid.waitFor({ state: 'detached' });
-  await solve(dialog, 26);
-  await click(button(dialog, '撤销参数'));
-  await attached(button(dialog, '重做参数'));
-  await solve(dialog, 30);
-
-  const data = await capture(page, dialog, '下载工程包', 'metatorio-project.mactivity');
-  console.log('PASS: Lua order 30 -> 26 -> 30, packed', data.length, 'bytes');
-  return data;
 }
 
-async function reopen(page, data) {
+async function reopen(page) {
   // Selecting the same fields must now offer to restore every one of them.
   await chooseFields(page, copied);
   await attached(button(page, `恢复继承 (${copied})`));
   await hasUnit(page, '/m');
-  const dialog = await models(page);
-  await attached(dialog.getByText(/扩展列表不可用/));
-  await dialog.getByLabel('产线工程包文件').setInputFiles({
-    name: 'order.mactivity', mimeType: 'application/octet-stream', buffer: data,
-  });
-  const review = dialog.getByRole('region', { name: '核对产线工程包' });
-  await attached(review.getByText('未安装原加载器', { exact: true }));
-  assert.equal(await button(review, '载入原文').count(), 0);
-  await click(button(review, '载入冻结目录'));
-  await review.waitFor({ state: 'detached' });
-  await solve(dialog, 30);
-  console.log('PASS: reopened project, broken adapter manifest, frozen replay 30');
 }
 
-// Seed the temporary application's ordinary context cache before boot.
-// mkdir without recursive mode fails if anything already exists. Only
-// remove these two known fixture files and empty directories afterwards.
 async function main() {
   build();
   const root = path.join(process.env.APPDATA, id);
@@ -313,11 +210,10 @@ async function main() {
   fs.copyFileSync(path.join(fixtures, 'purchases/dump.json'), dump, fs.constants.COPYFILE_EXCL);
   fs.writeFileSync(meta, JSON.stringify({ id: 'smoke', name: 'Smoke test', created_at: 1 }), { flag: 'wx' });
   try {
-    const manifests = ['twin-mill','etching-lab'].map(name => path.join(fixtures, name, 'adapter.json'));
-    const data = await withDesktop(manifests.join(path.delimiter), order);
-    await withDesktop(path.join(path.dirname(project), 'missing.json'), page => reopen(page, data));
+    await withDesktop(order);
+    await withDesktop(reopen);
     if (process.env.METATORIO_WEBVIEW_QUOTES === '1') {
-      await require('./desktop-quotes.cjs')({contexts, project, withDesktop, click, attached, button, manifest:manifests[0]});
+      await require('./desktop-quotes.cjs')({contexts, project, withDesktop, click, attached, button});
     }
     if (process.env.METATORIO_TURD_OUTPUT) {
       await require('./desktop-turd.cjs')({contexts, project, fixtures, withDesktop, click, attached, button});

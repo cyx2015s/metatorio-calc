@@ -21,12 +21,9 @@ fn configured(selection: &str) -> FactoryTools {
 }
 
 fn with_games(games: Games) -> FactoryTools {
-    let state = FactorioEditor::with_extensions(
-        metatorio_bundle::BUNDLED
-            .with_games(games, Vec::<std::path::PathBuf>::new())
-            .unwrap(),
-    )
-    .unwrap();
+    let state =
+        FactorioEditor::with_extensions(metatorio_bundle::BUNDLED.with_games(games).unwrap())
+            .unwrap();
     {
         let mut rt = state.test_runtime().lock().unwrap();
         let dump = json!({
@@ -214,24 +211,6 @@ async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
     assert_eq!(built_in["result"]["result"]["total"], 0);
     assert_eq!(built_in["result"]["result"]["entries"], json!([]));
 
-    let brass = include_str!("../../../metatorio-foundry/fixtures/brass-oriented.json");
-    let result = payload(
-        call(
-            &server,
-            "evaluate_game",
-            native_call(
-                brass,
-                None,
-                json!({
-                    "game":"foundry", "capability":"export", "input":r#"{"allow_approximate":true}"#
-                }),
-            ),
-        )
-        .await
-        .unwrap(),
-    );
-    assert_eq!(result["provider"], "equipment");
-    assert_eq!(result["result"]["model"]["fidelity"], "approximate");
     assert_eq!(mcp.host.read(|r| r.state().revision()).unwrap(), before);
     assert!(
         serde_json::from_value::<metatorio_game_mcp::GameRun>(json!({
@@ -262,9 +241,7 @@ async fn native_commands_use_the_same_cancellation_keys_as_other_mcp_reads() {
         }),
     ));
     let games = app.try_finish(Games::assemble).unwrap();
-    let extensions = metatorio_bundle::BUNDLED
-        .with_games(games, Vec::<std::path::PathBuf>::new())
-        .unwrap();
+    let extensions = metatorio_bundle::BUNDLED.with_games(games).unwrap();
     let state = FactorioEditor::with_extensions(extensions).unwrap();
     let mcp = FactoryTools::new(Arc::new(state));
     let server = mcp.server;
@@ -323,7 +300,7 @@ async fn native_copy_preserves_exact_input_and_keeps_the_desktop_out_of_band() {
                 "malformed",
                 None,
                 json!({
-                    "game":"foundry","capability":"export","input":"{}"
+                    "game":"factorio","capability":"plan","input":"{}"
                 })
             )
         )

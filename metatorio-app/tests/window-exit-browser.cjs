@@ -52,9 +52,6 @@ async function verifyWindowExit(browser, url) {
   const update = page.getByRole('dialog',{name:'确认更新'});
   const tabs = page.getByRole('navigation',{name:'已打开的文档'});
   const workspace = tabs.getByRole('button',{name:/项目乙/});
-  const dialog = page.getByRole('region',{name:'游戏文档'});
-  const input = dialog.getByLabel('或粘贴游戏文档');
-  const tag = '手工录入，尚未打开';
   const menu = page.locator('.project-trigger');
   try {
     await page.goto(url);
@@ -88,27 +85,19 @@ async function verifyWindowExit(browser, url) {
     await page.waitForFunction(() => !window.editor.busy);
     await page.evaluate(() => window.editor.selectProject(3));
 
-    // The selected project and the current game are both clean. The
-    // unbound edit belongs to a different project in the hidden workspace.
-    await button('打开游戏文档').click();
-    await dialog.getByLabel('游戏加载器').selectOption('foundry');
+    // The selected project is clean. The first tab still owns an edit.
     await close();
     await confirm.getByRole('listitem').filter({hasText:'未命名甲'}).waitFor();
     assert.equal(await confirm.getByRole('listitem').count(),1);
     await button('继续编辑').click();
     await workspace.click();
 
-    // The installer starts downloading when no game form has been edited.
-    // Capture a new draft on the other tab during download.
+    // Capture the second tab's new edit even if download started before it.
     await button('应用菜单').click();
     await button('检查更新…').click();
     await button('下载并更新').click();
     await page.waitForFunction(() => !!window.downloaded);
-    const game = tabs.getByRole('button',{name:/打开文档|粘贴的文档/});
-    await game.click();
-    if (!await input.isVisible()) await dialog.getByText('粘贴游戏文档',{exact:true}).click();
-  await input.fill(tag);
-    await workspace.click();
+    await page.evaluate(() => window.editor.setFactoryName('下载时编辑',{project:3,target:4}));
     await page.evaluate(() => window.downloaded());
     await update.getByRole('listitem').filter({hasText:'未命名甲'}).waitFor();
     assert.equal(await update.getByRole('listitem').count(),2);
@@ -116,8 +105,7 @@ async function verifyWindowExit(browser, url) {
     await button('放弃并更新').click();
     await page.getByRole('alert').filter({hasText:'Installation declined'}).waitFor();
     assert.ok(await page.evaluate(() => !!window.duringInstall.Err));
-    await game.click();
-    assert.equal(await input.inputValue(),tag);
+    assert.equal(await page.evaluate(() => window.editor.selectedScope.name), '下载时编辑');
 
     // Retry the identical competing edit after the failed update. It can
     // now commit, but a previously opened exit prompt cannot discard it.
@@ -132,12 +120,6 @@ async function verifyWindowExit(browser, url) {
     await button('放弃并退出').click();
     await page.getByRole('alert').filter({hasText:'无法关闭窗口'}).waitFor();
     assert.equal(await page.evaluate(() => window.gameWindow.closed),false);
-    assert.equal(await input.inputValue(),tag);
-    await button('关闭文档').click();
-    await button('放弃修改').click();
-    await dialog.waitFor({state:'detached'});
-
-    // The last native tab going away must not disable window protection.
     await close();
     await confirm.getByRole('listitem').filter({hasText:'项目乙'}).waitFor();
     assert.equal(await confirm.getByRole('listitem').count(),2);

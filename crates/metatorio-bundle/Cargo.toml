@@ -9,54 +9,30 @@ publish = false
 [features]
 # No implicit games, backends, scripts, UI or servers. Keep the product
 # selection separate from the capability graph of each game's SDK.
-product = [
-    "factorio-extensions", "lua", "network", "browser", "recommend", "insights",
-    "foundry-layout", "dsp-logistics", "dsp-tools", "marginals",
-]
-# Live services are assembled only for products which open a workspace.
-sessions = ["dep:metatorio-workspace", "metatorio-activity-io?/host"]
+product = ["lua", "network", "browser", "recommend", "insights", "marginals"]
+sessions = ["dep:metatorio-workspace"]
 factorio-editor = ["sessions", "factorio-extensions", "dep:metatorio-factorio-host"]
-factorio-extensions = ["factorio", "dep:metatorio-extensions", "catalog", "dep:dirs"]
-catalog = ["dep:metatorio-activity-io", "metatorio-activity-io/game"]
-lua-adapters = ["catalog", "dep:metatorio-lua"]
-lua = ["factorio-extensions", "lua-adapters", "factorio-lua", "metatorio-extensions/lua"]
+factorio-extensions = ["factorio", "dep:metatorio-extensions", "dep:dirs"]
+lua = ["factorio-extensions", "factorio-lua", "metatorio-extensions/lua"]
 factorio = ["dep:metatorio-factorio"]
 factorio-lua = ["factorio", "metatorio-factorio/lua"]
 
-# A shared tool must never opt the host into a game. Only forward it to
-# the games that the owner actually installed. Cargo may enable additional
-# SDK features via other consumers. The bundle chooses what to register.
-browser = ["metatorio-factorio?/browser", "metatorio-dsp?/browser"]
-network = ["metatorio-factorio?/network", "metatorio-dsp?/network"]
-marginals = [
-    "metatorio-factorio?/marginals", "metatorio-foundry?/marginals",
-    "metatorio-dsp?/marginals", "metatorio-activity-io?/marginals",
-]
+browser = ["metatorio-factorio?/browser"]
+network = ["metatorio-factorio?/network"]
+marginals = ["metatorio-factorio?/marginals"]
 recommend = ["metatorio-factorio?/recommend"]
 insights = ["metatorio-factorio?/insights"]
-foundry = ["dep:metatorio-foundry"]
-foundry-layout = ["foundry", "dep:metatorio-foundry-layout"]
-dsp = ["dep:metatorio-dsp", "metatorio-dsp/installation"]
-dsp-editors = ["dsp", "metatorio-dsp/editors"]
-dsp-tools = ["dsp-editors", "metatorio-dsp/tools"]
-dsp-logistics = ["dsp", "dep:metatorio-dsp-logistics"]
 
-highs = ["metatorio-dsp?/highs", "metatorio-foundry?/highs", "metatorio-factorio?/highs", "metatorio-factorio-host?/highs", "metatorio-activity-io?/highs"]
-microlp = ["metatorio-dsp?/microlp", "metatorio-foundry?/microlp", "metatorio-factorio?/microlp", "metatorio-factorio-host?/microlp", "metatorio-activity-io?/microlp"]
-clarabel = ["metatorio-dsp?/clarabel", "metatorio-foundry?/clarabel", "metatorio-factorio?/clarabel", "metatorio-factorio-host?/clarabel", "metatorio-activity-io?/clarabel"]
-soplex = ["metatorio-dsp?/soplex", "metatorio-foundry?/soplex", "metatorio-factorio?/soplex", "metatorio-factorio-host?/soplex", "metatorio-activity-io?/soplex"]
+highs = ["metatorio-factorio?/highs", "metatorio-factorio-host?/highs"]
+microlp = ["metatorio-factorio?/microlp", "metatorio-factorio-host?/microlp"]
+clarabel = ["metatorio-factorio?/clarabel", "metatorio-factorio-host?/clarabel"]
+soplex = ["metatorio-factorio?/soplex", "metatorio-factorio-host?/soplex"]
 
 [dependencies]
 dirs = { version="7", optional=true }
 metatorio-factorio = { path = "../metatorio-factorio", optional = true }
 ecs-app.workspace = true
-metatorio-lua = { path = "../metatorio-lua", default-features = false, features = ["activities"], optional = true }
 metatorio-games.workspace = true
 metatorio-workspace = { workspace = true, optional = true }
 metatorio-factorio-host = { path = "../metatorio-factorio-host", default-features = false, optional = true }
 metatorio-extensions = { workspace = true, optional = true }
-metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
-metatorio-foundry = { path = "../metatorio-foundry", default-features = false, optional = true }
-metatorio-foundry-layout = { path = "../metatorio-foundry-layout", default-features = false, optional = true }
-metatorio-dsp = { path = "../metatorio-dsp", default-features = false, optional = true }
-metatorio-dsp-logistics = { path = "../metatorio-dsp-logistics", default-features = false, optional = true }

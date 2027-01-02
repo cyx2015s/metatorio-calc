@@ -26,8 +26,7 @@
   import FactoryTargetsPanel from "$lib/ui/FactoryTargetsPanel.svelte";
   import AnalysisModal from "$lib/ui/analysis/AnalysisModal.svelte";
   import MachineReviewDialog, { type ReviewOwner } from "$lib/ui/MachineReviewDialog.svelte";
-  import { documentTabs, type DocumentPane } from "$lib/documents/tabs.svelte";
-  import ActivityCatalog from "$lib/ui/analysis/ActivityCatalog.svelte";
+  import { documentTabs } from "$lib/documents/tabs.svelte";
   import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
   import LocationPicker from "$lib/ui/LocationPicker.svelte";
   import AutoPlanProgress from "$lib/ui/AutoPlanProgress.svelte";
@@ -267,7 +266,6 @@
     return () => owner?.cancelPending();
   });
 
-  let { tab }: { tab: DocumentPane } = $props();
   const tabs = documentTabs();
   const planningInputs = $derived(actions
     ? createPlanningInputs(actions.commands.scope, (request) => (flowSelector = request), showNotice, revealInput,
@@ -290,7 +288,7 @@
       // Cancellation is a decision to keep the previous plan, not a failed
       // solve. Only its own tab may acknowledge the host's actual outcome.
       const diagnostic = diagnosticFrom(error);
-      if (diagnostic.code === "cancelled" && inputs === planningInputs && tabs.current === tab)
+      if (diagnostic.code === "cancelled" && inputs === planningInputs)
         showNotice(diagnostic.message);
     }
   }
@@ -311,7 +309,6 @@
     if (!project || target == null || !selected) return;
     reviewOwner = { project: project.id, target, label: `${project.name} / 工厂 · ${selected.name}` };
   }
-  let activityCatalogOpen = $state(false);
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
   const solve = $derived(runtime.solve);
@@ -355,7 +352,7 @@
 
   // The shared World keeps one active scope. The window resolves this
   // address to a ticket and owns the lifetime of its file and tab.
-  untrack(() => tab.bind({
+  untrack(() => tabs.bind({
     get selection() { return runtime.selectedProjectId == null ? null : String(runtime.selectedProjectId); },
     get title() { return project?.name ?? "项目"; },
     open: file => runtime.openProject(file),
@@ -956,7 +953,6 @@
       commandPaletteOpen ||
         analysisOpen !== null ||
         reviewOwner ||
-        activityCatalogOpen ||
         selector ||
         flowSelector ||
         prefsOpen ||
@@ -975,7 +971,7 @@
 
   // Project-specific shortcuts. The window handles history and persistence.
   function handleGlobalKeydown(event: KeyboardEvent): void {
-    if (tabs.current !== tab || tabs.exit.question || tabs.exit.busy || event.isComposing || tabs.overlay) return;
+    if (tabs.exit.question || tabs.exit.busy || event.isComposing || tabs.overlay) return;
     if (event.key === "Escape" && mechMenuOpen) {
       closeMenus();
       return;
@@ -991,7 +987,7 @@
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
 
-    if (activityCatalogOpen || reviewOwner || confirmState) {
+    if (reviewOwner || confirmState) {
       if (mod && key === "k") event.preventDefault();
       return;
     }
@@ -1102,7 +1098,6 @@
     {leftCollapsed}
     {rightCollapsed}
     onOpenData={() => (dataOpen = true)}
-    onOpenActivityCatalog={() => (activityCatalogOpen = true)}
     onNewProject={() => (newProjectOpen = true)}
     onNewFactory={promptNewFactory}
     onRenameProject={promptRenameProject}
@@ -1535,9 +1530,6 @@
   </main>
 </div>
 
-{#if activityCatalogOpen}
-  <ActivityCatalog close={() => (activityCatalogOpen = false)} />
-{/if}
 
 {#if reviewOwner}
   <MachineReviewDialog owner={reviewOwner} onReveal={handleRevealInList} close={() => (reviewOwner = null)} />

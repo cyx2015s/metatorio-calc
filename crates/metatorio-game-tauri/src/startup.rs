@@ -1,19 +1,9 @@
-//! Disk paths come from the launcher or a trusted native picker. The UI
-//! can retry companion selection with the same resource, but cannot send a
-//! path or substitute the contents to be written to it.
+//! Only native pickers, file drops and the OS launcher supply paths.
+//! A webview receives a handle scoped to the chosen file.
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tauri_specta::Event;
-
-/// No game with a source asks the window to choose a reader. No game
-/// and no source opens the chooser. Only a native launcher can supply a path.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, specta::Type)]
-#[specta(inline)]
-pub struct OpenRequest<File> {
-    pub game: Option<String>,
-    pub source: Option<File>,
-}
 
 #[derive(serde::Serialize, specta::Type)]
 pub struct ChosenDocument {
@@ -50,9 +40,9 @@ pub(crate) struct DocumentsRequestedEvent(Option<String>);
 
 /// The OS can deliver files before the client subscribes. Store the
 /// actual paths here until the single desktop window takes ownership.
-pub(crate) struct OpenRequests(pub Mutex<Vec<OpenRequest<PathBuf>>>);
+pub(crate) struct OpenRequests(pub Mutex<Vec<PathBuf>>);
 
-pub fn request(app: &AppHandle, requests: Result<Vec<OpenRequest<PathBuf>>, String>) {
+pub fn request(app: &AppHandle, requests: Result<Vec<PathBuf>, String>) {
     use tauri::Emitter;
     let error = match requests {
         Err(message) => Some(message),
@@ -72,14 +62,11 @@ pub fn request(app: &AppHandle, requests: Result<Vec<OpenRequest<PathBuf>>, Stri
 }
 
 impl OpenRequests {
-    pub fn take(&self, app: &AppHandle) -> Vec<OpenRequest<ChosenDocument>> {
+    pub fn take(&self, app: &AppHandle) -> Vec<ChosenDocument> {
         let batch = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
         batch
             .into_iter()
-            .map(|entry| OpenRequest {
-                game: entry.game,
-                source: entry.source.map(|p| ChosenDocument::register(app, p)),
-            })
+            .map(|path| ChosenDocument::register(app, path))
             .collect()
     }
 }
@@ -89,27 +76,13 @@ pub enum FileDialog {
     SaveAs,
 }
 
-/// Optional embedding hook, kept on the native side of the IPC boundary.
-pub struct DocumentPicker(Box<dyn Fn(FileDialog) -> Result<Option<PathBuf>, String> + Send + Sync>);
-
-impl DocumentPicker {
-    pub fn new(
-        choose: impl Fn(FileDialog) -> Result<Option<PathBuf>, String> + Send + Sync + 'static,
-    ) -> Self {
-        Self(Box::new(choose))
-    }
-}
-
 impl FileDialog {
     pub(crate) async fn choose(self, app: AppHandle) -> Result<Option<PathBuf>, String> {
         tauri::async_runtime::spawn_blocking(move || {
-            if let Some(picker) = app.try_state::<DocumentPicker>() {
-                return (picker.inner().0)(self);
-            }
             let file = app.dialog().file();
             let picked = match self {
-                Self::Open => file.set_title("打开游戏文档").blocking_pick_file(),
-                Self::SaveAs => file.set_title("另存游戏文档").blocking_save_file(),
+                Self::Open => file.set_title("打开工程").blocking_pick_file(),
+                Self::SaveAs => file.set_title("工程另存为").blocking_save_file(),
             };
             picked
                 .map(|p| p.into_path().map_err(|e| e.to_string()))

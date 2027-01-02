@@ -7,7 +7,7 @@
 
 #[path = "support/offline.rs"]
 mod offline;
-use metatorio_extensions::{LUA_ADAPTERS, LUA_INSPECTORS};
+use metatorio_extensions::LUA_INSPECTORS;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -29,10 +29,7 @@ fn inspect(file: &str, input: Option<&str>, script: &str) -> Result<Value, Value
             file,
         ],
         input,
-        &[
-            (LUA_ADAPTERS, Path::new(DIR).join("not-installed.json")),
-            (LUA_INSPECTORS, Path::new(DIR).join("..").join(script)),
-        ],
+        &[(LUA_INSPECTORS, Path::new(DIR).join("..").join(script))],
     )
 }
 

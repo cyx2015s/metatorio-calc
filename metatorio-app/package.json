@@ -4,10 +4,6 @@
   "description": "",
   "type": "module",
   "scripts": {
-    "games:dev": "vite --config vite.games.config.js",
-    "games:build": "vite build --config vite.games.config.js",
-    "test:games-browser": "pnpm games:build && node tests/standalone-games-build.cjs && node tests/standalone-games-browser.cjs",
-    "test:kiln-browser": "pnpm games:build && node tests/kiln-browser.cjs",
     "test:desktop": "pnpm build && node tests/desktop-smoke.cjs",
     "test:world-sync": "node tests/world-sync.mjs",
     "test:factory-analysis": "node --test tests/factory-analysis.test.mjs",
@@ -16,7 +12,6 @@
     "test:quote-window-browser": "node tests/quote-window-browser.cjs",
     "test:analysis-generation-browser": "node tests/analysis-generation-browser.cjs",
     "test:project-estimates-browser": "node tests/project-estimates-browser.cjs",
-    "test:game-tools-browser": "node tests/game-tools-browser.cjs",
     "test:window-exit-browser": "node tests/window-exit-browser.cjs",
     "test:settings-scope-browser": "node tests/settings-scope-browser.cjs",
     "test:machine-review-browser": "node tests/machine-review-browser.cjs",
@@ -54,7 +49,6 @@
     "test:network-tiles-browser": "node tests/network-tiles-browser.cjs",
     "test:external-inputs": "node --test tests/external-input-shortcuts.test.mjs",
     "test:external-inputs-browser": "node tests/external-inputs-browser.cjs",
-    "test:mixed-workspace-browser": "node tests/mixed-workspace-browser.cjs",
     "test:project-files-browser": "node tests/project-files-browser.cjs",
     "test:mechanic-filter-browser": "node tests/mechanic-filter-browser.cjs",
     "test:dual-var": "node --test tests/dual-var.test.mjs",
@@ -68,13 +62,12 @@
     "test:topbar-browser": "node tests/topbar-browser.cjs",
     "test:first-run-browser": "node tests/first-run-browser.cjs",
     "test:layout": "node tests/mechanic-layout.cjs",
-    "bindings": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features factorio-editor --lib bindings::tests::export_frontend_bindings -- --exact --ignored",
-    "bindings:check": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features factorio-editor --lib bindings::tests::bindings_are_current -- --exact"
+    "bindings": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib bindings::tests::export_frontend_bindings -- --exact --ignored",
+    "bindings:check": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib bindings::tests::bindings_are_current -- --exact"
   },
   "license": "MIT",
   "dependencies": {
     "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-process": "^2",
     "@tauri-apps/plugin-updater": "^2",
     "cytoscape": "^3.34.4",

@@ -1,14 +1,12 @@
 //! The live Factorio editor. File reservations, window close, job
 //! cancellation and tab enumeration are owned by the containing workspace.
 use super::*;
-use metatorio_activity_io::host::ActivityHost;
 use metatorio_runtime::analysis::inspection::Inspectors;
 use metatorio_workspace::Editor;
 
 pub struct FactorioEditor {
     pub events: crate::events::Events,
     documents: Arc<DocumentHost>,
-    activities: Arc<ActivityHost>,
     pub(super) inspections: Arc<Inspectors>,
     pub(super) compilers: Result<metatorio_extensions::profiles::Compilers, String>,
     pub(crate) runtime: Editor<Runtime>,
@@ -31,21 +29,17 @@ impl Default for FactorioEditor {
 
 impl FactorioEditor {
     pub fn with_extensions(extensions: metatorio_extensions::Extensions) -> Result<Self, String> {
-        let (games, loaders, inspections, compilers) = extensions.into_parts();
+        let (games, inspections, compilers) = extensions.into_parts();
         let documents = Arc::new(DocumentHost::new(games));
-        let activities = Arc::new(ActivityHost::new(documents.tasks().clone(), Ok(loaders)));
-        Self::mount(documents, activities, inspections, Ok(compilers))
+        Self::mount(documents, inspections, Ok(compilers))
     }
 
     pub fn from_runtime(runtime: Runtime) -> Result<Self, String> {
         let games = runtime.games().clone();
-        let adapters = metatorio_extensions::portable_loaders(&games)?;
         let inspections = Inspectors::for_runtime(&runtime);
         let documents = DocumentHost::for_editor::<metatorio_runtime::factorio::Project>(Ok(games));
-        let activities = Arc::new(ActivityHost::new(documents.tasks().clone(), Ok(adapters)));
         Self::attach(
             Arc::new(documents),
-            activities,
             inspections,
             Ok(Default::default()),
             runtime,
@@ -54,13 +48,9 @@ impl FactorioEditor {
 
     pub fn mount(
         documents: Arc<DocumentHost>,
-        activities: Arc<ActivityHost>,
         inspections: Inspectors,
         compilers: Result<metatorio_extensions::profiles::Compilers, String>,
     ) -> Result<Self, String> {
-        if !activities.tasks().same_instance(documents.tasks()) {
-            return Err("活动目录与文档来自不同工作区".into());
-        }
         let games = documents.games()?;
         if !games.contains_document::<metatorio_runtime::factorio::Project>() {
             return Err("安装中没有 Factorio 工程读取器".into());
@@ -70,12 +60,11 @@ impl FactorioEditor {
             return Err("游戏与原型加载器来自不同安装".into());
         }
         let runtime = Runtime::with_loader(loader);
-        Self::attach(documents, activities, inspections, compilers, runtime)
+        Self::attach(documents, inspections, compilers, runtime)
     }
 
     fn attach(
         documents: Arc<DocumentHost>,
-        activities: Arc<ActivityHost>,
         inspections: Inspectors,
         compilers: Result<metatorio_extensions::profiles::Compilers, String>,
         runtime: Runtime,
@@ -94,7 +83,6 @@ impl FactorioEditor {
         Ok(Self {
             documents,
             events: Default::default(),
-            activities,
             inspections: Arc::new(inspections),
             compilers,
             runtime,
@@ -105,10 +93,6 @@ impl FactorioEditor {
             contexts,
             startup: None,
         })
-    }
-
-    pub fn activities(&self) -> &Arc<ActivityHost> {
-        &self.activities
     }
 
     pub(super) fn catalog_passes(&self) -> metatorio_factorio_catalog::CatalogPasses {

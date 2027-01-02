@@ -177,25 +177,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         other => {
             let racks = match other {
-                Some("--files" | "--companion") | None => None,
+                Some("--files") | None => None,
                 Some(_) => args.next().map(|s| s.parse()).transpose()?,
             };
             fixture::session(serde_json::from_str(&initial)?, racks)?
         }
     };
-    let mut files = Vec::new();
-    let mut companion = None;
-    while let Some(option) = args.next() {
-        match option.as_str() {
-            "--companion" => {
-                companion = Some(std::path::PathBuf::from(
-                    args.next().ok_or("missing companion data")?,
-                ))
-            }
-            "--files" => files.extend(args.by_ref()),
-            _ => return Err(format!("unknown fixture argument {option}").into()),
-        }
-    }
+    let files = match args.next().as_deref() {
+        Some("--files") => args.collect::<Vec<_>>(),
+        Some(other) => return Err(format!("unknown fixture argument {other}").into()),
+        None => Vec::new(),
+    };
     let state = &host;
     let mut desktop = desktop::Desktop::with_paths(files.clone());
     for line in lines {
@@ -207,12 +199,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let command = value["command"].as_str().ok_or("missing command")?;
                 reply(
                     desktop
-                        .invoke(
-                            state.documents(),
-                            companion.as_deref(),
-                            command,
-                            &value["args"],
-                        )
+                        .invoke(state.documents(), command, &value["args"])
                         .await,
                 )?;
                 continue;

@@ -1,9 +1,9 @@
 //! UI and remote sessions use the same installed, immutable compiler set.
 //! A remote caller never supplies a manifest, filesystem path or script.
 use super::{CallToolResult, FactorioEditor, JsonSchema, McpError, PageParams, PageReport};
-use metatorio_activity_io::editor::Change;
 use metatorio_extensions::profiles::ProfilePreview;
 use metatorio_factorio_host::app;
+use metatorio_forms::Change;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;

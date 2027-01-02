@@ -126,7 +126,7 @@ pub fn preview_profile(
     state: &FactorioEditor,
     base: &str,
     input: &str,
-    changes: Vec<metatorio_activity_io::editor::Change>,
+    changes: Vec<metatorio_forms::Change>,
 ) -> Result<metatorio_extensions::profiles::ProfilePreview, String> {
     state
         .profile_compilers()?

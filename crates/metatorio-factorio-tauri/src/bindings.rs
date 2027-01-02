@@ -90,8 +90,6 @@ pub fn ipc() -> Interface {
             editor::preview_local_edit,
             editor::dispatch,
             analysis::parse_linear_indicator,
-            analysis::parse_exchange_ports,
-            analysis::analyze_exchange,
             analysis::analyze_factory,
             analysis::recipe_quote_window,
             analysis::apply_frontier,

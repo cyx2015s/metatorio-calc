@@ -15,7 +15,6 @@ fn setup() -> FactoryTools {
     let state = FactorioEditor::with_extensions(
         Extensions::assemble(
             App::new()
-                .add(metatorio_activity_io::loaders::install)
                 .add(metatorio_runtime::factorio::install)
                 .add(metatorio_runtime::factorio::network::install_service)
                 .add(metatorio_factorio_network::install_providers::<Network>),

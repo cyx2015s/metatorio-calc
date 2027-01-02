@@ -1,7 +1,6 @@
 //! Factory-scoped LP analysis. Queries own a snapshot and never change the document.
 //! Only an explicitly chosen vertex becomes a set of persisted budgets.
 
-pub mod exchange;
 mod linear;
 pub(crate) mod metrics;
 mod pricing;

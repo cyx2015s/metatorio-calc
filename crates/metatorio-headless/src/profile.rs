@@ -1,6 +1,6 @@
-use metatorio_activity_io::editor::Change;
 use metatorio_bundle::BUNDLED;
 use metatorio_extensions::profiles;
+use metatorio_forms::Change;
 use serde_json::{Value, json};
 use std::{fs, io, path::PathBuf};
 

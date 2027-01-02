@@ -111,7 +111,7 @@ fn source_and_selection_are_checked_before_using_a_session() {
         data: None,
     };
     assert!(games.open("factorio", missing, LOCAL).is_err());
-    assert!(games.open("foundry", input(ORDERS), "{}").is_err());
+    assert!(games.open("unknown", input(ORDERS), "{}").is_err());
 }
 
 #[test]
@@ -227,9 +227,7 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
         }
     }
     let workspace_receipt = |games: &Games| {
-        let plugins = metatorio_bundle::BUNDLED
-            .with_games(games.clone(), std::iter::empty::<&Path>())
-            .unwrap();
+        let plugins = metatorio_bundle::BUNDLED.with_games(games.clone()).unwrap();
         let dump = Path::new(purchases::DIR).join("dump.json");
         let temp = tempfile::tempdir().unwrap();
         let host = FactorioEditor::with_extensions(plugins)
@@ -482,11 +480,10 @@ fn absent_candidates_do_not_waive_the_demand_or_forbid_zero_demand() {
 
 #[test]
 fn a_native_import_cannot_accidentally_register_a_workspace_tool() {
-    use metatorio_activity_io::loaders;
     use metatorio_extensions::Extensions;
     use metatorio_games::{Capability, Provider, Service};
     use metatorio_runtime::analysis::inspection::{Findings, Inspector, PointViewV1};
-    use std::{path::Path, sync::Arc};
+    use std::sync::Arc;
 
     struct Misplaced;
     impl Capability for Misplaced {
@@ -521,8 +518,8 @@ fn a_native_import_cannot_accidentally_register_a_workspace_tool() {
         .unwrap();
     assert!(error.contains("Inspector"), "{error}");
     for assembly in [
-        metatorio_bundle::BUNDLED.with_games(games, std::iter::empty::<&Path>()),
-        Extensions::assemble(app().add(loaders::install)),
+        metatorio_bundle::BUNDLED.with_games(games),
+        Extensions::assemble(app()),
     ] {
         assert_eq!(assembly.err().as_deref(), Some(error.as_str()));
     }
@@ -536,7 +533,7 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
         settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
     };
     use metatorio_games::{Capability, Editable, Preference, Provider, Service, Writable};
-    use std::{path::Path, sync::Arc};
+    use std::sync::Arc;
 
     struct Batch;
     const FIELD: &str = "tool.batch@1";
@@ -560,9 +557,7 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
     );
     let mut games = app.try_finish(Games::assemble).unwrap();
 
-    let groups = metatorio_bundle::BUNDLED
-        .with_games(games.clone(), std::iter::empty::<&Path>())
-        .unwrap();
+    let groups = metatorio_bundle::BUNDLED.with_games(games.clone()).unwrap();
     let reader = groups.inspections.project_loader();
     assert!(
         reader
@@ -656,9 +651,5 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
             .open(metatorio_factorio_catalog::ID, input(ORDERS), LOCAL)
             .is_err()
     );
-    assert!(
-        metatorio_bundle::BUNDLED
-            .with_games(duplicate, std::iter::empty::<&Path>())
-            .is_err()
-    );
+    assert!(metatorio_bundle::BUNDLED.with_games(duplicate).is_err());
 }

@@ -145,8 +145,6 @@ use {
     rmcp::ServerHandler,
 };
 #[cfg(test)]
-mod activity_tests;
-#[cfg(test)]
 mod auto_plan_assets_tests;
 #[cfg(test)]
 mod startup_tests;

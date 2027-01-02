@@ -12,16 +12,11 @@ members = [
     "crates/metatorio-workspace",
     "crates/metatorio-game-mcp",
     "crates/metatorio-game-tauri",
-    "crates/metatorio-activity-io",
     "crates/metatorio-json",
     "crates/metatorio-forms",
     "crates/metatorio-lua",
     "crates/metatorio-factorio",
     "crates/metatorio-factorio-lua",
-    "crates/metatorio-foundry",
-    "crates/metatorio-foundry-layout",
-    "crates/metatorio-dsp",
-    "crates/metatorio-dsp-logistics",
     "crates/metatorio-data",
     "crates/metatorio-data-codegen", 
     "crates/metatorio-core",
@@ -47,12 +42,7 @@ members = [
     "crates/metatorio-factorio-host",
     "crates/metatorio-factorio-tauri",
     "crates/metatorio-headless",
-    "crates/metatorio-activity-native",
-    "crates/metatorio-game-native",
-    "crates/metatorio-factorio-native",
-    "crates/metatorio-native",
     "metatorio-app/src-tauri",
-    "metatorio-app/game-host",
 ]
 
 [patch.crates-io]
@@ -82,11 +72,6 @@ metatorio-factorio-candidates = { path = "crates/metatorio-factorio-candidates" 
 metatorio-factorio-mcp = { path = "crates/metatorio-factorio-mcp", default-features = false }
 metatorio-factorio-project = { path = "crates/metatorio-factorio-project" }
 metatorio-factorio-catalog = { path = "crates/metatorio-factorio-catalog" }
-egui = "0.31.1"
-eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
-rfd = "0.16"
-metatorio-game-native = { path = "crates/metatorio-game-native" }
-metatorio-activity-native = { path = "crates/metatorio-activity-native" }
 metatorio-sparse = { path = "crates/metatorio-sparse" }
 metatorio-reachability = { path = "crates/metatorio-reachability" }
 metatorio-browser = { path = "crates/metatorio-browser" }

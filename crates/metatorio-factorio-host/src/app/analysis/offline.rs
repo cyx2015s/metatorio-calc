@@ -33,14 +33,15 @@ pub(super) fn receipt<T>(project: Project, result: T) -> Receipt<T> {
     }
 }
 
-pub(super) fn read(
+#[cfg(test)]
+fn read(
     distribution: Distribution,
     project_path: &Path,
     dump_path: &Path,
     project: Option<u64>,
     scope: Option<FactoryId>,
 ) -> Result<Project, String> {
-    let games = distribution.catalog.configured_games()?;
+    let games = (distribution.configured_games)()?;
     let providers =
         distribution.inspectors_for(&games, std::iter::empty::<std::path::PathBuf>())?;
     read_with(project_path, dump_path, project, scope, &providers)
@@ -99,7 +100,7 @@ pub fn analyze_window(
                 .into(),
         );
     }
-    let games = distribution.catalog.configured_games()?;
+    let games = (distribution.configured_games)()?;
     let inspections = distribution.configured_inspections(&games)?;
     let project = read_with(
         project_path,

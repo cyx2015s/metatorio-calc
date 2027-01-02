@@ -15,7 +15,7 @@ pub fn app_data_dir() -> Result<std::path::PathBuf, String> {
 
 pub const BUNDLED: Distribution = Distribution {
     games: bundled_games,
-    catalog: super::CATALOG,
+    configured_games: super::configured_games,
     #[cfg(feature = "lua")]
     scripts: WorkspaceScripts::LUA,
     #[cfg(not(feature = "lua"))]
@@ -25,20 +25,3 @@ pub const BUNDLED: Distribution = Distribution {
     #[cfg(not(feature = "insights"))]
     inspectors: || Ok(ecs_app::App::new()),
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use metatorio_activity_io::loaders::{self, Loaders};
-
-    #[test]
-    fn single_catalog_commands_keep_the_bundled_registration() {
-        let bundled = BUNDLED.install().unwrap().into_loaders();
-        let one = BUNDLED.catalog.for_loader(loaders::DEFAULT_ID).unwrap();
-        let descriptor =
-            |ls: &Loaders| ls.descriptors().into_iter().find(|d| d.is_default).unwrap();
-        assert_eq!(descriptor(&one), descriptor(&bundled));
-        assert!(descriptor(&one).example.is_some());
-        assert!(descriptor(&Loaders::portable()).example.is_none());
-    }
-}

@@ -65,12 +65,9 @@ fn workshop() -> FactoryTools {
         },
     ));
     let games = app.try_finish(Games::assemble).unwrap();
-    let state = FactorioEditor::with_extensions(
-        metatorio_bundle::BUNDLED
-            .with_games(games, Vec::<std::path::PathBuf>::new())
-            .unwrap(),
-    )
-    .unwrap();
+    let state =
+        FactorioEditor::with_extensions(metatorio_bundle::BUNDLED.with_games(games).unwrap())
+            .unwrap();
     {
         let mut rt = state.test_runtime().lock().unwrap();
         install_shop(&mut rt);

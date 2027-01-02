@@ -1,6 +1,5 @@
 use super::*;
 use ecs_app::{App, order::Node};
-use metatorio_activity_io::loaders;
 use metatorio_extensions::Extensions;
 use metatorio_factorio_host::app;
 use metatorio_factorio_project::{AppDocument, RuntimeState};
@@ -192,43 +191,6 @@ async fn editing_a_linear_metric_does_not_redefine_the_installed_breakdown() {
     assert_eq!(detail["facts"][0]["value"], 2.);
 }
 
-#[tokio::test]
-async fn broken_external_loader_cannot_disable_factorio_inspectors() {
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("missing.json");
-    let twin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../example/extensions/twin-mill/adapter.json");
-    for (paths, reason) in [
-        (vec![missing], "missing.json"),
-        (vec![twin.clone(), twin], "twin-mill"),
-    ] {
-        let (mcp, request, before) = fixture(test_client::configured_host(
-            metatorio_bundle::BUNDLED.with_lua(paths),
-            &[],
-        ));
-        let state = mcp.host.as_ref();
-        assert!(
-            metatorio_activity_io::host::activity_loaders(state.activities())
-                .unwrap_err()
-                .contains(reason)
-        );
-        let report = app::analyze_factory(&mcp.host, "isolated".into(), request)
-            .await
-            .unwrap()
-            .report;
-        let metatorio_factorio_engine::analysis::AnalysisResult::Frontier(frontier) =
-            &report.result
-        else {
-            panic!("expected frontier")
-        };
-        assert_eq!(
-            frontier.points[0].inspections[0].id,
-            "se:script-delivery-breakdown"
-        );
-        assert_eq!(export_for_comparison(state), before);
-    }
-}
-
 struct Gate {
     entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     resume: Mutex<mpsc::Receiver<()>>,
@@ -257,9 +219,7 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
             entered: Mutex::new(Some(send)),
             resume: Mutex::new(rx),
         };
-        let mut plugins = App::new()
-            .add(loaders::install)
-            .add(metatorio_runtime::factorio::install_game);
+        let mut plugins = App::new().add(metatorio_runtime::factorio::install_game);
         plugins.provide::<dyn Inspector>(Node::new("test:gate", Box::new(gate)));
         let (mcp, request, before) = fixture(
             FactorioEditor::with_extensions(Extensions::assemble(plugins).unwrap()).unwrap(),
@@ -455,14 +415,8 @@ fn se_exposure() -> std::path::PathBuf {
 }
 
 #[tokio::test]
-async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loader() {
-    let paths = [se_exposure()];
-    let state = test_client::configured_host(
-        metatorio_bundle::BUNDLED.with_lua([se_exposure().with_file_name("missing.json")]),
-        &paths,
-    );
-    let (mcp, request, before) = fixture(state);
-    assert!(metatorio_activity_io::host::activity_loaders(mcp.host.activities()).is_err());
+async fn a_script_can_inspect_only_the_actual_purchases() {
+    let (mcp, request, before) = fixture(test_client::configured_host(&[se_exposure()]));
     let mut report = app::analyze_factory(&mcp.host, "scripted".into(), request.clone())
         .await
         .unwrap()
@@ -505,7 +459,7 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     rare.cost = 1000.;
     supplies.extend([planet, rare]);
     metatorio_bundle::BUNDLED
-        .inspectors(paths)
+        .inspectors([se_exposure()])
         .unwrap()
         .inspect(FactoryId(3), false, &mut report)
         .unwrap();
@@ -541,9 +495,6 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
         r#"{"api":1,"id":"factory:equipment","title":"Bad","script":"stats.lua"}"#,
     )
     .unwrap();
-    let twin = se_exposure()
-        .with_file_name("twin-mill")
-        .join("adapter.json");
     for (paths, id, reason) in [
         (
             vec![se_exposure(), se_exposure()],
@@ -567,17 +518,8 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
         ),
         (vec![broken, se_exposure()], "stats", "deliberate"),
     ] {
-        let (mcp, request, before) = fixture(test_client::configured_host(
-            metatorio_bundle::BUNDLED.with_lua([&twin]),
-            &paths,
-        ));
+        let (mcp, request, before) = fixture(test_client::configured_host(&paths));
         let state = mcp.host.as_ref();
-        assert!(
-            metatorio_activity_io::host::activity_loaders(state.activities())
-                .unwrap()
-                .iter()
-                .any(|p| p.id == "twin-mill")
-        );
         let report = app::analyze_factory(&mcp.host, "fault".into(), request)
             .await
             .unwrap()
